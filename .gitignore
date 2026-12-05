@@ -10,7 +10,6 @@ dist
 build
 eggs
 parts
-bin
 var
 sdist
 develop-eggs
@@ -36,5 +35,9 @@ nosetests.xml
 .pydevproject
 
 venv
+.venv
+.env
+.fleet/
+logs/
 app.db
 microblog.log*

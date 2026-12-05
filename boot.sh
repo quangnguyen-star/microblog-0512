@@ -8,4 +8,9 @@ while true; do
     echo Deploy command failed, retrying in 5 secs...
     sleep 5
 done
-exec gunicorn -b :5000 --access-logfile - --error-logfile - microblog:app
+if [[ "$SEED_TEST_USER" == "1" || "$SEED_TEST_USER" == "true" ]]; then
+    if ! python seed.py; then
+        echo Seeding the test user failed, continuing without it
+    fi
+fi
+exec gunicorn -b "0.0.0.0:${PORT:-5000}" --access-logfile - --error-logfile - microblog:app
