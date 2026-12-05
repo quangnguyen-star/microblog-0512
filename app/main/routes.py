@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from flask import render_template, flash, redirect, url_for, request, g, \
-    current_app
+    current_app, has_request_context
 from flask_login import current_user, login_required
 from flask_babel import _, get_locale
 import sqlalchemy as sa
@@ -20,6 +20,31 @@ def before_request():
         db.session.commit()
         g.search_form = SearchForm()
     g.locale = str(get_locale())
+
+
+@bp.app_context_processor
+def inject_bookmark_form():
+    if not has_request_context():
+        return {}
+    return {'bookmark_form': EmptyForm()}
+
+
+def bookmarked_ids_of(posts):
+    return current_user.bookmarked_post_ids(post.id for post in posts)
+
+
+def safe_next_url(target):
+    if target and target.isprintable() and target.startswith('/') \
+            and not target.startswith('//') and '\\' not in target:
+        return target
+    return url_for('main.index')
+
+
+def commit_bookmark_change():
+    try:
+        db.session.commit()
+    except sa.exc.IntegrityError:
+        db.session.rollback()
 
 
 @bp.route('/', methods=['GET', 'POST'])
@@ -48,7 +73,8 @@ def index():
         if posts.has_prev else None
     return render_template('index.html', title=_('Home'), form=form,
                            posts=posts.items, next_url=next_url,
-                           prev_url=prev_url)
+                           prev_url=prev_url,
+                           bookmarked_ids=bookmarked_ids_of(posts.items))
 
 
 @bp.route('/explore')
@@ -65,7 +91,8 @@ def explore():
         if posts.has_prev else None
     return render_template('index.html', title=_('Explore'),
                            posts=posts.items, next_url=next_url,
-                           prev_url=prev_url)
+                           prev_url=prev_url,
+                           bookmarked_ids=bookmarked_ids_of(posts.items))
 
 
 @bp.route('/user/<username>')
@@ -83,7 +110,8 @@ def user(username):
                        page=posts.prev_num) if posts.has_prev else None
     form = EmptyForm()
     return render_template('user.html', user=user, posts=posts.items,
-                           next_url=next_url, prev_url=prev_url, form=form)
+                           next_url=next_url, prev_url=prev_url, form=form,
+                           bookmarked_ids=bookmarked_ids_of(posts.items))
 
 
 @bp.route('/user/<username>/popup')
@@ -153,6 +181,51 @@ def unfollow(username):
         return redirect(url_for('main.index'))
 
 
+@bp.route('/bookmarks')
+@login_required
+def bookmarks():
+    page = request.args.get('page', 1, type=int)
+    posts = db.paginate(current_user.bookmarked_posts(), page=page,
+                        per_page=current_app.config['POSTS_PER_PAGE'],
+                        error_out=False)
+    next_url = url_for('main.bookmarks', page=posts.next_num) \
+        if posts.has_next else None
+    prev_url = url_for('main.bookmarks', page=posts.prev_num) \
+        if posts.has_prev else None
+    return render_template('bookmarks.html', title=_('Bookmarks'),
+                           posts=posts.items, next_url=next_url,
+                           prev_url=prev_url,
+                           bookmarked_ids=bookmarked_ids_of(posts.items))
+
+
+@bp.route('/bookmark/<int:post_id>', methods=['POST'])
+@login_required
+def bookmark(post_id):
+    form = EmptyForm()
+    if form.validate_on_submit():
+        post = db.get_or_404(Post, post_id)
+        current_user.add_bookmark(post)
+        commit_bookmark_change()
+    else:
+        flash(_('Your bookmark could not be saved. Please try again.'))
+    return redirect(safe_next_url(request.form.get('next'))
+                    + '#post{}'.format(post_id))
+
+
+@bp.route('/unbookmark/<int:post_id>', methods=['POST'])
+@login_required
+def unbookmark(post_id):
+    form = EmptyForm()
+    if form.validate_on_submit():
+        post = db.get_or_404(Post, post_id)
+        current_user.remove_bookmark(post)
+        commit_bookmark_change()
+    else:
+        flash(_('Your bookmark could not be removed. Please try again.'))
+    return redirect(safe_next_url(request.form.get('next'))
+                    + '#post{}'.format(post_id))
+
+
 @bp.route('/translate', methods=['POST'])
 @login_required
 def translate_text():
@@ -170,12 +243,14 @@ def search():
     page = request.args.get('page', 1, type=int)
     posts, total = Post.search(g.search_form.q.data, page,
                                current_app.config['POSTS_PER_PAGE'])
+    posts = list(posts)
     next_url = url_for('main.search', q=g.search_form.q.data, page=page + 1) \
         if total > page * current_app.config['POSTS_PER_PAGE'] else None
     prev_url = url_for('main.search', q=g.search_form.q.data, page=page - 1) \
         if page > 1 else None
     return render_template('search.html', title=_('Search'), posts=posts,
-                           next_url=next_url, prev_url=prev_url)
+                           next_url=next_url, prev_url=prev_url,
+                           bookmarked_ids=bookmarked_ids_of(posts))
 
 
 @bp.route('/send_message/<recipient>', methods=['GET', 'POST'])

@@ -26,5 +26,24 @@
                 </span>
                 {% endif %}
             </td>
+            {% if bookmarked_ids is defined %}
+            {% set is_bookmarked = post.id in bookmarked_ids %}
+            {% set bookmark_label = _('Remove bookmark') if is_bookmarked else _('Bookmark post') %}
+            <td width="40px" class="text-end">
+                <form method="post" action="{{ url_for('main.unbookmark' if is_bookmarked else 'main.bookmark', post_id=post.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    <button type="submit" class="btn btn-link p-0" data-testid="bookmark-toggle-{{ post.id }}"
+                            aria-label="{{ bookmark_label }}" aria-pressed="{{ 'true' if is_bookmarked else 'false' }}"
+                            title="{{ bookmark_label }}">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 16 16"
+                             aria-hidden="true" focusable="false">
+                            <path d="M3 1.75h10v13l-5-3.5-5 3.5z" fill="{{ 'currentColor' if is_bookmarked else 'none' }}"
+                                  stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                        </svg>
+                    </button>
+                </form>
+            </td>
+            {% endif %}
         </tr>
     </table>
