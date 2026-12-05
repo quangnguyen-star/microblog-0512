@@ -1,0 +1,2617 @@
+{
+  "_about": "QA suite for the post bookmarks epic (M0N-8). Starting data comes from bin/qa-seed (bookmark rows and ids keyed bm_*); API scenarios sign in as the seeded test user, the only seeded user with a password. Search results cannot be exercised: QA has no Elasticsearch, so a search never returns a post and AC-1.1 is checked on Home, Explore, a profile and the Bookmarks page. Scenarios run one at a time inside a QA shard (parallelism 1) because every signed-in scenario of a shard shares that shard's one QA login user and its bookmarks. That user has no password and the JSON API takes tokens only, so a signed-in scenario reads its result back by fetching the page again through the session cookie (and /notifications, the one JSON route the cookie reaches); the bookmark API itself is read back in the scenarios that sign in with a password.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-8-bookmarks",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-8-bookmarks",
+    "email": "qa+m0n-8-bookmarks@example.com",
+    "tag": "QA RUN m0n-8-bookmarks"
+  },
+  "_untested": {
+    "AC-1.1": "The Search results part cannot be reached: a search needs Elasticsearch, QA has none, so no search ever returns a post and no screen shows a bookmark icon on one. The rest of AC-1.1 (Home, Explore and a user profile) is tested by the scenarios tagged AC-1.1."
+  },
+  "scenarios": [
+    {
+      "name": "A signed-in user sees the bookmark icon on Home and Explore and bookmarks a post from Explore",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, which lists the QA login user's own seeded post",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: Home opened signed in as the QA login user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi, {{secret:QA_LOGIN_EMAIL}}!",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post on Home carries a bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the same post on Explore carries a bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the bookmark icon of the post on Explore",
+          "target": {
+            "by": "testid",
+            "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page came back to the post after the bookmark was saved",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is listed on the Bookmarks page with its icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user bookmarks a post from a profile and the icon shows filled",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user with one post",
+          "url": "/user/{{secret:QA_SEED_BM_ADD_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post on the profile carries a bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_ADD_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows outline before the post is bookmarked",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Bookmark post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the bookmark icon",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Bookmark post",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the click came back to the post on the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_ADD_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows filled once the post is bookmarked",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Remove bookmark",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server stored the bookmark: the post is listed on the Bookmarks page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_ADD_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user removes a bookmark and the icon shows outline",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-1",
+        "AC-1.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user whose one post the QA login user bookmarked",
+          "url": "/user/{{secret:QA_SEED_BM_REMOVE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows filled for a bookmarked post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Remove bookmark",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the bookmark icon to remove the bookmark",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Remove bookmark",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the click came back to the post on the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_REMOVE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows outline once the bookmark is removed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Bookmark post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Bookmarks page has loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Bookmarks",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server removed the bookmark: the post is no longer listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_REMOVE_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens Bookmarks from the navigation and sees the most recently bookmarked post first",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the first user",
+          "url": "/user/{{secret:QA_SEED_BM_FIRST_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "bookmark the first user's post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Bookmark post",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first bookmark was saved and the page came back to the post",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_FIRST_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the second user",
+          "url": "/user/{{secret:QA_SEED_BM_SECOND_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "bookmark the second user's post, after the first",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Bookmark post",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second bookmark was saved and the page came back to the post",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_SECOND_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Bookmarks page from the navigation link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Bookmarks link opened the Bookmarks page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/bookmarks"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "remove the bookmark of the post listed first",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Remove bookmark",
+            "exact": true,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post listed first was the one bookmarked last",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_SECOND_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the earlier bookmark is still listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_FIRST_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user pages through bookmarks 25 at a time with Newer posts and Older posts",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.4"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Bookmarks page from the navigation link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Bookmarks page opened",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Bookmarks",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the most recent of the seeded bookmarks is on the first page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_NEWEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest of the seeded bookmarks is past the first 25",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Older posts link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest seeded bookmark is on the second page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the second page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks?page=2",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Newer posts link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer posts"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first page is back with the most recent bookmark",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_NEWEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest seeded bookmark is off the first page again",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_OLDEST_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Another user's bookmark does not show on my Bookmarks page or turn my icon filled",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page of the QA login user",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Bookmarks page has loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Bookmarks",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a post only another user bookmarked is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_PRIV_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the author of that post",
+          "url": "/user/{{secret:QA_SEED_BM_PRIV_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows outline for me although another user bookmarked the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Bookmark post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "bookmark the post myself",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Bookmark post",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the click came back to the post on the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_PRIV_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows filled once I bookmarked it",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Remove bookmark",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page again",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is listed now that I bookmarked it",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_PRIV_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A person created through the API signs in and finds no bookmarks yet",
+      "tags": [
+        "M0N-10",
+        "M0N-12",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a person through the API, with no bookmarks",
+          "method": "POST",
+          "api_path": "/api/users",
+          "body": {
+            "username": "qa-bm-{{run_id}}",
+            "email": "qa-bm-{{run_id}}@example.com",
+            "password": "pw-qa-bm-{{run_id}}"
+          },
+          "status": 201,
+          "capture": {
+            "new_user_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the sign-in page",
+          "url": "/auth/login"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "fill the new username",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-bm-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "fill the new password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-bm-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "sign in as the new person",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Sign In",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Bookmarks page from the navigation link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Bookmarks link opened the Bookmarks page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/bookmarks"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a person with no bookmarks is told so",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You have no bookmarks yet.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the new person",
+          "from_capture": "new_user_id",
+          "expr": "\"Basic \" + ((\"qa-bm-{{run_id}}:pw-qa-bm-{{run_id}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the new person's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{new_user_id}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "total_bookmarks": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API holds no bookmark for the person either",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total_bookmarks",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A new person registers an account and signs in with it",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "register"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the registration page",
+          "url": "/auth/register"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new username tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new email address",
+          "target": {
+            "by": "label",
+            "name": "Email",
+            "exact": true
+          },
+          "value": "qa-reg-{{run_id}}@example.com"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "repeat the password",
+          "target": {
+            "by": "label",
+            "name": "Repeat Password",
+            "exact": true
+          },
+          "value": "pw-qa-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the registration form",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Register",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "registration sends the new person to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the new username on the sign-in page",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the new password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the sign-in form",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Sign In",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the home page greets the newly registered person by name",
+          "expected": {
+            "kind": "text_present",
+            "text": "Hi, qa-reg-{{run_id}}!"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the new user's profile page with the session the sign-in made",
+          "method": "GET",
+          "api_path": "/user/qa-reg-{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API, bookmarks two posts and lists them newest first",
+      "tags": [
+        "M0N-10",
+        "M0N-11",
+        "AC-4",
+        "AC-4.1",
+        "AC-4.2"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list bookmarks with no token before signing in",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the first post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_A_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "add_a_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the first post",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_a_body",
+          "status": 201,
+          "capture": {
+            "added_post_id": "$.post_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the 201 answer is the bookmark of the first post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "added_post_id",
+            "value": "{{secret:QA_SEED_BM_API_A_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the second post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_B_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "add_b_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the second post, after the first",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_b_body",
+          "status": 201
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items",
+            "list_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "keep the two posts of this scenario in the order the list returned them",
+          "from_capture": "bookmarks",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_A_POST_ID}}\" | tonumber) or .post_id == (\"{{secret:QA_SEED_BM_API_B_POST_ID}}\" | tonumber)) | .post_id | tostring] | join(\",\")",
+          "capture": {
+            "listed_order": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list has the post bookmarked last first",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "listed_order",
+            "value": "{{secret:QA_SEED_BM_API_B_POST_ID}},{{secret:QA_SEED_BM_API_A_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list carries its page information",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "list_page",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API, adds a post twice and removes it twice",
+      "tags": [
+        "M0N-10",
+        "M0N-11",
+        "AC-4",
+        "AC-4.2",
+        "AC-4.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a bookmark with no token before signing in",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "body": {
+            "post_id": 1
+          },
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_C_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "add_c_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the post",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_c_body",
+          "status": 201
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the same post again",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_c_body",
+          "status": 200,
+          "capture": {
+            "again_post_id": "$.post_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second add answers with the same bookmark",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "again_post_id",
+            "value": "{{secret:QA_SEED_BM_API_C_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items",
+            "list_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count how many of the listed bookmarks are that post",
+          "from_capture": "bookmarks",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_C_POST_ID}}\" | tonumber))] | length",
+          "capture": {
+            "listed_times": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is bookmarked once, with no duplicate",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "listed_times",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "remove the bookmark",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks/{{secret:QA_SEED_BM_API_C_POST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 204
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "remove the same bookmark again",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks/{{secret:QA_SEED_BM_API_C_POST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and is refused another user's bookmarks and a request with no token",
+      "tags": [
+        "M0N-10",
+        "M0N-11",
+        "AC-5",
+        "AC-5.1",
+        "AC-5.2"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list another user's bookmarks with no token",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_BM_FAN_USER_ID}}/bookmarks",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a request with no token is refused with 401",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refused",
+            "value": "Unauthorized"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list another user's bookmarks with my token",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_BM_FAN_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 403,
+          "capture": {
+            "forbidden": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "listing under another user's id is refused with 403",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "forbidden",
+            "value": "Forbidden"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names a post nobody bookmarked",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_FREE_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "free_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a bookmark under another user's id",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_BM_FAN_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "free_body",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "remove a bookmark under another user's id",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_BM_FAN_USER_ID}}/bookmarks/{{secret:QA_SEED_BM_API_HELD_POST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items",
+            "list_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count my bookmarks of the held post and of the free post",
+          "from_capture": "bookmarks",
+          "expr": "[[.[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_HELD_POST_ID}}\" | tonumber))] | length, [.[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_FREE_POST_ID}}\" | tonumber))] | length] | map(tostring) | join(\",\")",
+          "capture": {
+            "held_and_free": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused requests changed nothing of mine: the held bookmark stays, nothing was added",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "held_and_free",
+            "value": "1,0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and is told 404 for a post that does not exist",
+      "tags": [
+        "M0N-10",
+        "M0N-11",
+        "AC-5",
+        "AC-5.2",
+        "AC-5.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a bookmark with no token",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "body": {
+            "post_id": 1
+          },
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a bookmark for a post id that does not exist",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "post_id": 999999999
+          },
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items",
+            "list_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the bookmarks of the post id that does not exist",
+          "from_capture": "bookmarks",
+          "expr": "[.[] | select(.post_id == 999999999)] | length",
+          "capture": {
+            "missing_listed": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no bookmark was stored for the missing post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "missing_listed",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user signs out and is refused the protected pages",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "sign-out"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page signed in",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the session is signed in, the Logout link is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Logout",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "sign out",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Logout",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "signing out lands on the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation offers Login again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Login",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "try to open Explore after signing out",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore now refuses the visitor and asks for sign-in first",
+          "expected": {
+            "kind": "url_contains",
+            "url": "next=%2Fexplore"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for Explore again with what the browser holds after signing out: the server refuses it and redirects to sign-in",
+          "method": "GET",
+          "api_path": "/explore",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user writes a post and finds it on Explore and on their profile",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "post",
+        "explore",
+        "profile"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a post tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA post {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on the home timeline",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on Explore",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the user's own profile",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on the user's profile",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the user's own profile page as the signed-in user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user edits their profile and the change is stored",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "edit-profile"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the user's own profile",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the edit profile form",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Edit your profile"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the edit profile page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/edit_profile"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write an About me text tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "About me",
+            "exact": true
+          },
+          "value": "QA about {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the save is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your changes have been saved."
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form reloaded from the server holds the saved text",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "About me",
+              "exact": true
+            },
+            "value": "QA about {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the profile again",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows the saved About me text",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA about {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the user's own profile page as the signed-in user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user follows and unfollows another user and the home timeline follows suit",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "follow"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user not yet followed",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow that user",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile now offers Unfollow",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unfollow",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the signed-in session as JSON: the notifications the app serves to the session user",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notifications": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the nonce out of the followed user's seeded post",
+          "from_capture": "notifications",
+          "expr": "\"{{secret:QA_SEED_OTHER_POST}}\" | split(\" \") | last",
+          "capture": {
+            "other_nonce": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home timeline",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the followed user's post is on the home timeline, tagged with the run",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} other post {{other_nonce}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the followed user's profile again",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "unfollow that user",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Unfollow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile offers Follow again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Follow",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home timeline again",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unfollowed user's post left the home timeline",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_OTHER_POST}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user sends a private message to another user",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "messages"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the recipient's profile",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the message form",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Send private message",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message form for that recipient opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/send_message/{{secret:QA_SEED_OTHER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA message {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the message",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "sending returns to the recipient's profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app confirms the message was stored and sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your message has been sent."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the recipient's profile page, where the send returned",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_OTHER_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user sees a received private message on their Messages page",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "messages"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the navigation offers Messages",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Messages"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Messages page",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages heading is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Messages",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message another user sent is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the notifications the app serves to the session user",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "first_notification": "$[0].name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unread message counter the seed and the Messages page maintain is stored for the user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_notification",
+            "value": "unread_message_count"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the search page from the navigation bar",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "search"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore, which carries the navigation search box",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search box is in the navigation bar",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "placeholder",
+              "name": "Search",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a query tagged with our run",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "QA search {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search page opened with the query",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search?q="
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search results page rendered without Elasticsearch",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the search page for the same query as the signed-in user",
+          "method": "GET",
+          "api_path": "/search?q=QA+search+{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-out person asks for a password reset from the sign-in page",
+      "tags": [
+        "M0N-12",
+        "AC-6",
+        "password-reset"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the sign-in page",
+          "url": "/auth/login"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the reset link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Click to Reset It",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reset request page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/reset_password_request"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reset request heading is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Reset Password",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the address of an existing account",
+          "target": {
+            "by": "label",
+            "name": "Email",
+            "exact": true
+          },
+          "value": "{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the reset request",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Request Password Reset",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the request returns to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the confirmation message is shown although no mail server is configured",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Check your email for the instructions to reset your password"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the reset request page: it answers without a mail server",
+          "method": "GET",
+          "api_path": "/auth/reset_password_request",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A new user is created through the API and signs in with basic auth to get a token",
+      "tags": [
+        "M0N-11",
+        "M0N-12",
+        "AC-6",
+        "token-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a user through the API",
+          "method": "POST",
+          "api_path": "/api/users",
+          "body": {
+            "username": "qa-api-{{run_id}}",
+            "email": "qa-api-{{run_id}}@example.com",
+            "password": "pw-qa-api-{{run_id}}"
+          },
+          "status": 201,
+          "capture": {
+            "user_id": "$.id",
+            "user_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API echoed the new user's username",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "user_name",
+            "value": "qa-api-{{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header from the username and password",
+          "from_capture": "user_name",
+          "expr": "\"Basic \" + ((. + \":pw-qa-api-{{run_id}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the username and password with basic auth to the tokens endpoint",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the new user back with the token",
+          "method": "GET",
+          "api_path": "/api/users/{{user_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "read_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the token reads the user the API created",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_name",
+            "value": "qa-api-{{run_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and reads users, a user, followers and following",
+      "tags": [
+        "M0N-11",
+        "M0N-12",
+        "AC-6",
+        "users-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the users list without a token",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the users list with the token",
+          "method": "GET",
+          "api_path": "/api/users?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "users": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "find the seeded test user's id in the list",
+          "from_capture": "users",
+          "expr": "[.[] | select(.username == \"{{secret:QA_SEED_TEST_USERNAME}}\")] | .[0].id",
+          "capture": {
+            "test_user_id": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded test user",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "read_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the single-user read returns the seeded test user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_name",
+            "value": "{{secret:QA_SEED_TEST_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read who the seeded test user follows",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}/following",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "following": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "reduce the following list to yes or no",
+          "from_capture": "following",
+          "expr": "if length > 0 then \"yes\" else \"no\" end",
+          "capture": {
+            "follows_someone": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the seeded test user follows at least one user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "follows_someone",
+            "value": "yes"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded test user's followers",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}/followers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "followers_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the followers list answered with its first page",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followers_page",
+            "value": "1"
+          }
+        }
+      ]
+    }
+  ]
+}

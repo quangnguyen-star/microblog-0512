@@ -17,8 +17,9 @@ set -euo pipefail
 # Runs bin/qa-seed.py (the app's own models and database) inside the running app container, or with the app's venv
 # on the host when the app runs there. The script goes in on stdin, so the image needs no extra file. It migrates
 # first, makes the QA login user and the seed test user (testuser, from seed.py) when they are missing, then adds
-# new rows on every call: a followed user's post, an unfollowed user's post and a private message to the login
-# user. It prints the six ids the suites read as one JSON object on stdout.
+# new rows on every call: a followed user's post, an unfollowed user's post, a private message to the login
+# user and, when the app has bookmarks, the users, posts and bookmarks the bookmark scenarios start from. It prints
+# the ids the suites read as one JSON object on stdout.
 seed_data() {
   cd "$(dirname "$0")/.."
   if [ -n "$(docker compose ps --status running -q app 2>/dev/null || true)" ]; then

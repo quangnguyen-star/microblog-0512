@@ -8,10 +8,12 @@ the QA login user. Nothing is sent over HTTP: the rows are made with the app's o
 Usage, from the app root with the app's env (bin/qa-seed feeds it to the running container):
     python - <qa-run-id> <qa-login-email> < bin/qa-seed.py
 
-Prints test_username, test_password, test_feed_post, other_username, other_post and
-message_body. Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made
-here have a qa+* address and a password hash that no password can match; only the seed test
-user (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) can sign in.
+Prints test_username, test_password, test_user_id, test_feed_post, other_username, other_post
+and message_body. When the app has the Bookmark model it also prints the ids the bookmark
+scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out.
+Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
+qa+* address and a password hash that no password can match; only the seed test user
+(testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
@@ -21,14 +23,21 @@ import os
 import re
 import secrets
 import sys
+from datetime import datetime, timedelta, timezone
 
 import sqlalchemy as sa
+from flask import current_app
 from flask_migrate import upgrade
 from sqlalchemy.exc import IntegrityError
 
 import seed
 from app import create_app, db
 from app.models import Message, Post, User
+
+try:
+    from app.models import Bookmark
+except ImportError:
+    Bookmark = None
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
@@ -108,6 +117,67 @@ def new_user(role, run, nonce):
                 password_hash=UNUSABLE_PASSWORD_HASH)
 
 
+def seed_bookmarks(run_id, run, nonce, login_user, test_user):
+    """Add the rows the bookmark scenarios start from and return the ids they read.
+
+    Each scenario gets authors of its own with a single post: a profile with one post is the one
+    page where the icon's name ("Bookmark post" or "Remove bookmark") picks out one button. The
+    login user holds one bookmark to remove and one more than a page of them for the pagination
+    scenario, all older than anything a scenario bookmarks itself. A fan bookmarks a post the
+    login user has not. The seed test user, the one user who can get an API token, holds a bookmark
+    that the fan holds too. The login user's own post is the newest post, so Home and Explore
+    list it first.
+    """
+    tag = f'QA RUN {run_id}'
+    now = datetime.now(timezone.utc)
+    per_page = current_app.config['POSTS_PER_PAGE']
+
+    def post(author, what, minutes_ago=5):
+        return Post(body=tagged_body(tag, what, nonce), author=author,
+                    timestamp=now - timedelta(minutes=minutes_ago))
+
+    def bookmark(user, bookmarked, minutes_ago):
+        db.session.add(Bookmark(user_id=user.id, post_id=bookmarked.id,
+                                timestamp=now - timedelta(minutes=minutes_ago)))
+
+    fan = new_user('fan', run, nonce)
+    single_names = ('add', 'remove', 'first', 'second', 'priv')
+    authors = {name: new_user(f'bm{name}', run, nonce)
+               for name in single_names + ('page', 'api')}
+    singles = {name: post(authors[name], f'bookmark {name} post')
+               for name in single_names}
+    page_posts = [post(authors['page'], f'bookmark page post {number}')
+                  for number in range(per_page + 1)]
+    api_names = ('a', 'b', 'c', 'held', 'free')
+    api_posts = {name: post(authors['api'], f'bookmark api {name} post')
+                 for name in api_names}
+    login_post = Post(body=tagged_body(tag, 'bookmark login post', nonce),
+                      author=login_user, timestamp=now)
+    db.session.add_all([fan, *authors.values(), *singles.values(), *page_posts,
+                        *api_posts.values(), login_post])
+    db.session.flush()
+
+    bookmark(login_user, singles['remove'], 60)
+    for number, page_post in enumerate(page_posts):
+        bookmark(login_user, page_post, 120 + number)
+    bookmark(fan, singles['priv'], 30)
+    bookmark(fan, api_posts['held'], 30)
+    bookmark(test_user, api_posts['held'], 20)
+
+    ids = {
+        'bm_login_post_id': login_post.id,
+        'bm_newest_post_id': page_posts[0].id,
+        'bm_oldest_post_id': page_posts[-1].id,
+        'bm_fan_user_id': fan.id,
+    }
+    for name in single_names:
+        ids[f'bm_{name}_username'] = authors[name].username
+        ids[f'bm_{name}_post_id'] = singles[name].id
+    for name in api_names:
+        ids[f'bm_api_{name}_post_id'] = api_posts[name].id
+    return ids
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -136,15 +206,21 @@ def seed_rows(run_id, login_email):
     # What the app's own send_message route leaves behind, so the unread badge shows.
     login_user.add_notification('unread_message_count',
                                 login_user.unread_message_count())
+    bookmark_ids = {}
+    if Bookmark is not None:
+        bookmark_ids = seed_bookmarks(run_id, run, nonce, login_user, test_user)
+    test_user_id = test_user.id
     db.session.commit()
     log(f'seeded {feed_username} and {other_username} for {tag}')
     return {
         'test_username': test_username,
         'test_password': password,
+        'test_user_id': test_user_id,
         'test_feed_post': feed_post,
         'other_username': other_username,
         'other_post': other_post,
         'message_body': message_body,
+        **bookmark_ids,
     }
 
 
