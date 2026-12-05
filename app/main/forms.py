@@ -6,6 +6,7 @@ from wtforms.fields import SelectField
 import sqlalchemy as sa
 from flask_babel import _, lazy_gettext as _l
 from app import db
+from app.gifs import is_giphy_url
 from app.models import User
 
 
@@ -53,6 +54,11 @@ class PostForm(FlaskForm):
         DataRequired(), Length(min=1, max=140)])
     gif_url = HiddenField()
     submit = SubmitField(_l('Submit'))
+
+    def validate_gif_url(self, gif_url):
+        if gif_url.data and not is_giphy_url(gif_url.data):
+            raise ValidationError(
+                _('That GIF cannot be used. Choose one from the GIF picker.'))
 
 
 class SearchForm(FlaskForm):

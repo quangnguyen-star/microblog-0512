@@ -1,0 +1,23 @@
+<div id="gif-picker" class="d-inline" data-testid="gif-picker"
+     data-search-url="{{ url_for('main.search_gifs') }}"
+     data-searching="{{ _('Searching GIFs') }}"
+     data-none="{{ _('No GIFs found') }}"
+     data-unavailable="{{ _('GIFs unavailable right now') }}"
+     data-label="{{ _('GIF') }}">
+    <button type="button" id="gif-open" class="btn btn-outline-secondary btn-sm"
+            aria-expanded="false" aria-controls="gif-panel">{{ _('GIF') }}</button>
+    <div id="gif-panel" class="border rounded p-2 mt-2" role="group" aria-label="{{ _('GIF picker') }}" hidden>
+        <label for="gif-query" class="form-label">{{ _('Search GIFs') }}</label>
+        <input type="text" id="gif-query" class="form-control" autocomplete="off">
+        <div id="gif-status" class="form-text" role="status"></div>
+        <div id="gif-results" class="d-flex flex-wrap gap-2 mt-2"></div>
+    </div>
+    <div id="gif-preview" class="mt-2" hidden>
+        <img id="gif-preview-image" alt="{{ _('Selected GIF') }}" class="rounded" style="max-height: 120px; max-width: 100%;">
+        <button type="button" id="gif-remove" class="btn btn-outline-secondary btn-sm align-top">{{ _('Remove GIF') }}</button>
+    </div>
+    {% if form and form.gif_url.errors %}
+    <div class="text-danger small mt-2" role="alert" data-testid="gif-error">{{ form.gif_url.errors[0] }}</div>
+    {% endif %}
+</div>
+<script src="{{ url_for('static', filename='gif_picker.js') }}" defer></script>

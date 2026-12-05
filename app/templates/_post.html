@@ -15,6 +15,11 @@
                     username=user_link, when=moment(post.timestamp).fromNow()) }}
                 <br>
                 <span id="post{{ post.id }}">{{ post.body }}</span>
+                {% if post.gif_url %}
+                <div class="mt-2">
+                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
+                </div>
+                {% endif %}
                 {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
                 <br><br>
                 <span id="translation{{ post.id }}">
