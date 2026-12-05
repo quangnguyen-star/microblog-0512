@@ -19,14 +19,24 @@ def get_post_or_404(post_id):
     return db.get_or_404(Post, post_id)
 
 
+def get_visible_post_or_404(post_id, viewer):
+    post = get_post_or_404(post_id)
+    if post.hidden and not viewer.is_admin:
+        abort(404)
+    return post
+
+
 @bp.route('/users/<int:id>/bookmarks', methods=['GET'])
 @token_auth.login_required
 def get_bookmarks(id):
-    if token_auth.current_user().id != id:
+    user = token_auth.current_user()
+    if user.id != id:
         abort(403)
     page = request.args.get('page', 1, type=int)
     per_page = min(request.args.get('per_page', 10, type=int), 100)
-    query = sa.select(Bookmark).where(Bookmark.user_id == id).options(
+    query = sa.select(Bookmark).where(
+        Bookmark.user_id == id,
+        Bookmark.post.has(Post.visible_to(user))).options(
         so.joinedload(Bookmark.post).joinedload(Post.author)).order_by(
         Bookmark.timestamp.desc(), Bookmark.post_id.desc())
     return Bookmark.to_collection_dict(query, page, per_page,
@@ -43,7 +53,7 @@ def create_bookmark(id):
     post_id = data.get('post_id') if isinstance(data, dict) else None
     if not isinstance(post_id, int) or isinstance(post_id, bool):
         return bad_request('must include an integer post_id field')
-    post = get_post_or_404(post_id)
+    post = get_visible_post_or_404(post_id, user)
     bookmark = user.add_bookmark(post)
     created = sa.inspect(bookmark).pending
     try:
@@ -65,7 +75,7 @@ def delete_bookmark(id, post_id):
     user = token_auth.current_user()
     if user.id != id:
         abort(403)
-    post = get_post_or_404(post_id)
+    post = get_visible_post_or_404(post_id, user)
     if not user.remove_bookmark(post):
         abort(404)
     db.session.commit()
