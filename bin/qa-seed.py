@@ -10,7 +10,8 @@ Usage, from the app root with the app's env (bin/qa-seed feeds it to the running
 
 Prints test_username, test_password, test_user_id, test_feed_post, other_username, other_post
 and message_body. When the app has the Bookmark model it also prints the ids the bookmark
-scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out.
+scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out. It
+always prints the fu_* values the first-use fix scenarios start from (see seed_first_use).
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) can sign in.
@@ -43,6 +44,8 @@ QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
 EMAIL_DOMAIN = 'example.com'
 MAX_BODY_LENGTH = 140
+DEFAULT_RESET_TOKEN_SECONDS = 3600
+EXPIRED_RESET_TOKEN_SECONDS = -3600
 
 
 def log(message):
@@ -178,6 +181,71 @@ def seed_bookmarks(run_id, run, nonce, login_user, test_user):
     return ids
 
 
+def seed_first_use(run_id, run, nonce, login_user):
+    """Add the rows the first-use fix scenarios start from and return the ids they read.
+
+    A pager author with one more post than a page holds, so a profile has exactly two pages. The
+    login user follows that author, so Home has a second page, and receives one more message
+    than a page holds from the same author, so Messages has one too; the posts and messages are
+    older than everything else the login user has, and the login user's read time is set so the
+    unread count stays what it was. The login user also has a post in Spanish, which is what makes
+    the app offer Translate when a translator key is set. An empty author has no post, a taken user
+    holds the username the edit-profile scenarios try to save, and a reset user has a fresh and an
+    expired password-reset token, made the way the emailed link makes them, and a signed-in reset user
+    has a fresh token of its own for the scenario that opens the link while signed in, so that it does
+    not depend on the reset another scenario performs. The login user's
+    username is put back to its email (the edit-profile scenarios change its capitalisation and
+    restore it), and its email in capitals is printed for them to type.
+    """
+    tag = f'QA RUN {run_id}'
+    now = datetime.now(timezone.utc)
+    per_page = current_app.config['POSTS_PER_PAGE']
+    reset_seconds = current_app.config.get('RESET_PASSWORD_TOKEN_EXPIRES',
+                                           DEFAULT_RESET_TOKEN_SECONDS)
+
+    pager = new_user('fupage', run, nonce)
+    empty = new_user('fuempty', run, nonce)
+    taken = new_user('futaken', run, nonce)
+    resetter = new_user('fureset', run, nonce)
+    signed_in_resetter = new_user('fureset2', run, nonce)
+    page_posts = [Post(body=tagged_body(tag, f'paging post {number}', nonce),
+                       author=pager,
+                       timestamp=now - timedelta(minutes=10 + number))
+                  for number in range(per_page + 1)]
+    page_messages = [Message(author=pager, recipient=login_user,
+                             body=tagged_body(tag, f'paging message {number}', nonce),
+                             timestamp=now - timedelta(minutes=30 + number))
+                     for number in range(per_page + 1)]
+    spanish_post = Post(body=tagged_body(tag, 'esta es una publicacion de prueba', nonce),
+                        author=login_user, language='es',
+                        timestamp=now - timedelta(minutes=2))
+    login_user.last_message_read_time = now - timedelta(minutes=10)
+    login_user.username = login_user.email
+    db.session.add_all([pager, empty, taken, resetter, signed_in_resetter, *page_posts,
+                        *page_messages, spanish_post])
+    db.session.flush()
+    login_user.follow(pager)
+
+    def reset_token(seconds, user=resetter):
+        token = user.get_reset_password_token(expires_in=seconds)
+        return token.decode() if isinstance(token, bytes) else token
+
+    return {
+        'fu_page_username': pager.username,
+        'fu_page_newest_post_id': page_posts[0].id,
+        'fu_page_oldest_post_id': page_posts[-1].id,
+        'fu_es_post_id': spanish_post.id,
+        'fu_empty_username': empty.username,
+        'fu_taken_username': taken.username,
+        'fu_taken_upper': taken.username.upper(),
+        'fu_login_upper': login_user.email.upper(),
+        'fu_reset_username': resetter.username,
+        'fu_reset_token': reset_token(reset_seconds),
+        'fu_signed_in_token': reset_token(reset_seconds, signed_in_resetter),
+        'fu_expired_token': reset_token(EXPIRED_RESET_TOKEN_SECONDS),
+    }
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -203,6 +271,7 @@ def seed_rows(run_id, login_email):
     ])
     db.session.flush()
     test_user.follow(feed_author)
+    first_use_ids = seed_first_use(run_id, run, nonce, login_user)
     # What the app's own send_message route leaves behind, so the unread badge shows.
     login_user.add_notification('unread_message_count',
                                 login_user.unread_message_count())
@@ -221,6 +290,7 @@ def seed_rows(run_id, login_email):
         'other_post': other_post,
         'message_body': message_body,
         **bookmark_ids,
+        **first_use_ids,
     }
 
 

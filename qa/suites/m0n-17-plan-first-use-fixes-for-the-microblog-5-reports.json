@@ -1,0 +1,1555 @@
+{
+  "_about": "QA suite for the first-use fixes epic (M0N-17), written from the frozen contract of its cards (M0N-19 translate, M0N-20 paging and search, M0N-21 username check, M0N-22 password reset). Starting data comes from bin/qa-seed (the fu_* ids): a pager author with two pages of posts the login user follows and gets messages from, a Spanish post of the login user, an author with no posts, a taken username, a fresh and an expired reset token of a reset user, and a fresh token of a second reset user for the signed-in link scenario. A page past the end of Home, Explore, a profile and Messages is read back with api steps, which do not follow redirects, so a 302 pins the redirect; the frozen paging list does not name search, so its far page is only opened in the browser. Assumptions about the QA app: MS_TRANSLATOR_KEY is unset (.env.example leaves it empty) and there is no Elasticsearch, so a search never returns a post and the search-results paging is checked on the empty list only. Scenarios run one at a time (parallelism 1) and the last one changes the QA login user's username and puts it back, so it stays last.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-17-first-use-fixes",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-17-first-use-fixes",
+    "email": "qa+m0n-17-first-use-fixes@example.com",
+    "tag": "QA RUN m0n-17-first-use-fixes"
+  },
+  "_untested": {
+    "AC-1.2": "It needs MS_TRANSLATOR_KEY set in the app's own environment and a translation service that fails. QA_SEED_CMD and the session cannot set an app environment value and epic QA runs no stubs, so no screen QA drives offers the Translate link or shows its failure message. The link is reachable only when a key is set, which AC-1.1 (key unset) cannot show.",
+    "AC-4.2": "The scenario tagged AC-4.2 tests that a fresh reset link works. What the email says about how long the link is valid, and the hour itself, cannot be checked: QA has no mail server or mailbox, and no screen or API of the app shows a link's lifetime."
+  },
+  "scenarios": [
+    {
+      "name": "A signed-in user opens their profile and finds no Translate link under a post in another language",
+      "tags": [
+        "M0N-19",
+        "AC-1",
+        "AC-1.1"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the signed-in user's own profile from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the user's Spanish post is on the page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_ES_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no Translate link is offered under the Spanish post while no translation service is set up",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Translate",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile page as the signed-in user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user submits the search box blank and sees the Search Results page with No results found",
+      "tags": [
+        "M0N-20",
+        "AC-2",
+        "AC-2.1"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore, which carries the navigation search box",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the search box is in the navigation bar",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "placeholder",
+              "name": "Search",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "leave the search box blank (spaces only, which the browser lets through)",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "   "
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search page opened and the user was not sent back to Explore",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Search Results page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says there are no results",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "No results found"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the search with an empty q: the server answers the page itself, not a redirect",
+          "method": "GET",
+          "api_path": "/search?q=",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the search with no q at all: the same page, not a redirect",
+          "method": "GET",
+          "api_path": "/search",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user searches for text that matches nothing and sees the same No results found message",
+      "tags": [
+        "M0N-20",
+        "AC-2",
+        "AC-2.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore, which carries the navigation search box",
+          "url": "/explore"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a query that no post matches",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "qa-nomatch-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search page opened with the query",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search?q=qa-nomatch-{{run_id}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Search Results page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says there are no results",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "No results found"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search box still holds the query",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "placeholder",
+              "name": "Search",
+              "exact": true
+            },
+            "value": "qa-nomatch-{{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the search as the signed-in user: a normal page",
+          "method": "GET",
+          "api_path": "/search?q=qa-nomatch-{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens Home far past its last page and is taken back to the last page",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.1"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home with a page number far past the end",
+          "url": "/index?page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: Home opened signed in",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi,",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the last page offers a Newer posts link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows posts instead of an empty page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "said",
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the last one: the user's newest posts are not on it",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_ES_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Newer posts link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to a numbered page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page="
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page it leads to has an older page behind it: the link works",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "that page shows posts too",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "said",
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back Home far past the end: the server redirects instead of answering an empty page",
+          "method": "GET",
+          "api_path": "/index?page=999",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens Explore far past its last page and is taken back to the last page",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore with a page number far past the end",
+          "url": "/explore?page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the last page offers a Newer posts link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows posts instead of an empty page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "said",
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the last one: the user's newest posts are not on it",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_ES_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Newer posts link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to a numbered page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page="
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page it leads to has an older page behind it: the link works",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "that page shows posts too",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "said",
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back Explore far past the end: the server redirects instead of answering an empty page",
+          "method": "GET",
+          "api_path": "/explore?page=999",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens a profile far past its last page and is taken back to the last page",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with exactly two pages of posts, far past the end",
+          "url": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user landed on the last page, page 2",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the last page shows the author's oldest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Newer posts link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 1 shows the author's newest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_NEWEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest post is not on page 1",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 1 has an Older posts link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile far past the end: the server redirects",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=999",
+          "status": 302
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the real last page: it is answered, not redirected",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens Messages far past its last page and is taken back to the last page",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Messages from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest message is on the first page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Messages with a page number far past the end",
+          "url": "/messages?page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows messages instead of an empty page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "said",
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the last one: the newest message is not on it",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back Messages far past the end: the server redirects",
+          "method": "GET",
+          "api_path": "/messages?page=999",
+          "status": 302
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the second page of Messages: a real page is answered, not redirected",
+          "method": "GET",
+          "api_path": "/messages?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens search results far past the end and sees the normal empty results page",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.2",
+        "AC-3.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open search results for a query that matches nothing, far past the end",
+          "url": "/search?q=qa-nomatch-{{run_id}}&page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Search Results page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says there are no results",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "No results found"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "search again from the navigation bar",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "qa-again-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new search opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search?q=qa-again-{{run_id}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new search shows the same message",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "No results found"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the first page of the same search: a normal results page",
+          "method": "GET",
+          "api_path": "/search?q=qa-nomatch-{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the profile of someone with no posts far past its last page and sees the normal empty profile",
+      "tags": [
+        "M0N-20",
+        "AC-3",
+        "AC-3.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a profile with no posts at all, with a page number far past the end",
+          "url": "/user/{{secret:QA_SEED_FU_EMPTY_USERNAME}}?page=999"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows, with no error and no redirect loop",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "User: {{secret:QA_SEED_FU_EMPTY_USERNAME}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "an empty list offers no Newer posts link",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "an empty list offers no Older posts link",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the user from this page",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the follow is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You are following {{secret:QA_SEED_FU_EMPTY_USERNAME}}!"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is back on the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_FU_EMPTY_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile: the page is answered",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_EMPTY_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-out person opens an expired password reset link, is told why and asks for a new link",
+      "tags": [
+        "M0N-22",
+        "AC-4",
+        "AC-4.1"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a reset link whose hour has run out",
+          "url": "/auth/reset_password/{{secret:QA_SEED_FU_EXPIRED_TOKEN}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the person was taken to the page where a new link is requested",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/reset_password_request"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the link is invalid or has expired",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "That password reset link is invalid or has expired. Please request a new one."
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reset request page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Reset Password",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type an address to ask for a new link",
+          "target": {
+            "by": "label",
+            "name": "Email",
+            "exact": true
+          },
+          "value": "qa+{{run_id}}@example.com"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "ask for a new link",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Request Password Reset",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the request returned to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the request is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Check your email for the instructions to reset your password"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the expired link: the server redirects instead of showing a form",
+          "method": "GET",
+          "api_path": "/auth/reset_password/{{secret:QA_SEED_FU_EXPIRED_TOKEN}}",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "A signed-out person opens a fresh password reset link, sets a new password and signs in with it",
+      "tags": [
+        "M0N-22",
+        "AC-4",
+        "AC-4.2"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a freshly emailed reset link",
+          "url": "/auth/reset_password/{{secret:QA_SEED_FU_RESET_TOKEN}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link works: the reset form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Reset Your Password",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "Pw-{{run_id}}-new"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type it again",
+          "target": {
+            "by": "label",
+            "name": "Repeat Password",
+            "exact": true
+          },
+          "value": "Pw-{{run_id}}-new"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the new password",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Request Password Reset",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the person was taken to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reset is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your password has been reset."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the account's username",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_FU_RESET_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the new password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "Pw-{{run_id}}-new"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "sign in with the new password",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Sign In",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new password signs the person in to Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi, {{secret:QA_SEED_FU_RESET_USERNAME}}!",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back a page only a signed-in user gets, as the new session",
+          "method": "GET",
+          "api_path": "/edit_profile",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens a password reset link, is told they are signed in, logs out and the link works",
+      "tags": [
+        "M0N-22",
+        "AC-4",
+        "AC-4.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a reset link while signed in",
+          "url": "/auth/reset_password/{{secret:QA_SEED_FU_SIGNED_IN_TOKEN}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the user is already signed in",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You are already signed in. Log out first to reset a password."
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is on Home, still signed in",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi,",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "log out as the message says",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Logout",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the same reset link signed out",
+          "url": "/auth/reset_password/{{secret:QA_SEED_FU_SIGNED_IN_TOKEN}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link stays open: the person is not sent away",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/reset_password/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reset form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Reset Your Password",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the link signed out: the form is answered",
+          "method": "GET",
+          "api_path": "/auth/reset_password/{{secret:QA_SEED_FU_SIGNED_IN_TOKEN}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user cannot save a username another user already has, in any capitalisation or with extra spaces",
+      "tags": [
+        "M0N-21",
+        "AC-5",
+        "AC-5.1"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type another user's username in capitals",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_FU_TAKEN_UPPER}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form refuses the capitalised username",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Please use a different username."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page again",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type another user's username with a trailing space",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_FU_TAKEN_USERNAME}} "
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form refuses the padded username",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Please use a different username."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page fresh from the server",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored username is still the user's own",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Username",
+              "exact": true
+            },
+            "value": "{{secret:QA_LOGIN_EMAIL}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the user's own profile under its old username",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user saves their own username with spaces around it and it is stored without them",
+      "tags": [
+        "M0N-21",
+        "AC-5",
+        "AC-5.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the user's own username with spaces on both sides",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "  {{secret:QA_LOGIN_EMAIL}}  "
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the save is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your changes have been saved."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page fresh from the server",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored username has no leading or trailing spaces",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Username",
+              "exact": true
+            },
+            "value": "{{secret:QA_LOGIN_EMAIL}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile under the unpadded username: it exists",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user saves their own username unchanged and then changes only its capitalisation",
+      "tags": [
+        "M0N-21",
+        "AC-5",
+        "AC-5.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile with the username unchanged",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unchanged save is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your changes have been saved."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the same username in capitals",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_FU_LOGIN_UPPER}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile under the capitalised username: it was stored",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_LOGIN_UPPER}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Edit Profile page fresh from the server",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored username is the capitalised one",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Username",
+              "exact": true
+            },
+            "value": "{{secret:QA_SEED_FU_LOGIN_UPPER}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the original capitalisation back",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the profile under the original username: it is restored",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    }
+  ]
+}
