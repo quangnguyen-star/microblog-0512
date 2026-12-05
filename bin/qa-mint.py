@@ -9,8 +9,9 @@ Usage, from the app root with the app's env (bin/qa-login feeds it to the runnin
 
 Only a qa+* address is accepted. The user gets a password hash that no credential can match,
 so nobody can sign in to it. The username is the email itself, which puts the email on the
-user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The app
-has no roles, so the only role accepted is "user" (or none).
+user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The app's
+only role is admin (User.is_admin): the role "admin" makes the user an admin through the model,
+the role "user" (or none) leaves the user as it is, a normal user.
 
 Stdout is the cookie value and nothing else; everything else goes to stderr.
 """
@@ -25,6 +26,7 @@ from app.models import User
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
+ROLES = ('', 'user', 'admin')
 
 
 def fail(message):
@@ -46,13 +48,24 @@ def find_or_create_user(email):
     return user
 
 
+def grant_role(user, role):
+    """Give the user the role through the app's own model; the plain roles need nothing."""
+    if role != 'admin':
+        return
+    if not hasattr(User, 'is_admin'):
+        fail('the app has no admin role in this tree')
+    if not user.is_admin:
+        user.is_admin = True
+        db.session.commit()
+
+
 def main(args):
     email = args[0] if args else ''
     role = args[1].strip() if len(args) > 1 else ''
     if not QA_EMAIL.match(email):
         fail('the email must be a qa+* address')
-    if role not in ('', 'user'):
-        fail('the app has no roles, so the role must be empty or user')
+    if role not in ROLES:
+        fail('the role must be empty, user or admin')
 
     app = create_app()
     serializer = app.session_interface.get_signing_serializer(app)
@@ -63,6 +76,7 @@ def main(args):
         # A fresh QA database has no schema yet; this is a no-op when the app has already migrated it.
         upgrade()
         user = find_or_create_user(email)
+        grant_role(user, role)
         value = serializer.dumps({'_user_id': user.get_id(), '_fresh': True})
     sys.stdout.write(value + '\n')
 

@@ -1,0 +1,3225 @@
+{
+  "_about": "QA suite for the admin role and hiding posts epic (M0N-23). Starting data comes from bin/qa-seed (rows and ids keyed ah_*): a normal user is the QA login user, an admin is the \"admin\" role session that bin/qa-login mints (bin/qa-mint.py sets User.is_admin), and the two admins that call the JSON API have a generated password that bin/qa-seed prints. A scenario acts as one user, so each stage starts from the state the seed made: a post already hidden, a user not yet promoted. The profile scenarios use an author with a single post so the Hide, Unhide and Hidden controls of that page are the only ones on it. Scenarios run one at a time (parallelism 1) because the signed-in scenarios of a shard share its one login user and its one admin. The AC-7 scenarios repeat the regression flows of the earlier suites with usernames and post text of their own, so they never collide with those suites in one database.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-23-admin-hide",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-23-admin-hide",
+    "email": "qa+m0n-23-admin-hide@example.com",
+    "tag": "QA RUN m0n-23-admin-hide"
+  },
+  "_untested": {
+    "AC-1.1": "The QA database is never empty when a scenario starts: the build seeds testuser and friend and QA_LOGIN_CMD makes the login user before the first step, so no registration through the sign-up page can be the first one. The unit tests of M0N-25 cover it; the QA scenario tagged AC-1.3 covers the registration that comes after the first.",
+    "AC-1.2": "The same reason: POST /api/users cannot create the first user of a database that already holds the seeded users. The scenario tagged AC-1.3 signs up a later user through the API and checks that the API treats them as a normal user.",
+    "AC-3.2": "Search cannot be exercised: a search needs Elasticsearch, QA has none, so a search never returns a post and a hidden post could not be told from a visible one. The same holds for the search part of AC-4. Hiding in search is covered by the unit tests of M0N-26 and M0N-28.",
+    "AC-5.4": "The first half is tested (a hidden post is missing from a normal user's bookmarks in the API and cannot be bookmarked). That it returns when it is unhidden needs an admin and a normal user to act in one scenario, and the API shows an admin no flag to read the change back; AC-2.3 and AC-5.1 check the unhide itself."
+  },
+  "scenarios": [
+    {
+      "name": "A person who registers after the first user is not an admin",
+      "tags": [
+        "M0N-25",
+        "AC-1",
+        "AC-1.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the registration page",
+          "url": "/auth/register"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new username tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-ah-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new email address",
+          "target": {
+            "by": "label",
+            "name": "Email",
+            "exact": true
+          },
+          "value": "qa-ah-reg-{{run_id}}@example.com"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-ah-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "repeat the password",
+          "target": {
+            "by": "label",
+            "name": "Repeat Password",
+            "exact": true
+          },
+          "value": "pw-qa-ah-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the registration form",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Register",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "registration sends the new person to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for users with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the new person",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"qa-ah-reg-{{run_id}}:pw-qa-ah-reg-{{run_id}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the new person gets a token with the password they registered with",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the new person tries to hide a visible post through the API",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_REG_POST_ID}}/hide",
+          "status": 403,
+          "capture": {
+            "hide_refusal": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API refuses them: they are not an admin",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hide_refusal",
+            "value": "Forbidden"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin hides a post from the post itself and sees it marked Hidden with an Unhide button",
+      "tags": [
+        "M0N-26",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.2"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with one visible post",
+          "url": "/user/{{secret:QA_SEED_AH_HIDE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin sees a Hide button on the visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Hide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Hide on the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Hide",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page came back to the post after hiding it",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_AH_HIDE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is marked Hidden",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Hidden",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has an Unhide button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unhide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Hide button is gone from the post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Hide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the admin",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_HIDE_USERNAME}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "load the profile again from the server",
+          "url": "/user/{{secret:QA_SEED_AH_HIDE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is still hidden after a fresh page load: the change was stored",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unhide",
+              "exact": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin unhides a hidden post and it is shown normally again",
+      "tags": [
+        "M0N-26",
+        "AC-2",
+        "AC-2.3"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with one hidden post",
+          "url": "/user/{{secret:QA_SEED_AH_UNHIDE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin sees the post marked Hidden",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Hidden",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Unhide on the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Unhide",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page came back to the post after unhiding it",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_AH_UNHIDE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows its Hide button again, as a visible post does",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Hide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Hidden mark is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Hidden",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Unhide button is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unhide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the admin",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_UNHIDE_USERNAME}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "load the profile again from the server",
+          "url": "/user/{{secret:QA_SEED_AH_UNHIDE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is still visible after a fresh page load: the change was stored",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Hide",
+              "exact": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A normal user does not see their own hidden post on Home or Explore",
+      "tags": [
+        "M0N-26",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home as the QA login user, who is a normal user",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home lists the QA login user's own visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_VISIBLE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home does not list their own hidden post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore lists the visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_VISIBLE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore does not list the hidden post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers Explore for the normal user",
+          "method": "GET",
+          "api_path": "/explore",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A normal user does not see a hidden post on its author's profile or on their own profile",
+      "tags": [
+        "M0N-26",
+        "AC-3",
+        "AC-3.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with a visible and a hidden post",
+          "url": "/user/{{secret:QA_SEED_AH_A_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile lists the visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_A_VISIBLE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile does not list the hidden post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_A_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the QA login user's own profile from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the own profile opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "their own profile lists their visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_VISIBLE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "their own profile does not list their hidden post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the author's profile",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_A_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A normal user's Bookmarks page leaves out a bookmarked post that is hidden",
+      "tags": [
+        "M0N-26",
+        "AC-3",
+        "AC-3.4"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home as the QA login user, who bookmarked a visible and a hidden post",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Bookmarks from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Bookmarks opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/bookmarks"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the visible bookmarked post is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_AH_BK_VISIBLE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden bookmarked post is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_BK_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Bookmarks page for the normal user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A normal user's pages and Older posts link count only the posts they can see",
+      "tags": [
+        "M0N-26",
+        "AC-3",
+        "AC-3.5"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with a hidden post newer than 26 visible ones",
+          "url": "/user/{{secret:QA_SEED_AH_PAGER_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 1 starts with the newest visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_NEWEST_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is not on page 1",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Older posts to page 2",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 holds the oldest visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_OLDEST_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post at the page edge is on page 1 for them, not page 2",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_EDGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "there is no page 3: the hidden post is not counted",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "page 2 exists for the normal user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_PAGER_USERNAME}}?page=2",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "page 3 does not: the server redirects to the last page",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_PAGER_USERNAME}}?page=3",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "An admin sees a hidden post on a profile marked Hidden with an Unhide button, and the page count includes it",
+      "tags": [
+        "M0N-26",
+        "AC-4"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the author whose newest post is hidden",
+          "url": "/user/{{secret:QA_SEED_AH_PAGER_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin sees the hidden post on page 1",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is marked Hidden",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Hidden",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post has an Unhide button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unhide",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Older posts to page 2",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post at the page edge moved to page 2 because the hidden post counts",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PAGER_EDGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 has no hidden post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Hidden",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "page 2 exists for the admin",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_PAGER_USERNAME}}?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin sees a hidden post on Explore",
+      "tags": [
+        "M0N-26",
+        "AC-4"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home as the admin",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore lists a visible post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_VISIBLE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore also lists the hidden post for the admin",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_OWN_HIDDEN_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers Explore for the admin",
+          "method": "GET",
+          "api_path": "/explore",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin who follows an author sees the author's hidden post on Home",
+      "tags": [
+        "M0N-26",
+        "AC-4"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with one hidden post",
+          "url": "/user/{{secret:QA_SEED_AH_HOME_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the author",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "following sends the admin back to the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_AH_HOME_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin follows the author",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unfollow",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Home from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Home",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home opened as the admin",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi, {{secret:QA_LOGIN_EMAIL_ADMIN}}!",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is on the admin's Home timeline",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_HOME_POST_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the author's profile",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_HOME_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin bookmarks a hidden post and finds it on the Bookmarks page",
+      "tags": [
+        "M0N-26",
+        "AC-4"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with one hidden post",
+          "url": "/user/{{secret:QA_SEED_AH_BMH_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "bookmark the hidden post",
+          "target": {
+            "by": "testid",
+            "name": "bookmark-toggle-{{secret:QA_SEED_AH_BMH_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page came back to the post after the bookmark was saved",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_AH_BMH_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Bookmarks from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Bookmarks opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/bookmarks"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is listed on the admin's Bookmarks",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_BMH_POST_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post carries its bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_AH_BMH_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Bookmarks page for the admin",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API, hides a post and unhides it again",
+      "tags": [
+        "M0N-27",
+        "AC-5",
+        "AC-5.1"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for users with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded admin",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AH_ADMIN_USERNAME}}:{{secret:QA_SEED_AH_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "hide the visible post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_HIDE_POST_ID}}/hide",
+          "status": 200,
+          "capture": {
+            "hidden_id": "$.id",
+            "is_hidden": "$.hidden"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer names the post that was hidden",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hidden_id",
+            "value": "{{secret:QA_SEED_AH_API_HIDE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is hidden",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "is_hidden",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unhide the post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_HIDE_POST_ID}}/unhide",
+          "status": 200,
+          "capture": {
+            "shown_id": "$.id",
+            "is_shown_hidden": "$.hidden"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer names the post that was unhidden",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "shown_id",
+            "value": "{{secret:QA_SEED_AH_API_HIDE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is visible again",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "is_shown_hidden",
+            "value": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A normal user signs up through the API and is refused hide and unhide",
+      "tags": [
+        "M0N-27",
+        "M0N-25",
+        "AC-5",
+        "AC-5.2",
+        "AC-1",
+        "AC-1.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "sign up a new user through the API",
+          "method": "POST",
+          "api_path": "/api/users",
+          "status": 201,
+          "capture": {
+            "user_id": "$.id",
+            "user_name": "$.username"
+          },
+          "body": {
+            "username": "qa-ah-api-{{run_id}}",
+            "email": "qa-ah-api-{{run_id}}@example.com",
+            "password": "pw-qa-ah-api-{{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the new user's basic auth header",
+          "from_capture": "user_name",
+          "expr": "\"Basic \" + ((. + \":pw-qa-ah-api-{{run_id}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the new user gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "try to hide a visible post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_NORM_POST_ID}}/hide",
+          "status": 403,
+          "capture": {
+            "hide_refusal": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "hide is refused for a user who is not an admin",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hide_refusal",
+            "value": "Forbidden"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "try to unhide the post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_NORM_POST_ID}}/unhide",
+          "status": 403,
+          "capture": {
+            "unhide_refusal": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "unhide is refused too",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unhide_refusal",
+            "value": "Forbidden"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_AH_API_NORM_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "bookmark_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the post: it is still visible",
+          "method": "POST",
+          "api_path": "/api/users/{{user_id}}/bookmarks",
+          "status": 201,
+          "capture": {
+            "bookmarked_id": "$.post_id"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "bookmark_body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused hide changed nothing: a normal user can still bookmark the post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "bookmarked_id",
+            "value": "{{secret:QA_SEED_AH_API_NORM_POST_ID}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API: no token is refused with 401 and a missing post answers 404",
+      "tags": [
+        "M0N-27",
+        "AC-5",
+        "AC-5.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "hide with no token",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_OPEN_POST_ID}}/hide",
+          "status": 401,
+          "capture": {
+            "no_token_hide": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "hide with no token answers 401",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "no_token_hide",
+            "value": "Unauthorized"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unhide with no token",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_OPEN_POST_ID}}/unhide",
+          "status": 401,
+          "capture": {
+            "no_token_unhide": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "unhide with no token answers 401",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "no_token_unhide",
+            "value": "Unauthorized"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded admin",
+          "from_capture": "no_token_unhide",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AH_ADMIN_USERNAME}}:{{secret:QA_SEED_AH_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "hide a post that does not exist",
+          "method": "POST",
+          "api_path": "/api/posts/987654321/hide",
+          "status": 404,
+          "capture": {
+            "missing_hide": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "hide of a missing post answers 404",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "missing_hide",
+            "value": "Not Found"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unhide a post that does not exist",
+          "method": "POST",
+          "api_path": "/api/posts/987654321/unhide",
+          "status": 404,
+          "capture": {
+            "missing_unhide": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "unhide of a missing post answers 404",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "missing_unhide",
+            "value": "Not Found"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and a hidden post is missing from their bookmarks",
+      "tags": [
+        "M0N-27",
+        "AC-5",
+        "AC-5.4",
+        "AC-3",
+        "AC-3.4"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list bookmarks with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the test user gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks: one visible and one hidden post are bookmarked",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "keep the two posts of this scenario that the list returned",
+          "from_capture": "bookmarks",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_AH_API_BKV_POST_ID}}\" | tonumber) or .post_id == (\"{{secret:QA_SEED_AH_API_BKH_POST_ID}}\" | tonumber)) | .post_id | tostring] | join(\",\")",
+          "capture": {
+            "listed": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "only the visible post is listed: the hidden one is left out",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "listed",
+            "value": "{{secret:QA_SEED_AH_API_BKV_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the hidden post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_AH_API_BKH_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "hidden_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the hidden post again",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "status": 404,
+          "capture": {
+            "bookmark_refusal": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "hidden_body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a normal user cannot bookmark a hidden post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "bookmark_refusal",
+            "value": "Not Found"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin makes another user an admin from that user's profile",
+      "tags": [
+        "M0N-26",
+        "AC-6",
+        "AC-6.1"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a normal user",
+          "url": "/user/{{secret:QA_SEED_AH_PROMO_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin sees a Make admin button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Make admin",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Make admin",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Make admin",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a confirmation message names the user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AH_PROMO_USERNAME}} is now an admin."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "load the profile again from the server",
+          "url": "/user/{{secret:QA_SEED_AH_PROMO_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_AH_PROMO_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile now shows the Admin label",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Admin",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Make admin button is gone: the user is an admin and it was stored",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Make admin",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the admin",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AH_PROMO_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A normal user never sees Make admin and a direct request for it is refused",
+      "tags": [
+        "M0N-26",
+        "AC-6",
+        "AC-6.2"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of another normal user",
+          "url": "/user/{{secret:QA_SEED_AH_NOPROMO_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_AH_NOPROMO_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile page is shown to the normal user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Send private message",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the normal user sees no Make admin button",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Make admin",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the make-admin request directly",
+          "method": "POST",
+          "api_path": "/user/{{secret:QA_SEED_AH_NOPROMO_USERNAME}}/make_admin",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "load the profile again from the server",
+          "url": "/user/{{secret:QA_SEED_AH_NOPROMO_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "there is still no Make admin button after the refused request",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Make admin",
+              "exact": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user an admin made an admin signs in to the API and can hide and unhide a post",
+      "tags": [
+        "M0N-26",
+        "M0N-27",
+        "AC-6",
+        "AC-6.3"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for users with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded user whom an admin made an admin",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AH_PROMOTED_USERNAME}}:{{secret:QA_SEED_AH_PROMOTED_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the promoted admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "hide the visible post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_PROMO_POST_ID}}/hide",
+          "status": 200,
+          "capture": {
+            "is_hidden": "$.hidden"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the promoted admin hid the post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "is_hidden",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unhide the post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AH_API_PROMO_POST_ID}}/unhide",
+          "status": 200,
+          "capture": {
+            "is_shown_hidden": "$.hidden"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the promoted admin unhid the post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "is_shown_hidden",
+            "value": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A new person registers an account and signs in with it",
+      "tags": [
+        "M0N-25",
+        "AC-7",
+        "register"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the registration page",
+          "url": "/auth/register"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new username tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-ah7-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new email address",
+          "target": {
+            "by": "label",
+            "name": "Email",
+            "exact": true
+          },
+          "value": "qa-ah7-reg-{{run_id}}@example.com"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-ah7-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "repeat the password",
+          "target": {
+            "by": "label",
+            "name": "Repeat Password",
+            "exact": true
+          },
+          "value": "pw-qa-ah7-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the registration form",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Register",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "registration sends the new person to the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the new username on the sign-in page",
+          "target": {
+            "by": "label",
+            "name": "Username",
+            "exact": true
+          },
+          "value": "qa-ah7-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the new password",
+          "target": {
+            "by": "label",
+            "name": "Password",
+            "exact": true
+          },
+          "value": "pw-qa-ah7-reg-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "submit the sign-in form",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Sign In",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the home page greets the newly registered person by name",
+          "expected": {
+            "kind": "text_present",
+            "text": "Hi, qa-ah7-reg-{{run_id}}!"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the new user's profile page with the session the sign-in made",
+          "method": "GET",
+          "api_path": "/user/qa-ah7-reg-{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user signs out and is refused the protected pages",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "sign-out"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page signed in",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the session is signed in, the Logout link is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Logout",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "sign out",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Logout",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "signing out lands on the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/auth/login"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation offers Login again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Login",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "try to open Explore after signing out",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore now refuses the visitor and asks for sign-in first",
+          "expected": {
+            "kind": "url_contains",
+            "url": "next=%2Fexplore"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for Explore again with what the browser holds after signing out: the server refuses it and redirects to sign-in",
+          "method": "GET",
+          "api_path": "/explore",
+          "status": 302
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user writes a post and finds it on Explore and on their profile",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "post",
+        "explore",
+        "profile"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a post tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA ah7 post {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on the home timeline",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA ah7 post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on Explore",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA ah7 post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the user's own profile",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post appears on the user's profile",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA ah7 post {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the user's own profile page as the signed-in user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user follows and unfollows another user and the home timeline follows suit",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "follow"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user not yet followed",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow that user",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile now offers Unfollow",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Unfollow",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the signed-in session as JSON: the notifications the app serves to the session user",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notifications": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the nonce out of the followed user's seeded post",
+          "from_capture": "notifications",
+          "expr": "\"{{secret:QA_SEED_OTHER_POST}}\" | split(\" \") | last",
+          "capture": {
+            "other_nonce": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home timeline",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the followed user's post is on the home timeline, tagged with the run",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} other post {{other_nonce}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the followed user's profile again",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "unfollow that user",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Unfollow",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile offers Follow again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Follow",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home timeline again",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unfollowed user's post left the home timeline",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_OTHER_POST}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user sends a private message to another user",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "messages"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the recipient's profile",
+          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the message form",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Send private message",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message form for that recipient opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/send_message/{{secret:QA_SEED_OTHER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA message {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the message",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "sending returns to the recipient's profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app confirms the message was stored and sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your message has been sent."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the recipient's profile page, where the send returned",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_OTHER_USERNAME}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user sees a received private message on their Messages page",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "messages"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the navigation offers Messages",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Messages"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Messages page",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages heading is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Messages",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message another user sent is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the notifications the app serves to the session user",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "first_notification": "$[0].name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unread message counter the seed and the Messages page maintain is stored for the user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_notification",
+            "value": "unread_message_count"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user sees the bookmark icon on Home and Explore and bookmarks a post from Explore",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "bookmarks"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, which lists the QA login user's own seeded post",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: Home opened signed in as the QA login user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi, {{secret:QA_LOGIN_EMAIL}}!",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post on Home carries a bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the same post on Explore carries a bookmark icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the bookmark icon of the post on Explore",
+          "target": {
+            "by": "testid",
+            "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page came back to the post after the bookmark was saved",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is listed on the Bookmarks page with its icon",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_LOGIN_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user removes a bookmark and the icon shows outline",
+      "tags": [
+        "M0N-26",
+        "AC-7",
+        "bookmarks"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user whose one post the QA login user bookmarked",
+          "url": "/user/{{secret:QA_SEED_BM_REMOVE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows filled for a bookmarked post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Remove bookmark",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the bookmark icon to remove the bookmark",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Remove bookmark",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the click came back to the post on the profile",
+          "expected": {
+            "kind": "url_contains",
+            "url": "#post{{secret:QA_SEED_BM_REMOVE_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the icon shows outline once the bookmark is removed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Bookmark post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the Bookmarks page back through the session cookie: the server answers it for the signed-in user",
+          "method": "GET",
+          "api_path": "/bookmarks",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Bookmarks page",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Bookmarks page has loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Bookmarks",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server removed the bookmark: the post is no longer listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_BM_REMOVE_POST_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the search page from the navigation bar",
+      "tags": [
+        "M0N-28",
+        "M0N-26",
+        "AC-7",
+        "search"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore, which carries the navigation search box",
+          "url": "/explore"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search box is in the navigation bar",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "placeholder",
+              "name": "Search",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a query tagged with our run",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "QA search {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search page opened with the query",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search?q="
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search results page rendered without Elasticsearch",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the search page for the same query as the signed-in user",
+          "method": "GET",
+          "api_path": "/search?q=QA+search+{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A new user is created through the API and signs in with basic auth to get a token",
+      "tags": [
+        "M0N-25",
+        "M0N-27",
+        "AC-7",
+        "token-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a user through the API",
+          "method": "POST",
+          "api_path": "/api/users",
+          "body": {
+            "username": "qa-ah7-api-{{run_id}}",
+            "email": "qa-ah7-api-{{run_id}}@example.com",
+            "password": "pw-qa-ah7-api-{{run_id}}"
+          },
+          "status": 201,
+          "capture": {
+            "user_id": "$.id",
+            "user_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API echoed the new user's username",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "user_name",
+            "value": "qa-ah7-api-{{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header from the username and password",
+          "from_capture": "user_name",
+          "expr": "\"Basic \" + ((. + \":pw-qa-ah7-api-{{run_id}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the username and password with basic auth to the tokens endpoint",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the new user back with the token",
+          "method": "GET",
+          "api_path": "/api/users/{{user_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "read_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the token reads the user the API created",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_name",
+            "value": "qa-ah7-api-{{run_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and reads users, a user, followers and following",
+      "tags": [
+        "M0N-27",
+        "AC-7",
+        "users-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the users list without a token",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the users list with the token",
+          "method": "GET",
+          "api_path": "/api/users?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "users": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "find the seeded test user's id in the list",
+          "from_capture": "users",
+          "expr": "[.[] | select(.username == \"{{secret:QA_SEED_TEST_USERNAME}}\")] | .[0].id",
+          "capture": {
+            "test_user_id": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded test user",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "read_name": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the single-user read returns the seeded test user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_name",
+            "value": "{{secret:QA_SEED_TEST_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read who the seeded test user follows",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}/following",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "following": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "reduce the following list to yes or no",
+          "from_capture": "following",
+          "expr": "if length > 0 then \"yes\" else \"no\" end",
+          "capture": {
+            "follows_someone": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the seeded test user follows at least one user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "follows_someone",
+            "value": "yes"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded test user's followers",
+          "method": "GET",
+          "api_path": "/api/users/{{test_user_id}}/followers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "followers_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the followers list answered with its first page",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followers_page",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API, adds a post twice and removes it twice",
+      "tags": [
+        "M0N-27",
+        "AC-7",
+        "bookmarks-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a bookmark with no token before signing in",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "body": {
+            "post_id": 1
+          },
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body that names the post",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_C_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "add_c_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the post",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_c_body",
+          "status": 201
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the same post again",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_c_body",
+          "status": 200,
+          "capture": {
+            "again_post_id": "$.post_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second add answers with the same bookmark",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "again_post_id",
+            "value": "{{secret:QA_SEED_BM_API_C_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the test user's bookmarks",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items",
+            "list_page": "$._meta.page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count how many of the listed bookmarks are that post",
+          "from_capture": "bookmarks",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_C_POST_ID}}\" | tonumber))] | length",
+          "capture": {
+            "listed_times": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is bookmarked once, with no duplicate",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "listed_times",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "remove the bookmark",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks/{{secret:QA_SEED_BM_API_C_POST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 204
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "remove the same bookmark again",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks/{{secret:QA_SEED_BM_API_C_POST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 404
+        }
+      ]
+    }
+  ]
+}

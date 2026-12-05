@@ -11,10 +11,13 @@ Usage, from the app root with the app's env (bin/qa-seed feeds it to the running
 Prints test_username, test_password, test_user_id, test_feed_post, other_username, other_post
 and message_body. When the app has the Bookmark model it also prints the ids the bookmark
 scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out. It
-always prints the fu_* values the first-use fix scenarios start from (see seed_first_use).
+always prints the fu_* values the first-use fix scenarios start from (see seed_first_use). When
+the app has the admin role and hidden posts (User.is_admin, Post.hidden) it also prints the ah_*
+values the admin and hide scenarios start from (see seed_admin_hide).
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
-(testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) can sign in.
+(testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) and the two admins of
+seed_admin_hide, whose generated passwords are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
@@ -39,6 +42,8 @@ try:
     from app.models import Bookmark
 except ImportError:
     Bookmark = None
+
+HAS_HIDING = hasattr(User, 'is_admin') and hasattr(Post, 'hidden')
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
@@ -246,6 +251,106 @@ def seed_first_use(run_id, run, nonce, login_user):
     }
 
 
+def seed_admin_hide(run_id, run, nonce, login_user, test_user):
+    """Add the rows the admin and hidden-post scenarios start from and return the ids they read.
+
+    Each profile scenario gets an author of its own with a single post, so the Hide, Unhide and
+    Hidden controls on that profile are the only ones on it. The QA login user stays a normal user:
+    it has one visible and one hidden post of its own, the newest posts, so Home and Explore list them
+    first, and bookmarks on one visible and one hidden post, newer than every other bookmark it holds.
+    A normal author has one visible and one hidden post. The pager author has one more visible post
+    than a page holds and a hidden post newer than all of them: a normal user sees two pages, and an
+    admin sees the hidden post on page 1, which moves the visible post at index per_page to page 2.
+    The seed test user, a normal user with a password, bookmarks one visible and one hidden post.
+    Two admins have a generated password, printed: one stands for the first admin and one for a user
+    another admin promoted. Users are inserted directly, so nothing here calls User.claim_first_admin.
+    """
+    tag = f'QA RUN {run_id}'
+    now = datetime.now(timezone.utc)
+    older = now - timedelta(hours=3)
+    per_page = current_app.config['POSTS_PER_PAGE']
+
+    def post(author, what, hidden=False, at=older):
+        return Post(body=tagged_body(tag, what, nonce), author=author, hidden=hidden,
+                    timestamp=at)
+
+    def bookmark(user, bookmarked, minutes_ago):
+        db.session.add(Bookmark(user_id=user.id, post_id=bookmarked.id,
+                                timestamp=now - timedelta(minutes=minutes_ago)))
+
+    def admin_with_password(role):
+        user = new_user(role, run, nonce)
+        user.is_admin = True
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        return user, password
+
+    roles = ('ahhide', 'ahunhide', 'ahhome', 'ahbmh', 'aha', 'ahpager', 'ahpromo', 'ahnopromo',
+             'ahbk', 'ahapi')
+    users = {role: new_user(role, run, nonce) for role in roles}
+    admin, admin_password = admin_with_password('ahadmin')
+    promoted, promoted_password = admin_with_password('ahpromoted')
+
+    api_names = ('reg', 'hide', 'promo', 'norm', 'open', 'bkv', 'bkh')
+    api_posts = {name: post(users['ahapi'], f'ah api {name} post', hidden=name == 'bkh')
+                 for name in api_names}
+    hide_post = post(users['ahhide'], 'ah hide post')
+    unhide_post = post(users['ahunhide'], 'ah unhide post', hidden=True)
+    home_post = post(users['ahhome'], 'ah home post', hidden=True)
+    bmh_post = post(users['ahbmh'], 'ah bookmark hidden post', hidden=True)
+    own_visible = post(login_user, 'ah own visible post', at=now)
+    own_hidden = post(login_user, 'ah own hidden post', hidden=True, at=now)
+    a_visible = post(users['aha'], 'ah author visible post')
+    a_hidden = post(users['aha'], 'ah author hidden post', hidden=True)
+    bk_visible = post(users['ahbk'], 'ah bookmarked visible post')
+    bk_hidden = post(users['ahbk'], 'ah bookmarked hidden post', hidden=True)
+    pager_posts = [post(users['ahpager'], f'ah pager post {number}', hidden=number == 0,
+                        at=older - timedelta(minutes=number))
+                   for number in range(per_page + 2)]
+    db.session.add_all([*users.values(), admin, promoted, *api_posts.values(), hide_post,
+                        unhide_post, home_post, bmh_post, own_visible, own_hidden,
+                        a_visible, a_hidden, bk_visible, bk_hidden, *pager_posts])
+    db.session.flush()
+
+    bookmark(login_user, bk_visible, 2)
+    bookmark(login_user, bk_hidden, 3)
+    bookmark(test_user, api_posts['bkv'], 2)
+    bookmark(test_user, api_posts['bkh'], 3)
+
+    ids = {
+        'ah_hide_username': users['ahhide'].username,
+        'ah_hide_post_id': hide_post.id,
+        'ah_unhide_username': users['ahunhide'].username,
+        'ah_unhide_post_id': unhide_post.id,
+        'ah_own_visible_body': own_visible.body,
+        'ah_own_hidden_body': own_hidden.body,
+        'ah_a_username': users['aha'].username,
+        'ah_a_visible_body': a_visible.body,
+        'ah_a_hidden_body': a_hidden.body,
+        'ah_bk_visible_id': bk_visible.id,
+        'ah_bk_hidden_body': bk_hidden.body,
+        'ah_pager_username': users['ahpager'].username,
+        'ah_pager_newest_body': pager_posts[1].body,
+        'ah_pager_hidden_body': pager_posts[0].body,
+        'ah_pager_edge_body': pager_posts[per_page].body,
+        'ah_pager_oldest_body': pager_posts[per_page + 1].body,
+        'ah_home_username': users['ahhome'].username,
+        'ah_home_post_body': home_post.body,
+        'ah_bmh_username': users['ahbmh'].username,
+        'ah_bmh_post_id': bmh_post.id,
+        'ah_bmh_post_body': bmh_post.body,
+        'ah_promo_username': users['ahpromo'].username,
+        'ah_nopromo_username': users['ahnopromo'].username,
+        'ah_admin_username': admin.username,
+        'ah_admin_password': admin_password,
+        'ah_promoted_username': promoted.username,
+        'ah_promoted_password': promoted_password,
+    }
+    for name in api_names:
+        ids[f'ah_api_{name}_post_id'] = api_posts[name].id
+    return ids
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -278,6 +383,9 @@ def seed_rows(run_id, login_email):
     bookmark_ids = {}
     if Bookmark is not None:
         bookmark_ids = seed_bookmarks(run_id, run, nonce, login_user, test_user)
+    hiding_ids = {}
+    if HAS_HIDING and Bookmark is not None:
+        hiding_ids = seed_admin_hide(run_id, run, nonce, login_user, test_user)
     test_user_id = test_user.id
     db.session.commit()
     log(f'seeded {feed_username} and {other_username} for {tag}')
@@ -291,6 +399,7 @@ def seed_rows(run_id, login_email):
         'message_body': message_body,
         **bookmark_ids,
         **first_use_ids,
+        **hiding_ids,
     }
 
 
