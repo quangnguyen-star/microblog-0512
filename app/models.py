@@ -18,7 +18,7 @@ from app.search import add_to_index, remove_from_index, query_index
 
 class SearchableMixin:
     @classmethod
-    def search(cls, expression, page, per_page):
+    def search(cls, expression, page, per_page, include_hidden=False):
         ids, total = query_index(cls.__tablename__, expression, page, per_page)
         if total == 0:
             return [], 0
@@ -27,6 +27,8 @@ class SearchableMixin:
             when.append((ids[i], i))
         query = sa.select(cls).where(cls.id.in_(ids)).order_by(
             db.case(*when, value=cls.id))
+        if not include_hidden:
+            query = query.where(cls.hidden == False)
         return db.session.scalars(query), total
 
     @classmethod
@@ -109,6 +111,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     token: so.Mapped[Optional[str]] = so.mapped_column(
         sa.String(32), index=True, unique=True)
     token_expiration: so.Mapped[Optional[datetime]]
+    is_admin: so.Mapped[bool] = so.mapped_column(default=False,
+                                                 server_default=sa.false())
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -139,6 +143,13 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
 
+    def claim_first_admin(self):
+        db.session.flush()
+        other_user_id = db.session.scalar(
+            sa.select(User.id).where(User.id != self.id).limit(1))
+        if other_user_id is None:
+            self.is_admin = True
+
     def avatar(self, size):
         digest = md5(self.email.lower().encode('utf-8')).hexdigest()
         return f'https://www.gravatar.com/avatar/{digest}?d=identicon&s={size}'
@@ -165,10 +176,10 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             self.following.select().subquery())
         return db.session.scalar(query)
 
-    def following_posts(self):
+    def following_posts(self, include_hidden=False):
         Author = so.aliased(User)
         Follower = so.aliased(User)
-        return (
+        query = (
             sa.select(Post)
             .join(Post.author.of_type(Author))
             .join(Author.followers.of_type(Follower), isouter=True)
@@ -179,6 +190,9 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             .group_by(Post)
             .order_by(Post.timestamp.desc())
         )
+        if not include_hidden:
+            query = query.where(Post.hidden == False)
+        return query
 
     def get_bookmark(self, post_id):
         query = sa.select(Bookmark).where(Bookmark.user_id == self.id,
@@ -199,13 +213,16 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         db.session.delete(bookmark)
         return True
 
-    def bookmarked_posts(self):
-        return (
+    def bookmarked_posts(self, include_hidden=False):
+        query = (
             sa.select(Post)
             .join(Bookmark, Bookmark.post_id == Post.id)
             .where(Bookmark.user_id == self.id)
             .order_by(Bookmark.timestamp.desc(), Bookmark.post_id.desc())
         )
+        if not include_hidden:
+            query = query.where(Post.hidden == False)
+        return query
 
     def bookmarked_post_ids(self, post_ids):
         post_ids = list(post_ids)
@@ -330,8 +347,16 @@ class Post(SearchableMixin, db.Model):
     user_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id),
                                                index=True)
     language: so.Mapped[Optional[str]] = so.mapped_column(sa.String(5))
+    hidden: so.Mapped[bool] = so.mapped_column(default=False,
+                                               server_default=sa.false())
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
+
+    @classmethod
+    def visible_to(cls, viewer):
+        if getattr(viewer, 'is_admin', False):
+            return sa.true()
+        return cls.hidden == False
 
     def __repr__(self):
         return '<Post {}>'.format(self.body)

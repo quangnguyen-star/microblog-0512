@@ -56,6 +56,7 @@ def create_user():
     user = User()
     user.from_dict(data, new_user=True)
     db.session.add(user)
+    user.claim_first_admin()
     db.session.commit()
     return user.to_dict(), 201, {'Location': url_for('api.get_user',
                                                      id=user.id)}
