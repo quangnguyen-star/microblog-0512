@@ -3,5 +3,28 @@
 
 {% block content %}
     <h1>{{ _('Edit Profile') }}</h1>
-    {{ wtf.quick_form(form) }}
+    <form action="" method="post">
+        {{ form.hidden_tag() }}
+        {%- for field, errors in form.errors.items() %}
+            {%- if form[field].widget.input_type == 'hidden' %}
+                {%- for error in errors %}
+        <div class="invalid-feedback">{{ error }}</div>
+                {%- endfor %}
+            {%- endif %}
+        {%- endfor %}
+        {{ wtf.form_field(form.username, true) }}
+        {{ wtf.form_field(form.about_me) }}
+        {% if countries_unavailable %}
+        <p class="text-body-secondary" data-testid="country-unavailable">{{ _('Country list unavailable right now') }}</p>
+        {% else %}
+        <div class="mb-3">
+            {{ form.country.label(class='form-label') }}
+            {{ form.country(class='form-select' + (' is-invalid' if form.country.errors else '')) }}
+            {%- for error in form.country.errors %}
+            <div class="invalid-feedback">{{ error }}</div>
+            {%- endfor %}
+        </div>
+        {% endif %}
+        {{ wtf.form_field(form.submit) }}
+    </form>
 {% endblock %}

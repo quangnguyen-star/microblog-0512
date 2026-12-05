@@ -7,6 +7,7 @@ from flask_babel import _, get_locale
 import sqlalchemy as sa
 from langdetect import detect, LangDetectException
 from app import db
+from app.countries import country_name, flag_emoji, get_countries
 from app.main.forms import EditProfileForm, EmptyForm, PostForm, SearchForm, \
     MessageForm
 from app.models import User, Post, Message, Notification
@@ -29,6 +30,11 @@ def inject_bookmark_form():
     if not has_request_context():
         return {}
     return {'bookmark_form': EmptyForm(), 'admin_form': EmptyForm()}
+
+
+@bp.app_context_processor
+def inject_country_helpers():
+    return {'country_name': country_name, 'flag_emoji': flag_emoji}
 
 
 def bookmarked_ids_of(posts):
@@ -155,10 +161,14 @@ def user_popup(username):
 @bp.route('/edit_profile', methods=['GET', 'POST'])
 @login_required
 def edit_profile():
-    form = EditProfileForm(current_user.username)
+    countries = get_countries()
+    form = EditProfileForm(current_user.username, countries=countries,
+                           saved_country=current_user.country)
     if form.validate_on_submit():
         current_user.username = form.username.data
         current_user.about_me = form.about_me.data
+        if countries is not None:
+            current_user.country = form.country.data or None
         db.session.commit()
         flash(_('Your changes have been saved.'))
         return redirect(url_for('main.edit_profile'))
@@ -166,7 +176,7 @@ def edit_profile():
         form.username.data = current_user.username
         form.about_me.data = current_user.about_me
     return render_template('edit_profile.html', title=_('Edit Profile'),
-                           form=form)
+                           form=form, countries_unavailable=countries is None)
 
 
 @bp.route('/follow/<username>', methods=['POST'])

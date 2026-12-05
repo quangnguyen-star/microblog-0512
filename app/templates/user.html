@@ -5,7 +5,11 @@
         <tr>
             <td width="256px"><img src="{{ user.avatar(256) }}"></td>
             <td>
-                <h1>{{ _('User') }}: {{ user.username }}</h1>
+                <h1>{{ _('User') }}: {{ user.username }}
+                {% if user.country %}
+                <small class="fs-5 text-body-secondary" data-testid="profile-country">{{ flag_emoji(user.country) }} {{ country_name(user.country) or user.country }}</small>
+                {% endif %}
+                </h1>
                 {% if user.about_me %}<p>{{ user.about_me }}</p>{% endif %}
                 {% if user.last_seen %}
                 <p>{{ _('Last seen on') }}: {{ moment(user.last_seen).format('LLL') }}</p>

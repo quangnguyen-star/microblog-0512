@@ -2,6 +2,7 @@ from flask import request
 from flask_wtf import FlaskForm
 from wtforms import HiddenField, StringField, SubmitField, TextAreaField
 from wtforms.validators import ValidationError, DataRequired, Length
+from wtforms.fields import SelectField
 import sqlalchemy as sa
 from flask_babel import _, lazy_gettext as _l
 from app import db
@@ -17,11 +18,22 @@ class EditProfileForm(FlaskForm):
                            filters=[strip_whitespace])
     about_me = TextAreaField(_l('About me'),
                              validators=[Length(min=0, max=140)])
+    country = SelectField(_l('Country'))
     submit = SubmitField(_l('Submit'))
 
-    def __init__(self, original_username, *args, **kwargs):
+    def __init__(self, original_username, *args, countries=None,
+                 saved_country=None, **kwargs):
+        # A submission without a country field keeps the saved one.
+        kwargs.setdefault('country', saved_country or '')
         super().__init__(*args, **kwargs)
         self.original_username = original_username
+        if countries is None:
+            del self.country
+        else:
+            choices = [('', '')] + list(countries)
+            if saved_country and saved_country not in dict(countries):
+                choices.insert(1, (saved_country, saved_country))
+            self.country.choices = choices
 
     def validate_username(self, username):
         if username.data != self.original_username:
