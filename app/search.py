@@ -1,3 +1,4 @@
+import math
 from flask import current_app
 
 
@@ -16,9 +17,7 @@ def remove_from_index(index, model):
     current_app.elasticsearch.delete(index=index, id=model.id)
 
 
-def query_index(index, query, page, per_page):
-    if not current_app.elasticsearch:
-        return [], 0
+def search_page(index, query, page, per_page):
     search = current_app.elasticsearch.search(
         index=index,
         query={'multi_match': {'query': query, 'fields': ['*']}},
@@ -26,3 +25,20 @@ def query_index(index, query, page, per_page):
         size=per_page)
     ids = [int(hit['_id']) for hit in search['hits']['hits']]
     return ids, search['hits']['total']['value']
+
+
+def query_index(index, query, page, per_page):
+    if not current_app.elasticsearch:
+        return [], 0
+    try:
+        ids, total = search_page(index, query, page, per_page)
+        if total and not ids:
+            ids, total = search_page(index, query, math.ceil(total / per_page),
+                                     per_page)
+    except Exception:
+        current_app.logger.exception('Elasticsearch search on index %s failed',
+                                     index)
+        return [], 0
+    if not ids:
+        return [], 0
+    return ids, total

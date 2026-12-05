@@ -9,6 +9,7 @@ from app import db
 from app.main.forms import EditProfileForm, EmptyForm, PostForm, SearchForm, \
     MessageForm
 from app.models import User, Post, Message, Notification
+from app.pagination import requested_page, last_page_redirect
 from app.translate import translate
 from app.main import bp
 
@@ -63,10 +64,13 @@ def index():
         db.session.commit()
         flash(_('Your post is now live!'))
         return redirect(url_for('main.index'))
-    page = request.args.get('page', 1, type=int)
+    page = requested_page()
     posts = db.paginate(current_user.following_posts(), page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
+    out_of_range = last_page_redirect('main.index', page, posts.total)
+    if out_of_range:
+        return out_of_range
     next_url = url_for('main.index', page=posts.next_num) \
         if posts.has_next else None
     prev_url = url_for('main.index', page=posts.prev_num) \
@@ -80,11 +84,14 @@ def index():
 @bp.route('/explore')
 @login_required
 def explore():
-    page = request.args.get('page', 1, type=int)
+    page = requested_page()
     query = sa.select(Post).order_by(Post.timestamp.desc())
     posts = db.paginate(query, page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
+    out_of_range = last_page_redirect('main.explore', page, posts.total)
+    if out_of_range:
+        return out_of_range
     next_url = url_for('main.explore', page=posts.next_num) \
         if posts.has_next else None
     prev_url = url_for('main.explore', page=posts.prev_num) \
@@ -99,11 +106,15 @@ def explore():
 @login_required
 def user(username):
     user = db.first_or_404(sa.select(User).where(User.username == username))
-    page = request.args.get('page', 1, type=int)
+    page = requested_page()
     query = user.posts.select().order_by(Post.timestamp.desc())
     posts = db.paginate(query, page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
+    out_of_range = last_page_redirect('main.user', page, posts.total,
+                                      username=user.username)
+    if out_of_range:
+        return out_of_range
     next_url = url_for('main.user', username=user.username,
                        page=posts.next_num) if posts.has_next else None
     prev_url = url_for('main.user', username=user.username,
@@ -184,10 +195,13 @@ def unfollow(username):
 @bp.route('/bookmarks')
 @login_required
 def bookmarks():
-    page = request.args.get('page', 1, type=int)
+    page = requested_page()
     posts = db.paginate(current_user.bookmarked_posts(), page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
+    out_of_range = last_page_redirect('main.bookmarks', page, posts.total)
+    if out_of_range:
+        return out_of_range
     next_url = url_for('main.bookmarks', page=posts.next_num) \
         if posts.has_next else None
     prev_url = url_for('main.bookmarks', page=posts.prev_num) \
@@ -238,15 +252,21 @@ def translate_text():
 @bp.route('/search')
 @login_required
 def search():
-    if not g.search_form.validate():
-        return redirect(url_for('main.explore'))
-    page = request.args.get('page', 1, type=int)
-    posts, total = Post.search(g.search_form.q.data, page,
-                               current_app.config['POSTS_PER_PAGE'])
+    q = request.args.get('q', '')
+    if not q.strip():
+        return render_template('search.html', title=_('Search'), posts=[],
+                               next_url=None, prev_url=None,
+                               bookmarked_ids=set())
+    page = requested_page()
+    per_page = current_app.config['POSTS_PER_PAGE']
+    posts, total = Post.search(q, page, per_page)
+    out_of_range = last_page_redirect('main.search', page, total, q=q)
+    if out_of_range:
+        return out_of_range
     posts = list(posts)
-    next_url = url_for('main.search', q=g.search_form.q.data, page=page + 1) \
-        if total > page * current_app.config['POSTS_PER_PAGE'] else None
-    prev_url = url_for('main.search', q=g.search_form.q.data, page=page - 1) \
+    next_url = url_for('main.search', q=q, page=page + 1) \
+        if total > page * per_page else None
+    prev_url = url_for('main.search', q=q, page=page - 1) \
         if page > 1 else None
     return render_template('search.html', title=_('Search'), posts=posts,
                            next_url=next_url, prev_url=prev_url,
@@ -277,12 +297,15 @@ def messages():
     current_user.last_message_read_time = datetime.now(timezone.utc)
     current_user.add_notification('unread_message_count', 0)
     db.session.commit()
-    page = request.args.get('page', 1, type=int)
+    page = requested_page()
     query = current_user.messages_received.select().order_by(
         Message.timestamp.desc())
     messages = db.paginate(query, page=page,
                            per_page=current_app.config['POSTS_PER_PAGE'],
                            error_out=False)
+    out_of_range = last_page_redirect('main.messages', page, messages.total)
+    if out_of_range:
+        return out_of_range
     next_url = url_for('main.messages', page=messages.next_num) \
         if messages.has_next else None
     prev_url = url_for('main.messages', page=messages.prev_num) \
