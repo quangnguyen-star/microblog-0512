@@ -127,6 +127,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     notifications: so.WriteOnlyMapped['Notification'] = so.relationship(
         back_populates='user')
     tasks: so.WriteOnlyMapped['Task'] = so.relationship(back_populates='user')
+    bookmarks: so.WriteOnlyMapped['Bookmark'] = so.relationship(
+        back_populates='user')
 
     def __repr__(self):
         return '<User {}>'.format(self.username)
@@ -177,6 +179,41 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             .group_by(Post)
             .order_by(Post.timestamp.desc())
         )
+
+    def get_bookmark(self, post_id):
+        query = sa.select(Bookmark).where(Bookmark.user_id == self.id,
+                                          Bookmark.post_id == post_id)
+        return db.session.scalar(query)
+
+    def add_bookmark(self, post):
+        bookmark = self.get_bookmark(post.id)
+        if bookmark is None:
+            bookmark = Bookmark(user=self, post=post)
+            db.session.add(bookmark)
+        return bookmark
+
+    def remove_bookmark(self, post):
+        bookmark = self.get_bookmark(post.id)
+        if bookmark is None:
+            return False
+        db.session.delete(bookmark)
+        return True
+
+    def bookmarked_posts(self):
+        return (
+            sa.select(Post)
+            .join(Bookmark, Bookmark.post_id == Post.id)
+            .where(Bookmark.user_id == self.id)
+            .order_by(Bookmark.timestamp.desc(), Bookmark.post_id.desc())
+        )
+
+    def bookmarked_post_ids(self, post_ids):
+        post_ids = list(post_ids)
+        if not post_ids:
+            return set()
+        query = sa.select(Bookmark.post_id).where(
+            Bookmark.user_id == self.id, Bookmark.post_id.in_(post_ids))
+        return set(db.session.scalars(query))
 
     def get_reset_password_token(self, expires_in=600):
         return jwt.encode(
@@ -298,6 +335,34 @@ class Post(SearchableMixin, db.Model):
 
     def __repr__(self):
         return '<Post {}>'.format(self.body)
+
+
+class Bookmark(PaginatedAPIMixin, db.Model):
+    user_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id),
+                                               primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Post.id),
+                                               primary_key=True)
+    timestamp: so.Mapped[datetime] = so.mapped_column(
+        index=True, default=lambda: datetime.now(timezone.utc))
+
+    user: so.Mapped[User] = so.relationship(back_populates='bookmarks')
+    post: so.Mapped[Post] = so.relationship()
+
+    def to_dict(self):
+        return {
+            'post_id': self.post_id,
+            'bookmarked_at': self.timestamp.replace(
+                tzinfo=timezone.utc).isoformat(),
+            'post': {
+                'id': self.post.id,
+                'body': self.post.body,
+                'timestamp': self.post.timestamp.replace(
+                    tzinfo=timezone.utc).isoformat(),
+                'language': self.post.language,
+                'user_id': self.post.user_id,
+                'username': self.post.author.username
+            }
+        }
 
 
 class Message(db.Model):
