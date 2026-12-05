@@ -1,0 +1,75 @@
+{
+  "_about": "QA suite for epic M0N-32 (staging and production config, and /health). M0N-38 built GET /health: 200 {\"status\":\"ok\",\"app\":\"up\",\"database\":\"up\"} with no sign-in, and 503 {\"status\":\"error\",\"app\":\"up\",\"database\":\"down\"} when the database does not answer. M0N-37 built the per-environment config chosen by APP_ENV. The tickets list two criteria, AC-3 (staging and production have separate config, and production refuses to start without its secret key or database, or with test-user seeding on) and AC-4 (GET /health tells me the app and the database are up, and says the database is down, with an error status, when it is not). Only the first half of AC-4 is reachable: the scenario reads /health as a monitor does, signed out and without following a redirect, and checks all three fields. The database-down half cannot be driven: QA has no way to stop or break the app's database, and epic QA runs no stubs, so the 503 answer is covered by test_health.py (M0N-38) only. AC-3 is under _untested. /health is JSON for monitors and has no screen, so the scenario is API only and starts no browser.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-32-environments-staging",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-32-environments-staging",
+    "email": "qa+m0n-32-environments-staging@example.com",
+    "tag": "QA RUN m0n-32-environments-staging"
+  },
+  "_untested": {
+    "AC-3": "The config is chosen once, when the server process starts (create_app reads APP_ENV), and a refused start leaves no process to call. QA starts the app once with APP_ENV unset (compose.yaml, fleet.conf, the Dockerfile and boot.sh never set it), so the staging and production config never runs, and no screen or API of the app shows which config is active. QA cannot restart the app with other environment values, and neither QA_SEED_CMD nor the session can set one. test_environments.py (M0N-37) covers the separate configs and every refusal."
+  },
+  "scenarios": [
+    {
+      "name": "A monitor with no sign-in reads /health and is told the app and the database are up",
+      "tags": [
+        "M0N-38",
+        "AC-4",
+        "health"
+      ],
+      "_note": "No session on purpose: the check is that /health answers a signed-out caller with the JSON itself. The api step does not follow redirects, so a redirect to the sign-in page (a 302) fails it, and a non-JSON body fails the capture.",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read /health as a signed-out caller: it answers 200 with JSON, not a redirect to sign-in",
+          "method": "GET",
+          "api_path": "/health",
+          "status": 200,
+          "capture": {
+            "health_status": "$.status",
+            "health_app": "$.app",
+            "health_database": "$.database"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the overall status is ok",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_status",
+            "value": "ok"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app reports up",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_app",
+            "value": "up"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the database reports up: the app's own SELECT 1 reached the QA database",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_database",
+            "value": "up"
+          }
+        }
+      ]
+    }
+  ]
+}
