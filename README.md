@@ -57,7 +57,16 @@ These credentials are public. Set `SEED_TEST_USER=1` on throwaway and beta datab
 
 ### Health check
 
-`GET /auth/login` returns 200 once the app is ready.
+`GET /auth/login` returns 200 once the app is ready. It stays the fleet's readiness path (`HEALTH_PATH` in `fleet.conf`).
+
+`GET /health` is the liveness and dependency check. It needs no sign-in, never redirects, and sends `Cache-Control: no-store`. It accepts `GET` and `HEAD` only, and answers any other method with 405. It runs `SELECT 1` against the database and returns JSON:
+
+| Database | Status | Body |
+| --- | --- | --- |
+| Reachable | 200 | `{"status": "ok", "app": "up", "database": "up"}` |
+| Unreachable | 503 | `{"status": "error", "app": "up", "database": "down"}` |
+
+The body never carries exception text. Redis, Elasticsearch and SMTP are optional services and are not checked.
 
 ### Browser requirements
 

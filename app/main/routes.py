@@ -400,3 +400,15 @@ def notifications():
         'data': n.get_data(),
         'timestamp': n.timestamp
     } for n in notifications]
+
+
+@bp.route('/health', methods=['GET'], provide_automatic_options=False)
+def health():
+    try:
+        db.session.execute(sa.text('SELECT 1'))
+    except sa.exc.SQLAlchemyError:
+        db.session.rollback()
+        return ({'status': 'error', 'app': 'up', 'database': 'down'}, 503,
+                {'Cache-Control': 'no-store'})
+    return ({'status': 'ok', 'app': 'up', 'database': 'up'}, 200,
+            {'Cache-Control': 'no-store'})
