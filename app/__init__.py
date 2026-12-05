@@ -11,7 +11,7 @@ from flask_babel import Babel, lazy_gettext as _l
 from elasticsearch import Elasticsearch
 from redis import Redis
 import rq
-from config import Config
+from config import config_for_env, validate_config
 
 
 def get_locale():
@@ -28,7 +28,10 @@ moment = Moment()
 babel = Babel()
 
 
-def create_app(config_class=Config):
+def create_app(config_class=None):
+    if config_class is None:
+        config_class = config_for_env()
+        validate_config(config_class)
     app = Flask(__name__)
     app.config.from_object(config_class)
 

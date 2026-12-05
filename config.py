@@ -4,9 +4,18 @@ from dotenv import load_dotenv
 basedir = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(basedir, '.env'))
 
+DEV_SECRET_KEY = 'you-will-never-guess'
+ENV_NAMES = ('development', 'staging', 'beta', 'production')
+ON_VALUES = ('1', 'true', 'yes', 'on')
+OFF_VALUES = ('0', 'false', 'no', 'off')
+
+
+class ConfigError(Exception):
+    pass
+
 
 class Config:
-    SECRET_KEY = os.environ.get('SECRET_KEY') or 'you-will-never-guess'
+    SECRET_KEY = os.environ.get('SECRET_KEY') or DEV_SECRET_KEY
     SERVER_NAME = os.environ.get('SERVER_NAME')
     SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URL', '').replace(
         'postgres://', 'postgresql://') or \
@@ -27,3 +36,100 @@ class Config:
     ELASTICSEARCH_URL = os.environ.get('ELASTICSEARCH_URL')
     REDIS_URL = os.environ.get('REDIS_URL') or 'redis://'
     POSTS_PER_PAGE = 25
+
+
+class Live:
+    """A setting read from the environment each time the config is loaded.
+
+    Plain class attributes are read once at import. The staging and production
+    settings use this instead, so create_app sees the environment as it is when
+    it is called, which is also what validate_config checks.
+    """
+
+    def __init__(self, read):
+        self.read = read
+
+    def __get__(self, instance, owner=None):
+        return self.read()
+
+
+def env_value(name):
+    return (os.environ.get(name) or '').strip().lower()
+
+
+class DeployedConfig(Config):
+    """Shared by staging and production. Never resolved on its own."""
+    env_name = None
+    LOG_TO_STDOUT = Live(lambda: os.environ.get('LOG_TO_STDOUT') or '1')
+
+    @classmethod
+    def problems(cls):
+        found = []
+        secret_key = os.environ.get('SECRET_KEY')
+        if not secret_key or secret_key == DEV_SECRET_KEY:
+            found.append('SECRET_KEY is unset or the development default; '
+                         'set it to a long random value')
+        if not os.environ.get('DATABASE_URL'):
+            found.append('DATABASE_URL is unset; %s has no SQLite fallback'
+                         % cls.env_name)
+        if os.environ.get('SERVER_NAME') is not None:
+            found.append('SERVER_NAME is set; Flask would answer only that '
+                         'host name and return 404 for every other one, '
+                         'health checks included')
+        return found
+
+
+class StagingConfig(DeployedConfig):
+    env_name = 'staging'
+
+
+class ProductionConfig(DeployedConfig):
+    env_name = 'production'
+    SESSION_COOKIE_SECURE = Live(
+        lambda: env_value('COOKIE_SECURE') not in OFF_VALUES)
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    REMEMBER_COOKIE_SECURE = Live(
+        lambda: env_value('COOKIE_SECURE') not in OFF_VALUES)
+    REMEMBER_COOKIE_SAMESITE = 'Lax'
+
+    @classmethod
+    def problems(cls):
+        found = super().problems()
+        if env_value('SEED_TEST_USER') in ON_VALUES:
+            found.append('SEED_TEST_USER is on; the seeded test users have '
+                         'public passwords and must never reach production')
+        return found
+
+
+ENVIRONMENTS = {
+    'development': Config,
+    'staging': StagingConfig,
+    'beta': StagingConfig,
+    'production': ProductionConfig,
+}
+
+
+def config_for_env(name=None):
+    """Return the config class for APP_ENV, or for `name` when it is given.
+
+    Unset or empty means development, which is the plain Config.
+    """
+    if name is None:
+        name = os.environ.get('APP_ENV')
+    key = (name or '').strip().lower() or 'development'
+    try:
+        return ENVIRONMENTS[key]
+    except KeyError:
+        raise ConfigError('Unknown APP_ENV %r; allowed values are %s'
+                          % (name, ', '.join(ENV_NAMES))) from None
+
+
+def validate_config(config_class):
+    """Raise ConfigError listing every problem the environment has for a
+    staging or production config. Other configs have nothing to check."""
+    if not issubclass(config_class, DeployedConfig):
+        return
+    found = config_class.problems()
+    if found:
+        raise ConfigError('Cannot start in %s:\n  - %s'
+                          % (config_class.env_name, '\n  - '.join(found)))

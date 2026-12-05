@@ -9,6 +9,9 @@ Environment:
     SEED_EMAIL     email of the test user (default: testuser@example.com)
     SEED_PASSWORD  password for both seeded users (default: testpass123, a
                    documented public test credential)
+
+Refuses to run, and writes nothing, when APP_ENV is production: the seeded
+users have public passwords.
 """
 from datetime import datetime, timedelta, timezone
 import logging
@@ -18,6 +21,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 from app import create_app, db
 from app.models import User, Post
+from config import ProductionConfig, config_for_env
 
 logger = logging.getLogger('seed')
 
@@ -83,6 +87,10 @@ def seed():
 def main():
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s: %(message)s')
+    if config_for_env() is ProductionConfig:
+        logger.error('Refusing to seed: APP_ENV is production, and the '
+                     'seeded users have public passwords')
+        return 1
     app = create_app()
     with app.app_context():
         try:

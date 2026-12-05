@@ -1,0 +1,62 @@
+# Environments
+
+The app runs in one of three environments, chosen by the `APP_ENV` variable. `config.py` resolves it to a config class, and `create_app()` uses that class when it is called without one.
+
+| `APP_ENV` | Config class | Meaning |
+| --- | --- | --- |
+| unset, empty or `development` | `Config` | Today's behaviour, unchanged. |
+| `staging` or `beta` | `StagingConfig` | Staging. `beta` is the fleet's name for it and is an alias. |
+| `production` | `ProductionConfig` | Production. |
+
+The value is not case sensitive. Any other value raises `ConfigError`, and the message lists the allowed values.
+
+**This change does not set `APP_ENV` anywhere.** Nothing in `compose.yaml`, `fleet.conf`, the `Dockerfile` or `boot.sh` names it, so the app keeps running as `Config` until an operator sets `APP_ENV`. A deploy passes every active key of the workspace app `.env` into the container, so setting it there is enough.
+
+## What staging and production change
+
+Both:
+
+- `DATABASE_URL`, `SECRET_KEY` and the absence of `SERVER_NAME` are checked at start, as described below.
+- Logging goes to stdout: `LOG_TO_STDOUT` defaults to `1`. As in development, any non-empty value means stdout, so it cannot be switched off here.
+
+Production only:
+
+- A truthy `SEED_TEST_USER` (`1`, `true`, `yes` or `on`, in any case) is a `ConfigError`.
+- `seed.py` exits non-zero and writes nothing.
+- The session and remember cookies are `Secure` and `SameSite=Lax`.
+
+Staging allows `SEED_TEST_USER=1`, and its cookies are not forced to `Secure`.
+
+## Required keys
+
+`env.staging.example` and `env.production.example` list each environment's keys. They hold placeholders only. `SECRET_KEY` and `DATABASE_URL` are empty on purpose, so a copy that nobody edited is refused rather than started.
+
+| Key | Rule |
+| --- | --- |
+| `SECRET_KEY` | Required. Unset, empty or equal to the development default (`you-will-never-guess`) is refused. |
+| `DATABASE_URL` | Required. Staging and production have no SQLite fallback. |
+| `SERVER_NAME` | Must not be set, even empty. Flask would answer only that host name and return 404 for every other one, health checks included. |
+| `SEED_TEST_USER` | Production only: must not be truthy. |
+| `COOKIE_SECURE` | Production only, optional. See below. |
+
+## Start-up errors
+
+`create_app()` validates the environment before it builds anything, and collects every problem into one `ConfigError`, so a single failed start tells you everything to fix:
+
+```
+config.ConfigError: Cannot start in production:
+  - SECRET_KEY is unset or the development default; set it to a long random value
+  - DATABASE_URL is unset; production has no SQLite fallback
+```
+
+`boot.sh` runs `flask db upgrade` in a loop, and that command loads the app. So a `ConfigError` in a container shows as the same error repeating in the logs every 5 seconds, next to "Deploy command failed, retrying in 5 secs...". The server never starts, and the retries cannot succeed on their own, because the container's environment does not change between them. Fix the variable and redeploy.
+
+Only a config resolved from `APP_ENV` is validated. `create_app(SomeConfig)` with an explicit class works exactly as before, which is how the tests build the app.
+
+## Cookies and plain HTTP
+
+Production sets `SESSION_COOKIE_SECURE` and `REMEMBER_COOKIE_SECURE` to true, with `SameSite=Lax`. Browsers then send the cookies only over HTTPS. If production is served over plain HTTP, nobody can stay signed in. Set `COOKIE_SECURE=0` (or `false`, `no`, `off`) to turn `Secure` off. `SameSite=Lax` stays.
+
+## Seeding
+
+`SEED_TEST_USER` defaults to `1` in `compose.yaml` and in the process runtime (`fleet.conf`), because those run against throwaway databases. With `APP_ENV=production` that default is a `ConfigError`, so set `SEED_TEST_USER=0` explicitly when you start production through either of them. The cluster image does not set it, so it is already off there.
