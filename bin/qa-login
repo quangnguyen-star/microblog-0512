@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# The fleet's QA_LOGIN_CMD template: the same skeleton in every app, so every app signs QA in the same way.
+#
+# Use it: copy this file to bin/qa-login in the app, make it executable, put QA_LOGIN_CMD=bin/qa-login in
+# fleet.conf, and fill in only the two settings and the mint_session function below. Leave the rest as it is.
+#
+# The fleet runs it in the app's deploy checkout, with the app's own env and two values of its own:
+# QA_LOGIN_EMAIL (the QA user's address) and TEST_BASE_URL (the app's base URL, as the QA browser reaches it).
+# What it prints on stdout is the Playwright storageState and nothing else; every other message goes to stderr.
+#
+# Also set QA_SESSION_CHECK in fleet.conf: a path that answers 2xx with the signed-in user's email only when
+# signed in (e.g. /api/auth/me). The fleet checks the session this prints with it before any test runs.
+#
+# A scenario with "session": "<role>" (e.g. "admin") runs this once more with QA_LOGIN_ROLE=<role> and that role's
+# own user in QA_LOGIN_EMAIL: mint_session gives that user that role through the app's own code. Set
+# QA_SESSION_CHECK_<ROLE> (e.g. QA_SESSION_CHECK_ADMIN) to a path that answers 2xx only for a user holding that role.
+set -euo pipefail
+
+# >>> settings
+# SESSION_KIND says where the app keeps its session: cookie, or localStorage. SESSION_NAME is the cookie's
+# name, or the localStorage key.
+SESSION_KIND=cookie
+SESSION_NAME=session
+# <<< settings
+
+# >>> mint_session
+# Runs bin/qa-mint.py (the app's own session serializer and database) inside the running app container, or with the
+# app's venv on the host when the app runs there. The script goes in on stdin, so the image needs no extra file.
+mint_session() {
+  cd "$(dirname "$0")/.."
+  if [ -n "$(docker compose ps --status running -q app 2>/dev/null || true)" ]; then
+    docker compose exec -T app python - "$QA_LOGIN_EMAIL" "${QA_LOGIN_ROLE:-}" < bin/qa-mint.py
+  elif [ -x .venv/bin/python ]; then
+    .venv/bin/python - "$QA_LOGIN_EMAIL" "${QA_LOGIN_ROLE:-}" < bin/qa-mint.py
+  else
+    python3 - "$QA_LOGIN_EMAIL" "${QA_LOGIN_ROLE:-}" < bin/qa-mint.py
+  fi
+}
+# <<< mint_session
+
+# Everything below is the same in every app.
+fail() {
+  echo "qa-login: $*" >&2
+  exit 1
+}
+
+[ -n "${QA_LOGIN_EMAIL:-}" ] || fail "QA_LOGIN_EMAIL is empty: the fleet sets it to the QA user's address"
+[ -n "${TEST_BASE_URL:-}" ] || fail "TEST_BASE_URL is empty: the fleet sets it to the app's base URL"
+case "$TEST_BASE_URL" in
+  http://[!/?#]* | https://[!/?#]*) ;;
+  *) fail "TEST_BASE_URL is not an http(s) URL" ;;
+esac
+case "$SESSION_KIND" in
+  cookie | localStorage) ;;
+  *) fail "SESSION_KIND must be cookie or localStorage" ;;
+esac
+[ -n "$SESSION_NAME" ] || fail "SESSION_NAME is empty: it is the cookie's name or the localStorage key"
+# The mint runs with only the running app's runtime dependencies.
+if declare -f mint_session | grep -Eq '(^|[^[:alnum:]_-])(npx|tsx|ts-node|pnpm dlx|yarn dlx|pip3? install)([^[:alnum:]_-]|$)'; then
+  fail "mint_session must use only the app's runtime dependencies: no npx, tsx, ts-node, dlx or pip install (QA runs the app without devDependencies)"
+fi
+
+# errexit is ignored inside a command that is tested, so the status is read after, not tested.
+set +e
+value=$(set -e; mint_session)
+status=$?
+set -e
+[ "$status" -eq 0 ] || fail "mint_session failed with exit code $status"
+[ -n "$value" ] || fail "mint_session printed nothing: it must print the session value"
+case "$value" in
+  *$'\n'*) fail "mint_session printed more than one line: it must print only the session value" ;;
+esac
+
+# The value reaches python in its env, not its arguments: an argument shows in the process list. Python runs
+# isolated (-I) so that nothing in the app's checkout or env can shadow its standard library. A cookie is made for
+# the whole site (the origin and /) and is httpOnly, as an app's session cookie is.
+QA_SESSION_VALUE=$value python3 -I -c '
+import json
+import os
+import sys
+from urllib.parse import urlsplit
+
+kind, name, base = sys.argv[1:]
+url = urlsplit(base)
+origin = f"{url.scheme}://{url.netloc}"
+value = os.environ["QA_SESSION_VALUE"]
+if kind == "cookie":
+    state = {"cookies": [{"name": name, "value": value, "url": origin + "/", "httpOnly": True}], "origins": []}
+else:
+    state = {"cookies": [], "origins": [{"origin": origin, "localStorage": [{"name": name, "value": value}]}]}
+sys.stdout.write(json.dumps(state) + "\n")
+' "$SESSION_KIND" "$SESSION_NAME" "$TEST_BASE_URL"
