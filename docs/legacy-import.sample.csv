@@ -1,0 +1,8 @@
+kind,username,email,about_me,author_username,body,timestamp
+user,alice,alice@example.com,"Writes about gardening, mostly tomatoes.",,,
+user,bruno,bruno@example.com,Cycling and coffee.,,,
+user,carla,carla@example.com,,,,
+post,,,,alice,First tomatoes of the season are in.,2023-04-02T08:15:00Z
+post,,,,alice,"Compost update: it works, slowly.",2023-04-09T17:40:00+00:00
+post,,,,bruno,Rode 60 km before breakfast.,2023-04-10T06:05:00
+post,,,,carla,Hello from the old site.,2023-04-11T21:30:00+02:00

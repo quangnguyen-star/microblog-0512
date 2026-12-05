@@ -1,6 +1,8 @@
 import os
 from flask import Blueprint
 import click
+from sqlalchemy.exc import SQLAlchemyError
+from app.legacy_import import ImportFileError, run_import
 
 bp = Blueprint('cli', __name__, cli_group=None)
 
@@ -38,3 +40,43 @@ def compile():
     """Compile all languages."""
     if os.system('pybabel compile -d app/translations'):
         raise RuntimeError('compile command failed')
+
+
+def describe_failure(exc):
+    """Name a database error without the statement or its parameters."""
+    cause = getattr(exc, 'orig', None) or exc
+    lines = str(cause).splitlines()
+    name = type(cause).__name__
+    return f'{name}: {lines[0]}' if lines else name
+
+
+@bp.cli.command('import-legacy')
+@click.argument('path')
+@click.option('--dry-run', is_flag=True,
+              help='Report what would happen and write nothing.')
+@click.option('--verbose', is_flag=True,
+              help='Also list the rows that were created.')
+def import_legacy(path, dry_run, verbose):
+    """Import users and posts from a legacy CSV file."""
+    try:
+        report = run_import(path, dry_run)
+    except ImportFileError as exc:
+        click.echo(f'Error: {exc}', err=True)
+        raise click.exceptions.Exit(2)
+    except SQLAlchemyError as exc:
+        click.echo('Error: the legacy import failed and nothing was '
+                   f'written ({describe_failure(exc)})', err=True)
+        raise click.exceptions.Exit(1)
+    if report.mode == 'dry-run':
+        click.echo('legacy import \u2014 DRY RUN, nothing written')
+    else:
+        click.echo('legacy import \u2014 APPLIED')
+    for label, counts in (('users', report.users), ('posts', report.posts)):
+        click.echo(f"{label}: {counts['created']} created, "
+                   f"{counts['skipped']} skipped, "
+                   f"{counts['rejected']} rejected")
+    for row in report.rows:
+        if row.outcome == 'created' and not verbose:
+            continue
+        line = f'line {row.line}  {row.kind}  {row.outcome}'
+        click.echo(f'{line}  {row.reason}' if row.reason else line)
