@@ -99,19 +99,46 @@
     {{ moment.lang(g.locale) }}
     <script>
       async function translate(sourceElem, destElem, sourceLang, destLang) {
-        document.getElementById(destElem).innerHTML = 
+        const dest = document.getElementById(destElem);
+        if (dest.dataset.translateLink === undefined) {
+          dest.dataset.translateLink = dest.innerHTML;
+        }
+        const showFailure = (message) => {
+          dest.innerHTML = dest.dataset.translateLink;
+          const note = document.createElement('span');
+          note.className = 'text-muted ms-2';
+          note.innerText = message;
+          dest.appendChild(note);
+        };
+        dest.innerHTML =
           '<img src="{{ url_for('static', filename='loading.gif') }}">';
-        const response = await fetch('/translate', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json; charset=utf-8'},
-          body: JSON.stringify({
-            text: document.getElementById(sourceElem).innerText,
-            source_language: sourceLang,
-            dest_language: destLang
-          })
-        })
-        const data = await response.json();
-        document.getElementById(destElem).innerText = data.text;
+        let data;
+        try {
+          const response = await fetch('/translate', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            body: JSON.stringify({
+              text: document.getElementById(sourceElem).innerText,
+              source_language: sourceLang,
+              dest_language: destLang
+            })
+          });
+          if (!response.ok) {
+            throw new Error('Translation request failed: ' + response.status);
+          }
+          data = await response.json();
+          if (typeof data.text !== 'string') {
+            throw new Error('Translation response has no text');
+          }
+        } catch (error) {
+          showFailure({{ _('Translation is unavailable right now.')|tojson }});
+          return;
+        }
+        if (data.text === {{ _('Error: the translation service failed.')|tojson }}) {
+          showFailure(data.text);
+          return;
+        }
+        dest.innerText = data.text;
       }
 
       function initialize_popovers() {
