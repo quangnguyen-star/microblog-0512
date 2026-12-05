@@ -19,7 +19,8 @@ from app.search import add_to_index, remove_from_index, query_index
 class SearchableMixin:
     @classmethod
     def search(cls, expression, page, per_page, include_hidden=False):
-        ids, total = query_index(cls.__tablename__, expression, page, per_page)
+        ids, total = query_index(cls.__tablename__, expression, page, per_page,
+                                 cls.__searchable__, include_hidden)
         if total == 0:
             return [], 0
         when = []
