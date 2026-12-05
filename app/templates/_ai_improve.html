@@ -1,0 +1,16 @@
+<div id="ai-improve" class="mb-2" data-endpoint="{{ url_for('main.ai_improve') }}">
+    <button type="button" id="ai-improve-button" class="btn btn-outline-secondary btn-sm" disabled>{{ _('Improve with AI') }}</button>
+    <span id="ai-improve-status" class="ms-2 text-muted" role="status" hidden>
+        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+        {{ _('Thinking...') }}
+    </span>
+    <div id="ai-improve-error" class="mt-2 text-danger small" role="alert" hidden>{{ _('AI help is unavailable right now') }}</div>
+    <div id="ai-improve-result" class="card card-body mt-2" hidden>
+        <p id="ai-improve-suggestion" class="mb-2" data-testid="ai-improve-suggestion"></p>
+        <div>
+            <button type="button" id="ai-improve-use" class="btn btn-primary btn-sm">{{ _('Use this') }}</button>
+            <button type="button" id="ai-improve-discard" class="btn btn-outline-secondary btn-sm">{{ _('Discard') }}</button>
+        </div>
+    </div>
+</div>
+<script src="{{ url_for('static', filename='ai_improve.js') }}" defer></script>
