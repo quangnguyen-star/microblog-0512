@@ -27,6 +27,10 @@ jobs:
     secrets: inherit
     with:
       environments: '["beta","production"]'
+      smoke_path: '/'
+      smoke_port: '5000'
+      smoke_accept: '^[234]'
+      smoke_postgres: 'true'
     permissions:
       # OIDC: the token GitHub mints here is what Google exchanges for the deploy
       # service account. Without `id-token: write` the auth step fails before it
