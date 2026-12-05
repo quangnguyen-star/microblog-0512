@@ -1,0 +1,26 @@
+{
+  "_about": "QA suite for epic M0N-33 (Testing: sign-in, follow/unfollow, posting). The epic delivers automated tests and nothing else: M0N-39 added test_signin.py, M0N-40 added test_follow.py and M0N-41 added test_posting.py, each one self-contained unittest file, and the epic's own criterion (AC-5) says the app itself is unchanged. No route, screen or API of the app is new or different, so there is nothing for a browser or an api step to reach and the suite has no scenarios. A scenario that signed in, followed a user or posted would only re-check behaviour the earlier epics' suites already cover (M0N-1, M0N-17, M0N-23) and would not fail if one of the new test files were wrong, so none is written. QA skips the epic with the reasons under _untested.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-33-testing-sign-in-follow",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-33-testing-sign-in-follow",
+    "email": "qa+m0n-33-testing-sign-in-follow@example.com",
+    "tag": "QA RUN m0n-33-testing-sign-in-follow"
+  },
+  "_untested": {
+    "test_signin.py": "M0N-39: a unittest file that runs against its own in-memory SQLite app (TestConfig, create_app, test_client) with python -m unittest. No route or screen of the running app calls it, and it is not part of the app's build or start commands, so a browser or api step cannot reach it.",
+    "test_follow.py": "M0N-40: a unittest file that runs against its own in-memory SQLite app with python -m unittest. No route or screen of the running app calls it, so a browser or api step cannot reach it.",
+    "test_posting.py": "M0N-41: a unittest file that runs against its own in-memory SQLite app with python -m unittest. No route or screen of the running app calls it, so a browser or api step cannot reach it.",
+    "AC-5": "There are automated tests for sign-in, follow/unfollow and posting that pass with one command, and the app itself is unchanged. The tests run from the command line, outside the app, and the app has no screen or API that lists, starts or reports them. QA cannot run python -m unittest: it only drives the running app through its screens and API. 'App unchanged' is a property of the diff (the epic's three commits add only the three test files), not of any page or response. The sign-in, follow and posting behaviour the tests exercise is unchanged, and the suites of earlier epics already cover it through the app's screens and API.",
+    "AC-5.1": "Sign-in tests (valid and invalid credentials, safe redirect after login, logout, API tokens) live in test_signin.py, which runs outside the app. No screen or API of the app reaches it.",
+    "AC-5.2": "Follow/unfollow tests (following, unfollowing, self-follow, unknown users, effect on the home timeline) live in test_follow.py, which runs outside the app. No screen or API of the app reaches it.",
+    "AC-5.3": "Posting tests (creating a post, the 140-character limit, empty posts, signed-out access) live in test_posting.py, which runs outside the app. No screen or API of the app reaches it."
+  },
+  "scenarios": []
+}
