@@ -81,4 +81,9 @@ The browser needs outbound internet access. The pages load Bootstrap and moment.
 - Search returns no results without Elasticsearch (`ELASTICSEARCH_URL`).
 - Password-reset email is never delivered without SMTP, although the page tells the user to check their email.
 - Translate shows "Error: the translation service is not configured." without `MS_TRANSLATOR_KEY`.
+- Improve with AI needs `GEMINI_API_KEY`. Without it, and whenever the Gemini call fails, `POST /ai/improve` answers 503 and the post box shows "AI help is unavailable right now".
+- The GIF picker needs `GIPHY_API_KEY`. Without it, and for a minute after Giphy answers 429, `GET /gifs/search` answers 503 and the picker shows "GIFs unavailable right now". A chosen GIF is loaded from Giphy by the browser, so it needs the outbound internet access described above.
+- The profile country list comes from Nager.Date (`NAGER_API_URL`) and needs no key. When it cannot be fetched and no copy is cached, the edit-profile page shows "Country list unavailable right now" and the saved country is kept.
+- The app starts and runs with any or all of these keys unset: each feature is simply off, and nothing else changes.
+- The country list and the GIF results are cached in memory, per process. Run one gunicorn process (the start commands use one worker with 16 threads and a 120 second timeout, so a slow Gemini call does not hit the default 30 second limit), because every extra process or replica makes its own upstream calls.
 - Run a single replica. The migration and the seed step at boot are not locked, so two instances starting together can collide.

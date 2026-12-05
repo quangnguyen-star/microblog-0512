@@ -1,6 +1,6 @@
 # Architecture
 
-Microblog is a Flask 3 application with SQLAlchemy 2 models. It serves server-rendered pages and a JSON API from one process, and keeps slow work (post export) on an `rq` queue. This document describes the code as it is today.
+Microblog is a Flask 3 application with SQLAlchemy 2 models. It serves server-rendered pages and a JSON API from one process, and keeps slow work (post export) on an `rq` queue. Three optional features call outside services: Improve with AI, a GIF picker and a profile country. This document describes the code as it is today.
 
 ## Module map
 
@@ -9,19 +9,23 @@ Microblog is a Flask 3 application with SQLAlchemy 2 models. It serves server-re
 | App factory and extensions | `app/__init__.py` | `create_app()` builds the app and wires the extensions `db`, `migrate`, `login`, `mail`, `moment` and `babel`. It also attaches `app.elasticsearch` (or `None` when `ELASTICSEARCH_URL` is unset), `app.redis` and `app.task_queue` (an `rq` queue named `microblog-tasks`), registers the blueprints and sets up error mail and logging when not in debug or testing. `get_locale()` picks the language from the `Accept-Language` header, out of `LANGUAGES`. |
 | `errors` blueprint | `app/errors/handlers.py` | App-wide 404 and 500 handlers. They answer with the JSON error shape when `wants_json_response()` says the client prefers JSON, and with `errors/404.html` or `errors/500.html` otherwise. The 500 handler rolls the session back first. |
 | `auth` blueprint | `app/auth/` | Mounted at `/auth`: login, logout, register, and the two password reset views. `forms.py` holds the forms and `email.py` has `send_password_reset_email`. Registration calls `User.claim_first_admin()`, which makes the very first user an admin. |
-| `main` blueprint | `app/main/` | The web UI: home, explore, profiles, follow and unfollow, bookmarks, admin hide and unhide, search, messages, export, notifications, translate, and `GET /health`. `forms.py` holds `PostForm`, `EmptyForm`, `EditProfileForm`, `SearchForm` and `MessageForm`. |
+| `main` blueprint | `app/main/` | The web UI: home, explore, profiles, follow and unfollow, bookmarks, admin hide and unhide, search, messages, export, notifications, translate, and `GET /health`. `forms.py` holds `PostForm` (with a hidden `gif_url`), `EmptyForm`, `EditProfileForm` (with a `country` select), `SearchForm` and `MessageForm`. `ai_routes.py` and `gif_routes.py` add `POST /ai/improve` and `GET /gifs/search` to the same blueprint. A context processor in `routes.py` gives every template `country_name` and `flag_emoji`. |
 | `api` blueprint | `app/api/` | Mounted at `/api`: `users.py`, `tokens.py`, `bookmarks.py` and `posts.py`, plus `auth.py` (authentication) and `errors.py` (`error_response`). |
 | `cli` blueprint | `app/cli.py` | The `flask translate` group with `init`, `update` and `compile`, which wrap `pybabel`, and the `flask import-legacy` command, described under Legacy import. |
-| Models | `app/models.py` | `User`, `Post`, `Bookmark`, `Message`, `Notification` and `Task`, the `followers` association table, and two mixins: `SearchableMixin` (Elasticsearch hooks) and `PaginatedAPIMixin` (`to_collection_dict`). `Post.visible_to(viewer)` is the one place that decides whether a hidden post may be seen: only an admin sees hidden posts. |
+| Models | `app/models.py` | `User`, `Post`, `Bookmark`, `Message`, `Notification` and `Task`, the `followers` association table, and two mixins: `SearchableMixin` (Elasticsearch hooks) and `PaginatedAPIMixin` (`to_collection_dict`). `User.country` holds a two-letter country code and `Post.gif_url` a Giphy URL, both `NULL` when unset. `Post.visible_to(viewer)` is the one place that decides whether a hidden post may be seen: only an admin sees hidden posts. |
 | Search | `app/search.py` | `add_to_index`, `remove_from_index` and `query_index` over the Elasticsearch client. All of them do nothing when `app.elasticsearch` is `None`. |
 | Email and tasks | `app/email.py`, `app/tasks.py` | `send_email` sends on a background thread unless `sync=True`. `export_posts` is the one `rq` job. |
 | Translate | `app/translate.py` | `translate()` calls the Microsoft Translator service named by `MS_TRANSLATOR_URL`, with a 10 second timeout. It returns a short error string when `MS_TRANSLATOR_KEY` is unset or the call fails. |
+| Improve with AI | `app/ai.py`, `app/main/ai_routes.py`, `app/templates/_ai_improve.html`, `app/static/ai_improve.js` | `improve(text)` asks Google Gemini for a clearer rewrite. The route, the partial and the script add the post-box button. |
+| GIF picker | `app/gifs.py`, `app/main/gif_routes.py`, `app/templates/_gif_picker.html`, `app/static/gif_picker.js` | `search(word)` asks Giphy for GIFs, and `is_giphy_url()` decides which URLs a post may carry. The route, the partial and the script add the picker. |
+| Countries | `app/countries.py` | `get_countries()` returns the Nager.Date country list, and `country_name()` and `flag_emoji()` turn a stored code into display text. |
+| TTL cache | `app/ttl_cache.py` | `TTLCache(ttl, max_entries=500)`, a thread-safe in-memory cache. An expired entry stays until evicted, so `get_stale` can still serve it. Used by `countries.py` and `gifs.py`. |
 | Pagination | `app/pagination.py` | `requested_page()` reads and clamps `?page=`. `last_page_redirect()` sends a request for a page past the end to the last page. All paged web lists use both. |
-| Config | `config.py` | `Config`, `StagingConfig` and `ProductionConfig`. `config_for_env()` maps `APP_ENV` to one of them and `validate_config()` raises `ConfigError` when a staging or production setting is unsafe. `create_app()` validates only when it resolved the class itself. |
+| Config | `config.py` | `Config`, `StagingConfig` and `ProductionConfig`. `config_for_env()` maps `APP_ENV` to one of them and `validate_config()` raises `ConfigError` when a staging or production setting is unsafe. `create_app()` validates only when it resolved the class itself. `Config` also reads `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-flash-latest`), `GIPHY_API_KEY`, and the base URLs `GEMINI_API_URL`, `GIPHY_API_URL` and `NAGER_API_URL`, each with a public default. |
 | `microblog.py` | repo root | The WSGI entry point: `app = create_app()`, plus the `flask shell` context. |
 | `boot.sh` | repo root | The container start script, described under Startup flow. |
 | `seed.py` | repo root | Creates the test users `testuser` and `friend` with a few posts. |
-| Migrations | `migrations/` | Alembic revisions in `migrations/versions/`, run through Flask-Migrate with `flask db upgrade`. |
+| Migrations | `migrations/` | Alembic revisions in `migrations/versions/`, run through Flask-Migrate with `flask db upgrade`. The head is `d3f1a8b25c70`, which adds `user.country` and `post.gif_url`. `test_admin_model.py` pins that head and the `to_dict` key sets (`country` on a user, `gif_url` on a bookmarked post), so a new revision or key means updating those tests on purpose. |
 | Legacy import | `app/legacy_import.py` | `run_import(path, dry_run)` reads a CSV of users and posts and reports what it created, skipped or rejected. The `flask import-legacy` command in `app/cli.py` runs it, as a dry run with `--dry-run` and as a real run otherwise. No other code in the app calls it. |
 
 ## Web request flow
@@ -54,9 +58,9 @@ sequenceDiagram
 2. Most views carry `@login_required`. An anonymous user is redirected to `auth.login`. `admin_required` adds a 403 for non-admins on the hide, unhide and make-admin views.
 3. Views that change data build a Flask-WTF form and call `validate_on_submit()`, which checks the CSRF token. Buttons that only POST (follow, unfollow, bookmark, hide) use `EmptyForm`, which carries nothing but the token. An app-wide context processor, `inject_bookmark_form`, supplies `bookmark_form` and `admin_form` to every template.
 4. Views read and write through `db.session` and the models. Lists use `db.paginate` with the page from `requested_page()`, then `last_page_redirect()`. Post lists filter with `Post.visible_to(current_user)` or `following_posts(include_hidden=...)`, so only an admin sees hidden posts.
-5. Templates under `app/templates/` extend `base.html` and share the `_post.html` and `_pagination.html` partials. Text is translated by Flask-Babel from `app/translations/`.
+5. Templates under `app/templates/` extend `base.html` and share the `_post.html` and `_pagination.html` partials. `index.html` also includes `_ai_improve.html` and `_gif_picker.html` under the post box. Text is translated by Flask-Babel from `app/translations/`.
 
-Two endpoints that the pages call from script live in the `main` blueprint and answer with JSON: `POST /translate` and `GET /notifications`. The first runs `translate()`. The second returns the current user's `Notification` rows newer than `?since=`.
+Four endpoints that the pages call from script live in the `main` blueprint and answer with JSON: `POST /translate`, `GET /notifications`, `POST /ai/improve` and `GET /gifs/search`. The first runs `translate()`. The second returns the current user's `Notification` rows newer than `?since=`. The last two are described under Optional outside services.
 
 ## JSON API flow
 
@@ -74,6 +78,22 @@ Every API view is under `/api` and needs a token, except `POST /api/users` (sign
 
 **Search indexing.** `Post` uses `SearchableMixin`. Two listeners on `db.session`, registered in `app/models.py`, do the work. `before_commit` records the new, changed and deleted objects, and `after_commit` calls `add_to_index` or `remove_from_index` for each searchable one. The indexed document holds the `__searchable__` fields (`body` for `Post`) and a `hidden` flag. `Post.search` goes through `query_index` and `search_page` with a `multi_match` query that excludes `hidden` posts unless `include_hidden` is set, which the `/search` view does for admins. It then loads the matching rows from SQL in the order Elasticsearch ranked them. A failed Elasticsearch call is logged and read as no results. `SearchableMixin.reindex` re-adds every row, and nothing calls it automatically.
 
+## Optional outside services
+
+Improve with AI (Google Gemini), the GIF picker (Giphy) and the profile country list (Nager.Date) call outside HTTP APIs with `requests`. Each base URL comes from `config.py` (`GEMINI_API_URL`, `GIPHY_API_URL`, `NAGER_API_URL`), so a test or a stub can stand in. The app runs with any or all of the keys unset, and a failed call is never a 500. A logged failure names only the exception class or the HTTP status, because the exception text or the upstream body can repeat the request URL and with it a key.
+
+| Feature | Needs | Without it |
+| --- | --- | --- |
+| Improve with AI | `GEMINI_API_KEY` | `POST /ai/improve` answers 503 and the browser shows "AI help is unavailable right now". |
+| GIF picker | `GIPHY_API_KEY` | `GET /gifs/search` answers 503 and the picker shows "GIFs unavailable right now". |
+| Profile country | No key | When the Nager list cannot be fetched and none is cached, the edit page shows "Country list unavailable right now" and the saved country is kept. |
+
+**Improve with AI.** The post box has an Improve with AI button, enabled while the box holds text. It sends `{"text": ...}` to `POST /ai/improve`, which needs a signed-in user (an anonymous request is redirected to `auth.login`). It answers 200 with `{"text": ...}`, 400 with `{"error": "empty"}` when the body is not a JSON object or `text` is missing, not a string or blank, and 503 with `{"error": "unavailable"}` when `improve()` returns `None`. `improve()` sends the first 1000 characters of the draft to Gemini's `generateContent` for `GEMINI_MODEL` (key in the `X-goog-api-key` header, 60 second timeout) and returns the answer cut to 140 characters, the post limit. It returns `None` without a key, on a non-200 status and on a malformed or blank answer. The suggestion has Use this and Discard buttons and never creates a post. The script gives up after 70 seconds and shows the same unavailable text.
+
+**GIF picker.** The GIF button next to the post box opens a search field. `GET /gifs/search?q=...` needs a signed-in user and has no 400: it answers 200 with `{"gifs": [{"id", "url", "title"}, ...]}`, at most 8 items, or 503 with `{"error": "unavailable"}`. `search()` lower-cases the word and collapses its whitespace. It answers `{"gifs": []}` for a blank word without calling Giphy, and otherwise asks Giphy for rating `g` results (key in the query string, 5 second timeout) and keeps only URLs that pass `is_giphy_url()`. Results are cached per word for 10 minutes, and failures are not cached. A 429 pauses every search, cached words included, for 60 seconds. A missing key, a failed call, an unusable answer and a pause all give the 503. Choosing a GIF fills the hidden `gif_url` field of `PostForm`, which must be empty or an `https` URL on `giphy.com` or a subdomain, at most 512 characters with no whitespace. Anything else is a form error and no post is created. `index()` stores it as `Post.gif_url`, `_post.html` shows it under the text, and the browser loads the image from Giphy. `Bookmark.to_dict()` includes it in its `post` object.
+
+**Country.** `get_countries()` returns the `(code, name)` pairs from `NAGER_API_URL` sorted by name, or `None` when there is no list. The call has a 5 second timeout. A good list is cached for 24 hours, and a lock makes concurrent requests share one fetch. After a failure the upstream is left alone for 60 seconds, and the expired list is served meanwhile if there is one. The `country` select on the edit page offers a blank choice, which clears the country, and then the names, and it keeps a saved code that is missing from the list. When the list is `None` the field is dropped from the form, the notice takes its place, and saving the rest of the form leaves the saved country alone. A profile shows the flag and the name beside the username, with the code standing in for an unknown name. `User.to_dict()` includes `country`.
+
 ## Startup flow
 
 `boot.sh` is the container entry point (`ENTRYPOINT ["./boot.sh"]` in the `Dockerfile`):
@@ -82,6 +102,8 @@ Every API view is under `/api` and needs a token, except `POST /api/users` (sign
 2. If `SEED_TEST_USER` is `1` or `true`, `python seed.py` runs. It refuses to run, and writes nothing, when `config_for_env()` is `ProductionConfig`. A seeding failure is reported and the boot goes on.
 3. `exec gunicorn` binds `0.0.0.0` on `$PORT` (default 5000) with one worker, 16 threads and a 120 second timeout (so a slow upstream call neither hits the default 30 second kill nor blocks the site), and access and error logs on stdout, and serves `microblog:app`.
 
-The `Procfile` web process takes a shorter path: `flask db upgrade; flask translate compile; gunicorn --workers 1 --threads 16 --timeout 120 microblog:app`. The `Dockerfile` runs `flask translate compile` at build time instead.
+The `Procfile` web process takes a shorter path: `flask db upgrade; flask translate compile; gunicorn --workers 1 --threads 16 --timeout 120 microblog:app`. The `Dockerfile` runs `flask translate compile` at build time instead. `START_CMD` in `fleet.conf`, which `FLEET_RUNTIME=process ./run` uses, starts gunicorn with the same three flags.
+
+Improve with AI can wait up to 60 seconds on Gemini, past gunicorn's default 30 second worker timeout, so every start path raises the timeout to 120 seconds and runs 16 threads so one slow call does not block the others. The TTL caches (country list, GIF results, GIF rate-limit pause) live in the memory of one process, so more processes or replicas multiply the upstream calls to Nager.Date and Giphy.
 
 See also: `docs/legacy-import.md` (the importer: columns, rules, dry-run-then-real procedure) and `docs/environments.md` (staging and production configuration).
