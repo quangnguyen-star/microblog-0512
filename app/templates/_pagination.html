@@ -1,0 +1,30 @@
+    <nav aria-label="Post navigation">
+        <ul class="pagination">
+            {% if prev_url %}
+            <li class="page-item">
+                <a class="page-link" href="{{ prev_url }}">
+                    <span aria-hidden="true">&larr;</span> {{ _('Newer posts') }}
+                </a>
+            </li>
+            {% else %}
+            <li class="page-item disabled">
+                <span class="page-link" aria-disabled="true">
+                    <span aria-hidden="true">&larr;</span> {{ _('Newer posts') }}
+                </span>
+            </li>
+            {% endif %}
+            {% if next_url %}
+            <li class="page-item">
+                <a class="page-link" href="{{ next_url }}">
+                    {{ _('Older posts') }} <span aria-hidden="true">&rarr;</span>
+                </a>
+            </li>
+            {% else %}
+            <li class="page-item disabled">
+                <span class="page-link" aria-disabled="true">
+                    {{ _('Older posts') }} <span aria-hidden="true">&rarr;</span>
+                </span>
+            </li>
+            {% endif %}
+        </ul>
+    </nav>
