@@ -11,7 +11,7 @@ Microblog is a Flask 3 application with SQLAlchemy 2 models. It serves server-re
 | `auth` blueprint | `app/auth/` | Mounted at `/auth`: login, logout, register, and the two password reset views. `forms.py` holds the forms and `email.py` has `send_password_reset_email`. Registration calls `User.claim_first_admin()`, which makes the very first user an admin. |
 | `main` blueprint | `app/main/` | The web UI: home, explore, profiles, follow and unfollow, bookmarks, admin hide and unhide, search, messages, export, notifications, translate, and `GET /health`. `forms.py` holds `PostForm`, `EmptyForm`, `EditProfileForm`, `SearchForm` and `MessageForm`. |
 | `api` blueprint | `app/api/` | Mounted at `/api`: `users.py`, `tokens.py`, `bookmarks.py` and `posts.py`, plus `auth.py` (authentication) and `errors.py` (`error_response`). |
-| `cli` blueprint | `app/cli.py` | The `flask translate` group with `init`, `update` and `compile`, which wrap `pybabel`. |
+| `cli` blueprint | `app/cli.py` | The `flask translate` group with `init`, `update` and `compile`, which wrap `pybabel`, and the `flask import-legacy` command, described under Legacy import. |
 | Models | `app/models.py` | `User`, `Post`, `Bookmark`, `Message`, `Notification` and `Task`, the `followers` association table, and two mixins: `SearchableMixin` (Elasticsearch hooks) and `PaginatedAPIMixin` (`to_collection_dict`). `Post.visible_to(viewer)` is the one place that decides whether a hidden post may be seen: only an admin sees hidden posts. |
 | Search | `app/search.py` | `add_to_index`, `remove_from_index` and `query_index` over the Elasticsearch client. All of them do nothing when `app.elasticsearch` is `None`. |
 | Email and tasks | `app/email.py`, `app/tasks.py` | `send_email` sends on a background thread unless `sync=True`. `export_posts` is the one `rq` job. |
@@ -22,7 +22,7 @@ Microblog is a Flask 3 application with SQLAlchemy 2 models. It serves server-re
 | `boot.sh` | repo root | The container start script, described under Startup flow. |
 | `seed.py` | repo root | Creates the test users `testuser` and `friend` with a few posts. |
 | Migrations | `migrations/` | Alembic revisions in `migrations/versions/`, run through Flask-Migrate with `flask db upgrade`. |
-| Legacy import | `app/legacy_import.py` | `run_import(path, dry_run)` reads a CSV of users and posts and reports what it created, skipped or rejected. Nothing in the web app, API or CLI calls it yet. |
+| Legacy import | `app/legacy_import.py` | `run_import(path, dry_run)` reads a CSV of users and posts and reports what it created, skipped or rejected. The `flask import-legacy` command in `app/cli.py` runs it, as a dry run with `--dry-run` and as a real run otherwise. No other code in the app calls it. |
 
 ## Web request flow
 
@@ -83,3 +83,5 @@ Every API view is under `/api` and needs a token, except `POST /api/users` (sign
 3. `exec gunicorn` binds `0.0.0.0` on `$PORT` (default 5000) with access and error logs on stdout, and serves `microblog:app`.
 
 The `Procfile` web process takes a shorter path: `flask db upgrade; flask translate compile; gunicorn microblog:app`. The `Dockerfile` runs `flask translate compile` at build time instead.
+
+See also: `docs/legacy-import.md` (the importer: columns, rules, dry-run-then-real procedure) and `docs/environments.md` (staging and production configuration).
