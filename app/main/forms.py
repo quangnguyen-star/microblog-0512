@@ -8,8 +8,13 @@ from app import db
 from app.models import User
 
 
+def strip_whitespace(value):
+    return value.strip() if isinstance(value, str) else value
+
+
 class EditProfileForm(FlaskForm):
-    username = StringField(_l('Username'), validators=[DataRequired()])
+    username = StringField(_l('Username'), validators=[DataRequired()],
+                           filters=[strip_whitespace])
     about_me = TextAreaField(_l('About me'),
                              validators=[Length(min=0, max=140)])
     submit = SubmitField(_l('Submit'))
@@ -21,7 +26,8 @@ class EditProfileForm(FlaskForm):
     def validate_username(self, username):
         if username.data != self.original_username:
             user = db.session.scalar(sa.select(User).where(
-                User.username == username.data))
+                sa.func.lower(User.username) == sa.func.lower(username.data),
+                User.username != self.original_username))
             if user is not None:
                 raise ValidationError(_('Please use a different username.'))
 
