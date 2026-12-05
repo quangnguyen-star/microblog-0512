@@ -1,0 +1,703 @@
+{
+  "_about": "QA suite for epic M0N-14 (fix 2 UI/UX problems). M0N-15 built the shared pager partial app/templates/_pagination.html: a disabled Newer posts / Older posts control is a span with aria-disabled, never an <a href=\"None\"> that led to /None (a 404). M0N-16 shipped no code: the crawler classed 'page looks signed out mid-crawl' as environment, so its scenario only guards the symptom, that a signed-in user moving through the app stays signed in. The tickets list no numbered criteria, so AC-1 is the M0N-15 finding (the end controls of a pager are plain text, never links; AC-1.1 to AC-1.5 are the profile's first and last page, Home, Bookmarks and a one-page search result) and AC-2 is the M0N-16 finding. Starting data comes from bin/qa-seed: the fu_page_* ids (an author with exactly two pages of posts, whom the login user follows, so Home has a second page) and the login user's bookmarks (more than one page). The disabled control is asserted as visible text and as no link of that name: a link would be the old markup. The search scenario assumes no search index in the QA app, as the M0N-17 suite does; with one, a query that matches nothing still gives a one-page list. No scenario clicks Logout: it is a plain GET that ends the session.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-14-fix-2-ui-ux",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-14-fix-2-ui-ux",
+    "email": "qa+m0n-14-fix-2-ui-ux@example.com",
+    "tag": "QA RUN m0n-14-fix-2-ui-ux"
+  },
+  "scenarios": [
+    {
+      "name": "A signed-in user on the first page of a profile has a Newer posts control that is not a link and pages on with Older posts",
+      "tags": [
+        "M0N-15",
+        "AC-1",
+        "AC-1.1",
+        "pager"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an author with exactly two pages of posts",
+          "url": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: this is the first page, with the author's newest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_NEWEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is still shown, as plain text, on the first page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Newer posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is not a link on the first page: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first page offers Older posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Older posts",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to page 2, not to /None",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 shows the author's oldest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back page 2 of the profile as the signed-in user: it is answered",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user on the last page of a profile has an Older posts control that is not a link and pages back with Newer posts",
+      "tags": [
+        "M0N-15",
+        "AC-1",
+        "AC-1.2",
+        "pager"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the last page of the author's profile",
+          "url": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=2"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: this is the last page, with the author's oldest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_OLDEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Older posts control is still shown, as plain text, on the last page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Older posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Older posts control is not a link on the last page: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the last page offers Newer posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Newer posts",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads back to page 1, not to /None",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 1 shows the author's newest post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_FU_PAGE_NEWEST_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back page 1 of the profile as the signed-in user: it is answered",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_FU_PAGE_USERNAME}}?page=1",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user on the first page of Home has a Newer posts control that is not a link and pages on with Older posts",
+      "tags": [
+        "M0N-15",
+        "AC-1",
+        "AC-1.3",
+        "pager"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, whose feed holds more than one page of posts",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: Home opened signed in",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Hi,",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is still shown, as plain text, on the first page of Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Newer posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is not a link on the first page of Home: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home offers Older posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Older posts",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to page 2 of Home, not to /None",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 of Home offers Newer posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back page 2 of Home as the signed-in user: it is answered",
+          "method": "GET",
+          "api_path": "/index?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user on the first page of Bookmarks has a Newer posts control that is not a link and pages on with Older posts",
+      "tags": [
+        "M0N-15",
+        "AC-1",
+        "AC-1.4",
+        "pager"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Bookmarks, where the user holds more than one page of bookmarks",
+          "url": "/bookmarks"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Bookmarks page opened signed in",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Bookmarks",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is still shown, as plain text, on the first page of Bookmarks",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Newer posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is not a link on the first page of Bookmarks: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Bookmarks offers Older posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Older posts",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to page 2 of Bookmarks, not to /None",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "page 2 of Bookmarks offers Newer posts as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back page 2 of Bookmarks as the signed-in user: it is answered",
+          "method": "GET",
+          "api_path": "/bookmarks?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user searches for text nobody posted and sees both pager controls as plain text, not links",
+      "tags": [
+        "M0N-15",
+        "AC-1",
+        "AC-1.5",
+        "pager"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Explore, which carries the navigation search box",
+          "url": "/explore"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a query that no post matches",
+          "target": {
+            "by": "placeholder",
+            "name": "Search",
+            "exact": true
+          },
+          "value": "qa-nomatch-{{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "submit the search",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search page opened with the query",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/search?q=qa-nomatch-{{run_id}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Search Results page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Search Results",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is still shown, as plain text, on a one-page result list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Newer posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Newer posts control is not a link on a one-page result list: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Newer posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Older posts control is still shown, as plain text, on a one-page result list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Older posts",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Older posts control is not a link on a one-page result list: nothing for a click to send to /None",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older posts",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the same search as the signed-in user: it is answered",
+          "method": "GET",
+          "api_path": "/search?q=qa-nomatch-{{run_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user moves between Home, Explore, Bookmarks and their profile and is still signed in",
+      "tags": [
+        "M0N-16",
+        "AC-2",
+        "session"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened, not the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Bookmarks from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Bookmarks",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Bookmarks opened, not the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/bookmarks"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the user's own profile from the navigation bar",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Profile",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile opened, not the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation bar still offers Logout",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Logout",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation bar does not offer Login",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Login",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back a page only a signed-in user gets: the session is still valid",
+          "method": "GET",
+          "api_path": "/edit_profile",
+          "status": 200
+        }
+      ]
+    }
+  ]
+}
