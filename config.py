@@ -18,6 +18,8 @@ class Config:
     MAIL_USERNAME = os.environ.get('MAIL_USERNAME')
     MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
     ADMINS = ['your-email@example.com']
+    RESET_PASSWORD_TOKEN_EXPIRES = int(
+        os.environ.get('RESET_PASSWORD_TOKEN_EXPIRES') or 3600)
     LANGUAGES = ['en', 'es']
     MS_TRANSLATOR_KEY = os.environ.get('MS_TRANSLATOR_KEY')
     MS_TRANSLATOR_URL = (os.environ.get('MS_TRANSLATOR_URL') or

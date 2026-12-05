@@ -72,10 +72,14 @@ def reset_password_request():
 @bp.route('/reset_password/<token>', methods=['GET', 'POST'])
 def reset_password(token):
     if current_user.is_authenticated:
+        flash(_('You are already signed in. '
+                'Log out first to reset a password.'))
         return redirect(url_for('main.index'))
     user = User.verify_reset_password_token(token)
     if not user:
-        return redirect(url_for('main.index'))
+        flash(_('That password reset link is invalid or has expired. '
+                'Please request a new one.'))
+        return redirect(url_for('auth.reset_password_request'))
     form = ResetPasswordForm()
     if form.validate_on_submit():
         user.set_password(form.password.data)
