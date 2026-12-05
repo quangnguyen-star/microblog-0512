@@ -13,7 +13,9 @@ and message_body. When the app has the Bookmark model it also prints the ids the
 scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out. It
 always prints the fu_* values the first-use fix scenarios start from (see seed_first_use). When
 the app has the admin role and hidden posts (User.is_admin, Post.hidden) it also prints the ah_*
-values the admin and hide scenarios start from (see seed_admin_hide).
+values the admin and hide scenarios start from (see seed_admin_hide). When the app has the
+`flask import-legacy` command it also runs it on three CSV files and prints the li_* values the
+legacy import scenarios start from (see seed_legacy_import).
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) and the two admins of
@@ -22,11 +24,13 @@ seed_admin_hide, whose generated passwords are printed, can sign in.
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
 import contextlib
+import csv
 import json
 import os
 import re
 import secrets
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 import sqlalchemy as sa
@@ -51,6 +55,15 @@ EMAIL_DOMAIN = 'example.com'
 MAX_BODY_LENGTH = 140
 DEFAULT_RESET_TOKEN_SECONDS = 3600
 EXPIRED_RESET_TOKEN_SECONDS = -3600
+
+LEGACY_FIELDS = ['kind', 'username', 'email', 'about_me', 'author_username', 'body',
+                 'timestamp']
+LEGACY_OLD_POST_AT = datetime(2020, 3, 1, 9, 0, 0)
+LEGACY_COUNTS = {label: re.compile(
+    rf'^\s*{label}:\s*(\d+)\s+created,\s*(\d+)\s+skipped,\s*(\d+)\s+rejected', re.M)
+    for label in ('users', 'posts')}
+LEGACY_ROW = re.compile(
+    r'^\s*line\s+(\d+)\s+(?:user|post)\s+(created|skipped|rejected)\b(.*)$', re.M)
 
 
 def log(message):
@@ -119,9 +132,13 @@ def ensure_test_user():
     return user, password
 
 
+def user_identity(role, run, nonce):
+    return f'qa-{role}-{run}-{nonce}', f'qa+{run}-{role}-{nonce}@{EMAIL_DOMAIN}'
+
+
 def new_user(role, run, nonce):
-    return User(username=f'qa-{role}-{run}-{nonce}',
-                email=f'qa+{run}-{role}-{nonce}@{EMAIL_DOMAIN}',
+    username, email = user_identity(role, run, nonce)
+    return User(username=username, email=email,
                 password_hash=UNUSABLE_PASSWORD_HASH)
 
 
@@ -351,6 +368,144 @@ def seed_admin_hide(run_id, run, nonce, login_user, test_user):
     return ids
 
 
+def summarize_import_report(exit_code, output):
+    """What the report of `flask import-legacy` says, as the three strings the suites compare.
+
+    report is the mode and the created/skipped/rejected counts of users and posts, rows the line
+    and outcome of every skipped or rejected row it lists, and blank how many of those rows came
+    with no reason. A run that failed or printed no counts says so in report.
+    """
+    if exit_code != 0:
+        return {'report': f'failed exit={exit_code}', 'rows': '', 'blank': -1}
+    first = (output.strip().splitlines() or [''])[0].lower()
+    mode = 'dry-run' if 'dry run' in first else 'applied' if 'applied' in first else 'unknown'
+    counts = []
+    for label, pattern in LEGACY_COUNTS.items():
+        found = pattern.search(output)
+        counts.append(f"{label}={'/'.join(found.groups()) if found else 'missing'}")
+    listed = [(int(m.group(1)), m.group(2), m.group(3).strip())
+              for m in LEGACY_ROW.finditer(output) if m.group(2) != 'created']
+    return {'report': ' '.join([mode, *counts]),
+            'rows': ' '.join(f'{line}:{outcome}' for line, outcome, _ in sorted(listed)),
+            'blank': sum(1 for _, _, reason in listed if not reason)}
+
+
+def run_legacy_import(path, dry_run):
+    """Run the app's `flask import-legacy` on a file, as its operator would, and summarize its report."""
+    # Release the seed's own transaction first: the command commits on a session of its own.
+    db.session.commit()
+    args = ['import-legacy', path] + (['--dry-run'] if dry_run else [])
+    result = current_app.test_cli_runner().invoke(args=args)
+    if result.exit_code != 0:
+        log(f'import-legacy {"--dry-run " if dry_run else ""}exited {result.exit_code}: '
+            f'{result.exception!r}')
+    return summarize_import_report(result.exit_code, result.output)
+
+
+def seed_legacy_set(name, with_rejects, runs, folder, run_id, run, nonce):
+    """Make one legacy CSV, run the import on it as `runs` says, and return the values it leaves.
+
+    An existing user holds one old post, which the file repeats, so that user's row and that post's
+    row are skipped. Two new users and one post each are created. With rejects the file also holds
+    a row of the existing user's username under another email, a post by a user nobody has, a post
+    over 140 characters and a new post of the existing user: its report is users 2/1/1 and posts
+    3/1/2 (created/skipped/rejected) and its skipped and rejected rows are lines 4, 5, 9, 10 and 11
+    (line 1 is the header). Without them every row is created or skipped, so a second real run
+    reports users 0/3/0 and posts 0/3/0.
+    """
+    tag = f'QA RUN {run_id}'
+    role = f'li{name}'
+    existing = new_user(f'{role}e', run, nonce)
+    old_post = Post(body=tagged_body(tag, f'legacy {name} old post', nonce), author=existing,
+                    timestamp=LEGACY_OLD_POST_AT)
+    db.session.add_all([existing, old_post])
+    db.session.commit()
+    first_name, first_email = user_identity(f'{role}a', run, nonce)
+    second_name, second_email = user_identity(f'{role}b', run, nonce)
+    ghost_name = user_identity(f'{role}x', run, nonce)[0]
+    clash_email = user_identity(f'{role}c', run, nonce)[1]
+    first_body = tagged_body(tag, f'legacy {name} first post', nonce)
+    second_body = tagged_body(tag, f'legacy {name} second post', nonce)
+    new_body = tagged_body(tag, f'legacy {name} new post', nonce)
+    long_marker = f'{tag} legacy {name} long post {nonce}'
+    stamp = '2020-03-01T{}:00'
+
+    def user_row(username, email, about_me=''):
+        return dict.fromkeys(LEGACY_FIELDS, '') | {
+            'kind': 'user', 'username': username, 'email': email, 'about_me': about_me}
+
+    def post_row(author, body, at):
+        return dict.fromkeys(LEGACY_FIELDS, '') | {
+            'kind': 'post', 'author_username': author, 'body': body, 'timestamp': stamp.format(at)}
+
+    rows = [user_row(first_name, first_email, 'a legacy author'),
+            user_row(second_name, second_email),
+            user_row(existing.username, existing.email)]
+    if with_rejects:
+        rows.append(user_row(existing.username, clash_email))
+    rows += [post_row(first_name, first_body, '10:00'), post_row(second_name, second_body, '10:05')]
+    if with_rejects:
+        rows.append(post_row(existing.username, new_body, '11:00'))
+    rows.append(post_row(existing.username, old_post.body, '09:00'))
+    if with_rejects:
+        rows += [post_row(ghost_name, tagged_body(tag, f'legacy {name} ghost post', nonce), '12:00'),
+                 post_row(first_name, long_marker + ' ' + 'x' * 141, '12:05')]
+
+    path = os.path.join(folder, f'legacy-{name}.csv')
+    with open(path, 'w', newline='', encoding='utf-8') as handle:
+        writer = csv.DictWriter(handle, fieldnames=LEGACY_FIELDS, lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(rows)
+
+    out = {f'li_{name}_u1': first_name, f'li_{name}_u2': second_name, f'li_{name}_e': existing.username,
+           f'li_{name}_ghost': ghost_name, f'li_{name}_u1_post': first_body,
+           f'li_{name}_e_old_post': old_post.body, f'li_{name}_e_id': existing.id}
+    if with_rejects:
+        out[f'li_{name}_e_new_post'] = new_body
+        out[f'li_{name}_long_marker'] = long_marker
+    for suffix, dry_run in runs:
+        summary = run_legacy_import(path, dry_run)
+        out[f'li_{name}_{suffix}_report'] = summary['report']
+        out[f'li_{name}_{suffix}_rows'] = summary['rows']
+        out[f'li_{name}_{suffix}_blank'] = summary['blank']
+    first_id = db.session.scalar(sa.select(User.id).where(User.username == first_name))
+    if first_id is not None:
+        out[f'li_{name}_u1_id'] = first_id
+    return out
+
+
+def seed_legacy_import(run_id):
+    """Run the legacy import on the three CSV files the legacy import scenarios start from.
+
+    Nothing can run the command from a screen or the API, so this is where it is run, the way its
+    operator would: `preview` is only dry-run, so nothing of it may exist afterwards; `applied` is
+    dry-run, then the real run; `rerun` is the real run twice. Each file has users and posts of its
+    own, named for this call. The values printed are what each report said (see seed_legacy_set)
+    and the names and ids to look the result up by. When the app has no such command, or the
+    import fails, nothing is printed for it: the other scenarios still start.
+    """
+    if 'import-legacy' not in current_app.cli.commands:
+        log('the app has no import-legacy command: no legacy import rows')
+        return {}
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    out = {}
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            for name, with_rejects, runs in (
+                    ('preview', True, (('dry', True),)),
+                    ('applied', True, (('dry', True), ('real', False))),
+                    ('rerun', False, (('first', False), ('second', False)))):
+                out.update(seed_legacy_set(name, with_rejects, runs, folder, run_id, run, nonce))
+    except Exception as error:
+        # A broken importer must not stop the other scenarios from starting.
+        db.session.rollback()
+        log(f'the legacy import rows were not made: {error!r}')
+        return {}
+    log(f'ran the legacy import on {len(out)} values for QA RUN {run_id}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -417,6 +572,7 @@ def main(args):
         # A fresh QA database has no schema yet; this is a no-op when the app has already migrated it.
         upgrade()
         out = seed_rows(run_id, login_email)
+        out.update(seed_legacy_import(run_id))
     sys.stdout.write(json.dumps(out) + '\n')
 
 

@@ -1,0 +1,494 @@
+{
+  "_about": "Suite for the plan 'four pre-growth workstreams': the legacy CSV import (M0N-35, M0N-36), /health (M0N-38), the per-environment config (M0N-37), the new test files (M0N-39, M0N-40) and docs/architecture.md. The import is a command, with no screen or API of the app, so bin/qa-seed.py runs `flask import-legacy` on three CSV files (preview: dry run only; applied: dry run then real run; rerun: the real run twice) and prints what each report said as QA_SEED_LI_* values; the scenarios compare those and read the result back through the app. Every scenario carries an owner card of the import epic (M0N-35 or M0N-36) because the suite gate takes only those as the epic's cards.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-30-pre-growth",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 4,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-30-pre-growth",
+    "email": "qa+m0n-30-pre-growth@example.com",
+    "tag": "QA RUN m0n-30-pre-growth"
+  },
+  "_untested": {
+    "AC-3": "Which config the app starts with is decided by APP_ENV and the environment before the app runs, and production refuses to start at all when a setting is missing. QA starts the one app it tests with its own environment and cannot restart it as staging or production, and no screen or API of a running app shows its config class or a startup refusal.",
+    "AC-3.1": "The environment is read once at startup from APP_ENV, which QA cannot set on the app it is testing; no screen or API shows which config is in force. Leaving it unset is the state every scenario here already runs in.",
+    "AC-3.2": "A startup failure needs an app started with a missing SECRET_KEY or DATABASE_URL, or with test-user seeding on, in staging or production; QA runs only the one healthy app and cannot start another, and a refused start answers nothing a scenario could read.",
+    "AC-4.2": "The database has to be unreachable for /health to answer 503. QA's database is shared by every scenario and the seed hook, and no screen or API of the app can take it down, so a scenario that did would break the others.",
+    "AC-5": "These are unittest files (test_signin.py, test_follow.py, test_posting.py) run from the command line; they are not a screen or an API of the app, and the app itself is unchanged.",
+    "AC-5.1": "The sign-in tests are a test file run from the command line, not a screen or an API of the app.",
+    "AC-5.2": "The follow and unfollow tests are a test file run from the command line, not a screen or an API of the app.",
+    "AC-5.3": "The posting tests are a test file run from the command line, not a screen or an API of the app.",
+    "AC-6": "docs/architecture.md is a document in the repo; no screen or API of the app serves it, and no app code changed.",
+    "AC-6.1": "The module list is prose in docs/architecture.md; no screen or API of the app serves it.",
+    "AC-6.2": "The request and startup walk-throughs are prose in docs/architecture.md; no screen or API of the app serves it."
+  },
+  "scenarios": [
+    {
+      "name": "A dry run of a legacy CSV reports the users and posts it would create, skip and reject, and lists every skipped or rejected row with a reason",
+      "tags": [
+        "M0N-36",
+        "M0N-35",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.2"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "take what the dry-run report said for the seeded file",
+          "script": "legacy_import_report.sh",
+          "args": [
+            "preview"
+          ],
+          "capture": {
+            "dry_report": "$.dry_report",
+            "dry_rows": "$.dry_rows",
+            "dry_blank": "$.dry_blank"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report is a dry run and counts users 2 created, 1 skipped, 1 rejected and posts 3 created, 1 skipped, 2 rejected",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "dry_report",
+            "value": "dry-run users=2/1/1 posts=3/1/2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "every skipped and rejected row is listed by its line number and nothing else is: user lines 4 and 5, post lines 9, 10 and 11",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "dry_rows",
+            "value": "4:skipped 5:rejected 9:skipped 10:rejected 11:rejected"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "every listed row carries a reason: none came without one",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "dry_blank",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "After a dry run nothing it reported as created exists in the app",
+      "tags": [
+        "M0N-36",
+        "M0N-35",
+        "AC-1",
+        "AC-1.3"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user the dry run said it would create",
+          "url": "/user/{{secret:QA_SEED_LI_PREVIEW_U1}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app has no such user: the Not Found page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "name": "Not Found",
+              "role": "heading",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "take the Back link the Not Found page offers",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Back",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the profile of the second user the dry run said it would create",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_LI_PREVIEW_U2}}",
+          "status": 404,
+          "capture": {
+            "not_found": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app answers 404 Not Found for it too",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "not_found",
+            "value": "Not Found"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the user the file already had",
+          "url": "/user/{{secret:QA_SEED_LI_PREVIEW_E}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "their old post is still there",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_LI_PREVIEW_E_OLD_POST}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post the dry run said it would add to them is not there",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_LI_PREVIEW_E_NEW_POST}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "After a dry run the real import adds the users and posts the dry run reported as created, and nothing it rejected",
+      "tags": [
+        "M0N-36",
+        "M0N-35",
+        "AC-2",
+        "AC-2.1"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "take what the dry run and then the real run reported for the seeded file",
+          "script": "legacy_import_report.sh",
+          "args": [
+            "applied"
+          ],
+          "capture": {
+            "dry_report": "$.dry_report",
+            "real_report": "$.real_report"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "compare what the dry run reported with what the real run reported",
+          "expr": "if ($dry | sub(\"^dry-run \"; \"\")) == ($real | sub(\"^applied \"; \"\")) then \"same\" else \"different\" end",
+          "capture": {
+            "same_counts": "$"
+          },
+          "vars": {
+            "dry": "dry_report",
+            "real": "real_report"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the real run reports the same created, skipped and rejected counts as the dry run",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "same_counts",
+            "value": "same"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the first user the file created",
+          "url": "/user/{{secret:QA_SEED_LI_APPLIED_U1}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user exists and holds the post the file gave them",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_LI_APPLIED_U1_POST}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the over-long post the file also gave them was rejected and is not there",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_LI_APPLIED_LONG_MARKER}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the user the file already had",
+          "url": "/user/{{secret:QA_SEED_LI_APPLIED_E}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post the file gave them was added",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_LI_APPLIED_E_NEW_POST}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the profile of the second user the file created",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_LI_APPLIED_U2}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the profile of the author nobody has, whose post the file rejected",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_LI_APPLIED_GHOST}}",
+          "status": 404,
+          "capture": {
+            "no_ghost": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "that author was not created",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "no_ghost",
+            "value": "Not Found"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and finds that a second run of the same legacy file added nothing",
+      "tags": [
+        "M0N-36",
+        "M0N-35",
+        "AC-2",
+        "AC-2.2"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "take what the report of the second real run of the seeded file said",
+          "script": "legacy_import_report.sh",
+          "args": [
+            "rerun"
+          ],
+          "capture": {
+            "second_report": "$.second_report"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second run created nothing and skipped all three users and all three posts",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second_report",
+            "value": "applied users=0/3/0 posts=0/3/0"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "second_report"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "sign in to the API as the seeded test user",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the user the file created, after two runs",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_LI_RERUN_U1_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "created_posts": "$.post_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "they still hold exactly the one post the first run gave them",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "created_posts",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the user the file already had, after two runs",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_LI_RERUN_E_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "existing_posts": "$.post_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "they still hold exactly the one post they had, the file's copy of it was skipped",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "existing_posts",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-out visitor asks /health and is told the app and the database are up",
+      "tags": [
+        "M0N-38",
+        "M0N-36",
+        "M0N-35",
+        "AC-4",
+        "AC-4.1"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the sign-in page as a signed-out visitor",
+          "url": "/auth/login"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the visitor is signed out: the sign-in page is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "name": "Sign In",
+              "role": "heading",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask /health with no session and no token",
+          "method": "GET",
+          "api_path": "/health",
+          "status": 200,
+          "capture": {
+            "health_status": "$.status",
+            "health_app": "$.app",
+            "health_database": "$.database"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the overall status is ok",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_status",
+            "value": "ok"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app is reported up",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_app",
+            "value": "up"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the database is reported up",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "health_database",
+            "value": "up"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a probe that posts to /health is refused: the endpoint only reports",
+          "method": "POST",
+          "api_path": "/health",
+          "status": 405
+        }
+      ]
+    }
+  ]
+}
