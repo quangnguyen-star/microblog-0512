@@ -1,0 +1,149 @@
+{
+  "_about": "STARTER suite — copy to qa/suites/<feature>.json in the app repo, then replace every REPLACE: placeholder. Demonstrates the rules in SUITES.md: data from the app's QA_SEED_CMD (read as {{secret:QA_SEED_<KEY>}}), real user flow, observable-outcome assertions, and a backend-effect check through the app's API. Valid for the QA runner's validator (schema_version 1.1.0); epic QA replaces base_url with the app it started. The `_about`/`_note` fields are documentation only and are ignored by the loader.",
+  "schema_version": "1.1.0",
+  "run_id": "example-feature",
+  "config": {
+    "base_url": "http://localhost:3000",
+    "_note": "parallelism 1: these scenarios share one {{run_id}} and one QA_SEED_CMD's data, and owned_count counts by {{run_id}}, so run side by side they would count each other's data. Raise it only when each scenario's data is scoped apart (a captured value).",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "example-feature",
+    "email": "qa+example-feature@gomu.ai",
+    "tag": "QA RUN example-feature"
+  },
+  "scenarios": [
+    {
+      "name": "REPLACE: happy path — a user creates an item and sees it listed",
+      "tags": ["smoke", "happy-path"],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "REPLACE: open the feature's route, signed in by QA_LOGIN_CMD",
+          "url": "/REPLACE-route"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the QA_LOGIN_CMD session landed us on the page (not bounced to login)",
+          "expected": { "kind": "url_contains", "url": "/REPLACE-route" }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "REPLACE: open the create form",
+          "target": { "by": "role", "role": "button", "name": "REPLACE: New item" }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "REPLACE: fill the title, tagged with our run so it is owned-data",
+          "target": { "by": "label", "name": "REPLACE: Title" },
+          "value": "QA item {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "REPLACE: submit the form",
+          "target": { "by": "role", "role": "button", "name": "REPLACE: Save" }
+        },
+        {
+          "_note": "OUTCOME assertion — the created item's text is on screen (not just 'a button is visible').",
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new item appears in the list",
+          "expected": { "kind": "text_present", "text": "QA item {{run_id}}" }
+        },
+        {
+          "_note": "BACKEND-EFFECT check — a control that renders but persists nothing must fail. An api step reads the server's state as the signed-in user (never the database) and feeds `capture`.",
+          "kind": "action",
+          "op": "api",
+          "intent": "REPLACE: read back the item the server stored",
+          "method": "GET",
+          "api_path": "/api/items?q=QA%20item%20{{run_id}}",
+          "capture": { "stored_title": "$.items[0].title" }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server persisted the item we created",
+          "expected": { "kind": "capture_equals", "capture_name": "stored_title", "value": "QA item {{run_id}}" }
+        },
+        {
+          "_note": "OWNED-COUNT — counts only entities carrying our namespace tag (rule 2). Never an absolute/global count.",
+          "kind": "assert",
+          "op": "assert",
+          "intent": "exactly one item exists for this run",
+          "expected": { "kind": "owned_count", "owned_tag": "{{run_id}}", "count": 1 }
+        }
+      ]
+    },
+    {
+      "name": "REPLACE: API chain — activate a project's items through the app's API",
+      "_about": "Shows the api/transform/capture_equals chain from SUITES.md §8: no browser, all HTTP. Read the project QA_SEED_CMD created, GET its items, filter to the active ids with jq, POST them back via body_capture, and assert the response. Every api step self-checks its status (any non-2xx gates); the GET below also pins it explicitly with `status: 200`. Endpoints are illustrative — retarget to the app's real API.",
+      "tags": ["api", "happy-path"],
+      "_note": "session: true — an api step in a signed-in scenario sends the session's cookies, so it acts as the signed-in user.",
+      "session": true,
+      "setup": [],
+      "steps": [
+        {
+          "_note": "GET the project QA_SEED_CMD created (it printed {\"project_id\": ...}, read as {{secret:QA_SEED_PROJECT_ID}}); `status: 200` asserts the code, and capture pulls fields off the JSON body.",
+          "kind": "action",
+          "op": "api",
+          "intent": "REPLACE: read the project and its items",
+          "method": "GET",
+          "api_path": "/api/projects/{{secret:QA_SEED_PROJECT_ID}}",
+          "status": 200,
+          "capture": { "project_id": "$.id", "items": "$.items" }
+        },
+        {
+          "_note": "capture_equals on a captured body field — owned-data by form (the value came from this run's seed).",
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API answered with the project QA_SEED_CMD created",
+          "expected": { "kind": "capture_equals", "capture_name": "project_id", "value": "{{secret:QA_SEED_PROJECT_ID}}" }
+        },
+        {
+          "_note": "A second api call reusing the captured id in its path (inline body interpolates run tokens).",
+          "kind": "action",
+          "op": "api",
+          "intent": "REPLACE: add one more active item to the project",
+          "method": "POST",
+          "api_path": "/api/projects/{{project_id}}/items",
+          "body": { "title": "QA item {{run_id}}", "active": true },
+          "capture": { "items": "$.items" }
+        },
+        {
+          "_note": "transform: jq filter+map over the captured list, reshaped into a request body — no HTTP.",
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the activate batch body from the active item ids",
+          "from_capture": "items",
+          "expr": "{ ids: [ .[] | select(.active) | .id ] }",
+          "capture": { "activate_body": "$" }
+        },
+        {
+          "_note": "body_capture forwards the transform result verbatim as the JSON request body.",
+          "kind": "action",
+          "op": "api",
+          "intent": "REPLACE: activate the selected items in one call",
+          "method": "POST",
+          "api_path": "/api/projects/{{project_id}}/items/activate",
+          "body_capture": "activate_body",
+          "capture": { "activated_count": "$.count" }
+        },
+        {
+          "_note": "Final outcome assertion — capture_equals coerces the captured value to a string, so a numeric count matches \"1\".",
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server activated exactly the items we sent",
+          "expected": { "kind": "capture_equals", "capture_name": "activated_count", "value": "1" }
+        }
+      ]
+    }
+  ]
+}

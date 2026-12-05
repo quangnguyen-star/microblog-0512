@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#
+# run — repo-root entrypoint shim. The real lifecycle scripts live in bin/.
+# Dispatches the first word to the matching bin/ script so the fleet's five
+# lifecycle commands share one entrypoint:
+#   ./run                            → bin/run     (install → build → start)
+#   ./run start|stop|restart|reload  → bin/<cmd>
+# A bare `./run` (no args) stays bin/run, so the fleet's default RUN_SCRIPT=./run
+# works with no configuration. An unknown arg falls through to bin/run.
+cmd="run"
+case "${1:-}" in
+  start|stop|restart|reload) cmd="$1"; shift ;;
+  run) shift ;;
+esac
+exec "$(dirname "$0")/bin/$cmd" "$@"
