@@ -25,6 +25,21 @@
                                 '{{ g.locale }}');">{{ _('Translate') }}</a>
                 </span>
                 {% endif %}
+                {% if current_user.is_admin %}
+                <br><br>
+                {% if post.hidden %}
+                <span class="badge text-bg-secondary">{{ _('Hidden') }}</span>
+                {% endif %}
+                <form class="d-inline" method="post" action="{{ url_for('main.unhide_post' if post.hidden else 'main.hide_post', post_id=post.id) }}">
+                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    {% if post.hidden %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unhide-post-{{ post.id }}">{{ _('Unhide') }}</button>
+                    {% else %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="hide-post-{{ post.id }}">{{ _('Hide') }}</button>
+                    {% endif %}
+                </form>
+                {% endif %}
             </td>
             {% if bookmarked_ids is defined %}
             {% set is_bookmarked = post.id in bookmarked_ids %}

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from functools import wraps
 from flask import render_template, flash, redirect, url_for, request, g, \
-    current_app, has_request_context
+    current_app, has_request_context, abort
 from flask_login import current_user, login_required
 from flask_babel import _, get_locale
 import sqlalchemy as sa
@@ -27,7 +28,7 @@ def before_request():
 def inject_bookmark_form():
     if not has_request_context():
         return {}
-    return {'bookmark_form': EmptyForm()}
+    return {'bookmark_form': EmptyForm(), 'admin_form': EmptyForm()}
 
 
 def bookmarked_ids_of(posts):
@@ -39,6 +40,21 @@ def safe_next_url(target):
             and not target.startswith('//') and '\\' not in target:
         return target
     return url_for('main.index')
+
+
+def admin_required(view):
+    @wraps(view)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not current_user.is_admin:
+            abort(403)
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def get_visible_post_or_404(post_id):
+    return db.first_or_404(sa.select(Post).where(
+        Post.id == post_id, Post.visible_to(current_user)))
 
 
 def commit_bookmark_change():
@@ -65,9 +81,10 @@ def index():
         flash(_('Your post is now live!'))
         return redirect(url_for('main.index'))
     page = requested_page()
-    posts = db.paginate(current_user.following_posts(), page=page,
-                        per_page=current_app.config['POSTS_PER_PAGE'],
-                        error_out=False)
+    posts = db.paginate(
+        current_user.following_posts(include_hidden=current_user.is_admin),
+        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
+        error_out=False)
     out_of_range = last_page_redirect('main.index', page, posts.total)
     if out_of_range:
         return out_of_range
@@ -85,7 +102,8 @@ def index():
 @login_required
 def explore():
     page = requested_page()
-    query = sa.select(Post).order_by(Post.timestamp.desc())
+    query = sa.select(Post).where(Post.visible_to(current_user)).order_by(
+        Post.timestamp.desc())
     posts = db.paginate(query, page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
@@ -107,7 +125,8 @@ def explore():
 def user(username):
     user = db.first_or_404(sa.select(User).where(User.username == username))
     page = requested_page()
-    query = user.posts.select().order_by(Post.timestamp.desc())
+    query = user.posts.select().where(
+        Post.visible_to(current_user)).order_by(Post.timestamp.desc())
     posts = db.paginate(query, page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
@@ -196,9 +215,10 @@ def unfollow(username):
 @login_required
 def bookmarks():
     page = requested_page()
-    posts = db.paginate(current_user.bookmarked_posts(), page=page,
-                        per_page=current_app.config['POSTS_PER_PAGE'],
-                        error_out=False)
+    posts = db.paginate(
+        current_user.bookmarked_posts(include_hidden=current_user.is_admin),
+        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
+        error_out=False)
     out_of_range = last_page_redirect('main.bookmarks', page, posts.total)
     if out_of_range:
         return out_of_range
@@ -217,7 +237,7 @@ def bookmarks():
 def bookmark(post_id):
     form = EmptyForm()
     if form.validate_on_submit():
-        post = db.get_or_404(Post, post_id)
+        post = get_visible_post_or_404(post_id)
         current_user.add_bookmark(post)
         commit_bookmark_change()
     else:
@@ -231,13 +251,55 @@ def bookmark(post_id):
 def unbookmark(post_id):
     form = EmptyForm()
     if form.validate_on_submit():
-        post = db.get_or_404(Post, post_id)
+        post = get_visible_post_or_404(post_id)
         current_user.remove_bookmark(post)
         commit_bookmark_change()
     else:
         flash(_('Your bookmark could not be removed. Please try again.'))
     return redirect(safe_next_url(request.form.get('next'))
                     + '#post{}'.format(post_id))
+
+
+def set_post_hidden(post_id, hidden):
+    form = EmptyForm()
+    if form.validate_on_submit():
+        post = db.get_or_404(Post, post_id)
+        post.hidden = hidden
+        db.session.commit()
+    else:
+        flash(_('The post could not be updated. Please try again.'))
+    return redirect(safe_next_url(request.form.get('next'))
+                    + '#post{}'.format(post_id))
+
+
+@bp.route('/post/<int:post_id>/hide', methods=['POST'])
+@admin_required
+def hide_post(post_id):
+    return set_post_hidden(post_id, True)
+
+
+@bp.route('/post/<int:post_id>/unhide', methods=['POST'])
+@admin_required
+def unhide_post(post_id):
+    return set_post_hidden(post_id, False)
+
+
+@bp.route('/user/<username>/make_admin', methods=['POST'])
+@admin_required
+def make_admin(username):
+    form = EmptyForm()
+    if form.validate_on_submit():
+        user = db.first_or_404(
+            sa.select(User).where(User.username == username))
+        user.is_admin = True
+        db.session.commit()
+        flash(_('%(username)s is now an admin.', username=user.username))
+    else:
+        flash(_('The user could not be made an admin. Please try again.'))
+    next_url = request.form.get('next')
+    if next_url:
+        return redirect(safe_next_url(next_url))
+    return redirect(url_for('main.user', username=username))
 
 
 @bp.route('/translate', methods=['POST'])
@@ -259,7 +321,8 @@ def search():
                                bookmarked_ids=set())
     page = requested_page()
     per_page = current_app.config['POSTS_PER_PAGE']
-    posts, total = Post.search(q, page, per_page)
+    posts, total = Post.search(q, page, per_page,
+                               include_hidden=current_user.is_admin)
     out_of_range = last_page_redirect('main.search', page, total, q=q)
     if out_of_range:
         return out_of_range

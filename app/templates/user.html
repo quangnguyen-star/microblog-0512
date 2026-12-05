@@ -34,6 +34,17 @@
                 {% if user != current_user %}
                 <p><a href="{{ url_for('main.send_message', recipient=user.username) }}">{{ _('Send private message') }}</a></p>
                 {% endif %}
+                {% if current_user.is_admin %}
+                {% if user.is_admin %}
+                <p><span class="badge text-bg-primary">{{ _('Admin') }}</span></p>
+                {% else %}
+                <form action="{{ url_for('main.make_admin', username=user.username) }}" method="post">
+                    {{ form.hidden_tag() }}
+                    <input type="hidden" name="next" value="{{ request.path }}">
+                    <button type="submit" class="btn btn-outline-primary">{{ _('Make admin') }}</button>
+                </form>
+                {% endif %}
+                {% endif %}
             </td>
         </tr>
     </table>
