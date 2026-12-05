@@ -1,10 +1,30 @@
 {% extends "base.html" %}
-{% import "bootstrap_wtf.html" as wtf %}
 
 {% block content %}
     <h1>{{ _('Hi, %(username)s!', username=current_user.username) }}</h1>
     {% if form %}
-    {{ wtf.quick_form(form) }}
+    <form action="" method="post">
+        {{ form.hidden_tag() }}
+        {%- for field, errors in form.errors.items() %}
+            {%- if form[field].widget.input_type == 'hidden' %}
+                {%- for error in errors %}
+        <div class="invalid-feedback">{{ error }}</div>
+                {%- endfor %}
+            {%- endif %}
+        {%- endfor %}
+        <div class="mb-3">
+            {{ form.post.label(class='form-label') }}
+            {{ form.post(class='form-control' + (' is-invalid' if form.post.errors else ''), autofocus=True) }}
+            {%- for error in form.post.errors %}
+            <div class="invalid-feedback">{{ error }}</div>
+            {%- endfor %}
+        </div>
+        <div class="mb-3" data-testid="post-tools">
+            {% include '_ai_improve.html' %}
+            {% include '_gif_picker.html' %}
+        </div>
+        {{ form.submit(class='btn btn-primary mb-3') }}
+    </form>
     {% endif %}
     {% for post in posts %}
         {% include '_post.html' %}

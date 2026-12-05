@@ -33,6 +33,15 @@ class Config:
     MS_TRANSLATOR_KEY = os.environ.get('MS_TRANSLATOR_KEY')
     MS_TRANSLATOR_URL = (os.environ.get('MS_TRANSLATOR_URL') or
                          'https://api.cognitive.microsofttranslator.com')
+    GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY')
+    GEMINI_MODEL = os.environ.get('GEMINI_MODEL') or 'gemini-flash-latest'
+    GEMINI_API_URL = (os.environ.get('GEMINI_API_URL') or
+                      'https://generativelanguage.googleapis.com/v1beta/models')
+    GIPHY_API_KEY = os.environ.get('GIPHY_API_KEY')
+    GIPHY_API_URL = (os.environ.get('GIPHY_API_URL') or
+                     'https://api.giphy.com/v1/gifs/search')
+    NAGER_API_URL = (os.environ.get('NAGER_API_URL') or
+                     'https://date.nager.at/api/v3/AvailableCountries')
     ELASTICSEARCH_URL = os.environ.get('ELASTICSEARCH_URL')
     REDIS_URL = os.environ.get('REDIS_URL') or 'redis://'
     POSTS_PER_PAGE = 25

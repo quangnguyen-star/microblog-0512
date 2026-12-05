@@ -21,6 +21,9 @@ This section describes how this copy of Microblog is built, started and configur
 | `ELASTICSEARCH_URL` | Elasticsearch address for post search. |
 | `REDIS_URL` | Redis address for the rq task queue. |
 | `MS_TRANSLATOR_KEY` | Microsoft Translator key for the Translate link. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Google Gemini key and model name (`gemini-flash-latest` when empty) for the post improver. The feature is off without the key. |
+| `GIPHY_API_KEY` | Giphy key for the GIF picker. The feature is off without it. |
+| `GEMINI_API_URL`, `GIPHY_API_URL`, `NAGER_API_URL` | Optional overrides of the upstream base URLs, so a test or stub can stand in. |
 | `LOG_TO_STDOUT` | Any value logs to stdout instead of a file. |
 | `SEED_TEST_USER`, `SEED_USERNAME`, `SEED_EMAIL`, `SEED_PASSWORD` | Test-user seeding, described below. |
 

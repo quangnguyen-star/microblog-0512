@@ -114,6 +114,7 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     token_expiration: so.Mapped[Optional[datetime]]
     is_admin: so.Mapped[bool] = so.mapped_column(default=False,
                                                  server_default=sa.false())
+    country: so.Mapped[Optional[str]] = so.mapped_column(sa.String(2))
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -290,6 +291,7 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             'last_seen': self.last_seen.replace(
                 tzinfo=timezone.utc).isoformat(),
             'about_me': self.about_me,
+            'country': self.country,
             'post_count': self.posts_count(),
             'follower_count': self.followers_count(),
             'following_count': self.following_count(),
@@ -350,6 +352,7 @@ class Post(SearchableMixin, db.Model):
     language: so.Mapped[Optional[str]] = so.mapped_column(sa.String(5))
     hidden: so.Mapped[bool] = so.mapped_column(default=False,
                                                server_default=sa.false())
+    gif_url: so.Mapped[Optional[str]] = so.mapped_column(sa.String(512))
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
 
@@ -385,6 +388,7 @@ class Bookmark(PaginatedAPIMixin, db.Model):
                 'timestamp': self.post.timestamp.replace(
                     tzinfo=timezone.utc).isoformat(),
                 'language': self.post.language,
+                'gif_url': self.post.gif_url,
                 'user_id': self.post.user_id,
                 'username': self.post.author.username
             }

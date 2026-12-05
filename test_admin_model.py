@@ -18,6 +18,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'migrations')
 PREVIOUS_HEAD = '5d2f8a1c9e47'
 ADMIN_HEAD = 'a7c3e91d4b06'
+COUNTRY_GIF_HEAD = 'd3f1a8b25c70'
 
 
 class TestConfig(Config):
@@ -237,19 +238,20 @@ class HiddenPostsCase(unittest.TestCase):
             bob = self.viewer('bob')
             self.assertEqual(
                 set(bob.to_dict()),
-                {'id', 'username', 'last_seen', 'about_me', 'post_count',
-                 'follower_count', 'following_count', '_links'})
+                {'id', 'username', 'last_seen', 'about_me', 'country',
+                 'post_count', 'follower_count', 'following_count', '_links'})
             self.assertEqual(
                 set(bob.to_dict(include_email=True)),
-                {'id', 'username', 'last_seen', 'about_me', 'post_count',
-                 'follower_count', 'following_count', '_links', 'email'})
+                {'id', 'username', 'last_seen', 'about_me', 'country',
+                 'post_count', 'follower_count', 'following_count', '_links',
+                 'email'})
             bookmark = bob.get_bookmark(self.ids['shown'])
             data = bookmark.to_dict()
             self.assertEqual(set(data),
                              {'post_id', 'bookmarked_at', 'post'})
             self.assertEqual(
                 set(data['post']),
-                {'id', 'body', 'timestamp', 'language', 'user_id',
+                {'id', 'body', 'timestamp', 'language', 'gif_url', 'user_id',
                  'username'})
 
 
@@ -295,7 +297,9 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [ADMIN_HEAD])
+        self.assertEqual(script.get_heads(), [COUNTRY_GIF_HEAD])
+        self.assertEqual(
+            script.get_revision(COUNTRY_GIF_HEAD).down_revision, ADMIN_HEAD)
         self.assertEqual(script.get_revision(ADMIN_HEAD).down_revision,
                          PREVIOUS_HEAD)
 

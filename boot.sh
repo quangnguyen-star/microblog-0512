@@ -13,4 +13,4 @@ if [[ "$SEED_TEST_USER" == "1" || "$SEED_TEST_USER" == "true" ]]; then
         echo Seeding the test user failed, continuing without it
     fi
 fi
-exec gunicorn -b "0.0.0.0:${PORT:-5000}" --access-logfile - --error-logfile - microblog:app
+exec gunicorn -b "0.0.0.0:${PORT:-5000}" --workers 1 --threads 16 --timeout 120 --access-logfile - --error-logfile - microblog:app

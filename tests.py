@@ -238,6 +238,7 @@ class UserModelCase(unittest.TestCase):
                 'body': 'post from john',
                 'timestamp': '2026-01-02T03:04:05+00:00',
                 'language': 'en',
+                'gif_url': None,
                 'user_id': u.id,
                 'username': 'john'
             }

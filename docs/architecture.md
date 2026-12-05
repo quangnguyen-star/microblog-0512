@@ -80,8 +80,8 @@ Every API view is under `/api` and needs a token, except `POST /api/users` (sign
 
 1. `flask db upgrade` runs in a loop, and a failure waits 5 seconds and tries again. The command loads the app, so a `ConfigError` also shows up here as a repeating failure.
 2. If `SEED_TEST_USER` is `1` or `true`, `python seed.py` runs. It refuses to run, and writes nothing, when `config_for_env()` is `ProductionConfig`. A seeding failure is reported and the boot goes on.
-3. `exec gunicorn` binds `0.0.0.0` on `$PORT` (default 5000) with access and error logs on stdout, and serves `microblog:app`.
+3. `exec gunicorn` binds `0.0.0.0` on `$PORT` (default 5000) with one worker, 16 threads and a 120 second timeout (so a slow upstream call neither hits the default 30 second kill nor blocks the site), and access and error logs on stdout, and serves `microblog:app`.
 
-The `Procfile` web process takes a shorter path: `flask db upgrade; flask translate compile; gunicorn microblog:app`. The `Dockerfile` runs `flask translate compile` at build time instead.
+The `Procfile` web process takes a shorter path: `flask db upgrade; flask translate compile; gunicorn --workers 1 --threads 16 --timeout 120 microblog:app`. The `Dockerfile` runs `flask translate compile` at build time instead.
 
 See also: `docs/legacy-import.md` (the importer: columns, rules, dry-run-then-real procedure) and `docs/environments.md` (staging and production configuration).
