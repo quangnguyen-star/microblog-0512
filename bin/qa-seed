@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# The fleet's QA_SEED_CMD template: it prepares the data an epic's QA tests start from.
+#
+# Use it: copy this file to bin/qa-seed in the app, make it executable, put QA_SEED_CMD=bin/qa-seed in
+# fleet.conf, and fill in only the seed_data function below. Leave the rest as it is.
+#
+# The fleet runs it before the tests, in the app's deploy checkout and outside the app's container, with the
+# app's own env (when the app uses Postgres, DATABASE_URL is a QA database emptied for this QA run) and three
+# values of its own: QA_RUN_ID, QA_BASE_URL and QA_LOGIN_EMAIL (the user the signed-in scenarios run as).
+# It may run more than once per run, so each call creates new rows and never assumes an empty database.
+# What it prints on stdout is one JSON object of the ids the tests need, and nothing else; every other
+# message goes to stderr. Suites read each id as {{secret:QA_SEED_<KEY>}}, scripts as $QA_SEED_<KEY>.
+# No tear-down: the QA database is dropped after the run.
+set -euo pipefail
+
+# >>> seed_data
+# Runs bin/qa-seed.py (the app's own models and database) inside the running app container, or with the app's venv
+# on the host when the app runs there. The script goes in on stdin, so the image needs no extra file. It migrates
+# first, makes the QA login user and the seed test user (testuser, from seed.py) when they are missing, then adds
+# new rows on every call: a followed user's post, an unfollowed user's post and a private message to the login
+# user. It prints the six ids the suites read as one JSON object on stdout.
+seed_data() {
+  cd "$(dirname "$0")/.."
+  if [ -n "$(docker compose ps --status running -q app 2>/dev/null || true)" ]; then
+    docker compose exec -T app python - "$QA_RUN_ID" "${QA_LOGIN_EMAIL:-}" < bin/qa-seed.py
+  elif [ -x .venv/bin/python ]; then
+    .venv/bin/python - "$QA_RUN_ID" "${QA_LOGIN_EMAIL:-}" < bin/qa-seed.py
+  else
+    python3 - "$QA_RUN_ID" "${QA_LOGIN_EMAIL:-}" < bin/qa-seed.py
+  fi
+}
+# <<< seed_data
+
+# Everything below is the same in every app.
+fail() {
+  echo "qa-seed: $*" >&2
+  exit 1
+}
+
+[ -n "${QA_RUN_ID:-}" ] || fail "QA_RUN_ID is empty: the fleet sets it to the QA run's id"
+
+# errexit is ignored inside a command that is tested, so the status is read after, not tested.
+set +e
+out=$(set -e; seed_data)
+status=$?
+set -e
+[ "$status" -eq 0 ] || fail "seed_data failed with exit code $status"
+
+# The output reaches python in its env, not its arguments. Python runs isolated (-I) so that nothing in the app's
+# checkout or env can shadow its standard library.
+QA_SEED_OUT=$out python3 -I -c '
+import json, os, re, sys
+try:
+    data = json.loads(os.environ["QA_SEED_OUT"].strip() or "{}")
+except ValueError:
+    sys.exit("qa-seed: seed_data printed something that is not JSON")
+if not isinstance(data, dict):
+    sys.exit("qa-seed: seed_data must print one JSON object")
+for key, value in data.items():
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", key):
+        sys.exit("qa-seed: a key is not 1 to 40 of a-z, 0-9 and _, starting with a letter")
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        sys.exit("qa-seed: a value is not a string or a number")
+    if isinstance(value, str) and re.search(r"[\r\n\x00]", value):
+        sys.exit("qa-seed: a value is on more than one line or holds a NUL")
+print(json.dumps(data))
+'
