@@ -3,3 +3,70 @@
 This is an example application featured in my [Flask Mega-Tutorial](https://blog.miguelgrinberg.com/post/the-flask-mega-tutorial-part-i-hello-world). See the tutorial for instructions on how to work with it.
 
 The version of the application featured in this repository corresponds to the 2024 edition of the Flask Mega-Tutorial. You can find the 2018 and 2021 versions of the code [here](https://github.com/miguelgrinberg/microblog-2018). And if for any strange reason you are interested in the original code, dating back to 2012, that is [here](https://github.com/miguelgrinberg/microblog-2012).
+
+## Running it here
+
+This section describes how this copy of Microblog is built, started and configured on the fleet. It adds no features to the app.
+
+### Environment keys
+
+`.env.example` lists every key the app reads. The uncommented ones are required, and the commented ones are optional.
+
+| Key | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Postgres connection string. The fleet injects it. Without it the app falls back to a local SQLite file. |
+| `PORT` | Port gunicorn listens on. The fleet injects it, and it defaults to 5000. |
+| `SECRET_KEY` | Signs sessions and password-reset tokens. |
+| `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USE_TLS`, `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP for password-reset email and error reports. Leave `MAIL_SERVER` unset unless you have an SMTP server: setting it attaches an SMTP error handler. |
+| `ELASTICSEARCH_URL` | Elasticsearch address for post search. |
+| `REDIS_URL` | Redis address for the rq task queue. |
+| `MS_TRANSLATOR_KEY` | Microsoft Translator key for the Translate link. |
+| `LOG_TO_STDOUT` | Any value logs to stdout instead of a file. |
+| `SEED_TEST_USER`, `SEED_USERNAME`, `SEED_EMAIL`, `SEED_PASSWORD` | Test-user seeding, described below. |
+
+Never set `SERVER_NAME`. Flask would then answer only requests for that exact host name, and the fleet's health check and browser would get 404.
+
+`SECRET_KEY` must be set to a real random value in beta and production. The `change-me` in `.env.example` is a placeholder.
+
+### How it starts
+
+**Run app and QA (compose).** The fleet runs the app through its container runtime, using the `DOCKER_*` lines in `fleet.conf`: `docker compose build`, then `docker compose up --remove-orphans` in the foreground. `compose.yaml` defines one service, `app`, built from the repo `Dockerfile`, and publishes `${PORT:-5000}:${PORT:-5000}`. The container starts through `boot.sh`, which retries `flask db upgrade` until the database accepts it, runs `python seed.py` only if `SEED_TEST_USER` is `1` or `true`, and then starts gunicorn on `0.0.0.0:${PORT:-5000}`. Run app and QA use throwaway databases, so **compose defaults `SEED_TEST_USER` to `1`**.
+
+The variables named in `compose.yaml` always pass through: `PORT`, `SEED_TEST_USER` (defaulting to `1`), and the fleet's own `FLEET_APP_HOST`, `FLEET_APP_URL`, `SECRET_KEY`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `REDIS_URL`, `S3_ENDPOINT`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `SMTP_HOST`, `SMTP_PORT` and `SMTP_URL` (the fleet's own only when the fleet sets them). A deploy also passes every active key of the workspace's app `.env` (Project settings, Environment) into the service, for any variable `compose.yaml` does not already name. So the other keys in `.env.example` (`MAIL_*`, `ELASTICSEARCH_URL`, `MS_TRANSLATOR_KEY`, `LOG_TO_STDOUT`, `SEED_USERNAME`, `SEED_EMAIL`, `SEED_PASSWORD`) reach the container only when they are set in that app `.env`. Otherwise the app and `seed.py` use their defaults.
+
+**Cluster (container image).** The same `Dockerfile` is built and run on its own, without compose. The entrypoint is still `boot.sh`, but nothing sets `SEED_TEST_USER`, so **the image defaults it to off**: no test users exist unless you set `SEED_TEST_USER=1` on the deployment.
+
+**Without containers (`FLEET_RUNTIME=process ./run`).** For local work. It installs the dependencies into `.venv`, builds with `flask translate compile`, `flask db upgrade` and `python seed.py`, and starts gunicorn in the foreground on `0.0.0.0:$PORT`, with one JSON access-log line per request. The commands are in `fleet.conf`. As with compose, `SEED_TEST_USER` defaults to `1` here; set it to `0` to skip seeding.
+
+On every path the server only listens after the database is migrated.
+
+### Seeded test users
+
+`seed.py` is idempotent, so running it again changes nothing. It creates two users:
+
+| Username | Email | Password |
+| --- | --- | --- |
+| `testuser` | `testuser@example.com` | `testpass123` |
+| `friend` | `friend@example.com` | `testpass123` |
+
+`friend` has three posts, `testuser` has one, and `testuser` follows `friend`, so the home page has content on first sign-in. Sign in with the username, not the email.
+
+`SEED_USERNAME` and `SEED_EMAIL` override the values for `testuser`, and `SEED_PASSWORD` sets the password for both users. They default to the values above. On the run-app and QA path they reach the container only when they are set in the workspace app `.env`, because `compose.yaml` does not name them; on the cluster image and in the process runtime they are read from the environment there. On every start path `SEED_TEST_USER` gates the whole step: unless it is `1` or `true`, no users are seeded.
+
+These credentials are public. Set `SEED_TEST_USER=1` on throwaway and beta databases only, never on one that holds real accounts.
+
+### Health check
+
+`GET /auth/login` returns 200 once the app is ready.
+
+### Browser requirements
+
+The browser needs outbound internet access. The pages load Bootstrap and moment.js from CDNs, and avatars come from Gravatar. Without access the pages still render, but unstyled and without relative timestamps or avatars.
+
+### Known limits
+
+- `/export_posts` returns 500 without Redis and an rq worker. Set `REDIS_URL` and run `rq worker microblog-tasks`.
+- Search returns no results without Elasticsearch (`ELASTICSEARCH_URL`).
+- Password-reset email is never delivered without SMTP, although the page tells the user to check their email.
+- Translate shows "Error: the translation service is not configured." without `MS_TRANSLATOR_KEY`.
+- Run a single replica. The migration and the seed step at boot are not locked, so two instances starting together can collide.

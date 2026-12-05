@@ -1,0 +1,47 @@
+# The app as a container: the fleet's docker runtime. fleet.conf's DOCKER_* commands run
+# `docker compose build`, then `docker compose up --remove-orphans` in the foreground.
+#
+# The image is the repo Dockerfile, whose ENTRYPOINT is boot.sh: it migrates the database,
+# seeds the test users when SEED_TEST_USER is 1 or true, and starts gunicorn on
+# 0.0.0.0:${PORT:-5000}. The fleet forwards its own PORT to the ${PORT}:${PORT} published
+# here, so the app URL and QA reach the container unchanged.
+#
+# SEED_TEST_USER defaults to 1 here because run app and QA use throwaway databases. The
+# cluster image is built and started without compose, so there the seed stays off unless
+# SEED_TEST_USER is set.
+#
+# The variables listed without a value are the fleet's own: compose passes them through as
+# they are, and leaves out any that are unset. They are the app's public host and origin,
+# the secret key, and the workspace's shared services (Postgres, Redis, S3, SMTP).
+#
+# A deploy also passes every active key of the workspace's app .env into this service, for
+# any variable the service does not already name here. So MAIL_*, ELASTICSEARCH_URL,
+# MS_TRANSLATOR_KEY, LOG_TO_STDOUT, SEED_USERNAME, SEED_EMAIL and SEED_PASSWORD reach the
+# container when they are set in that .env, and are not named in this file. When they are
+# not set, the app and seed.py use their defaults.
+services:
+  app:
+    build: .
+    ports:
+      - "${PORT:-5000}:${PORT:-5000}"
+    environment:
+      PORT: ${PORT:-5000}
+      SEED_TEST_USER: ${SEED_TEST_USER:-1}
+      FLEET_APP_HOST:
+      FLEET_APP_URL:
+      SECRET_KEY:
+      DATABASE_URL:
+      PGHOST:
+      PGPORT:
+      PGUSER:
+      PGPASSWORD:
+      PGDATABASE:
+      REDIS_URL:
+      S3_ENDPOINT:
+      S3_BUCKET:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_REGION:
+      SMTP_HOST:
+      SMTP_PORT:
+      SMTP_URL:
