@@ -15,7 +15,9 @@ always prints the fu_* values the first-use fix scenarios start from (see seed_f
 the app has the admin role and hidden posts (User.is_admin, Post.hidden) it also prints the ah_*
 values the admin and hide scenarios start from (see seed_admin_hide). When the app has the
 `flask import-legacy` command it also runs it on three CSV files and prints the li_* values the
-legacy import scenarios start from (see seed_legacy_import).
+legacy import scenarios start from (see seed_legacy_import). When the app has User.country and
+Post.gif_url it also prints the co_* and gf_* values the country and GIF scenarios start from (see
+seed_country and seed_gif); a tree without those columns just leaves them out.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) and the two admins of
@@ -48,6 +50,11 @@ except ImportError:
     Bookmark = None
 
 HAS_HIDING = hasattr(User, 'is_admin') and hasattr(Post, 'hidden')
+HAS_COUNTRY = hasattr(User, 'country')
+HAS_GIF = hasattr(Post, 'gif_url')
+
+COUNTRY_CODE = 'FR'
+GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
@@ -140,6 +147,47 @@ def new_user(role, run, nonce):
     username, email = user_identity(role, run, nonce)
     return User(username=username, email=email,
                 password_hash=UNUSABLE_PASSWORD_HASH)
+
+
+def seed_country(run, nonce):
+    """Add the user whose profile shows a country and return the values the scenarios read.
+
+    The country is stored the way the edit-profile page stores it, so the profile and the JSON API
+    read it back without the countries service being reachable.
+    """
+    holder = new_user('country', run, nonce)
+    holder.country = COUNTRY_CODE
+    db.session.add(holder)
+    db.session.flush()
+    return {
+        'co_username': holder.username,
+        'co_user_id': holder.id,
+        'co_code': COUNTRY_CODE,
+    }
+
+
+def seed_gif(run_id, run, nonce, test_user):
+    """Add an author with one post that carries a GIF and return the values the scenarios read.
+
+    The post is older than anything else the seed adds, so it never changes what Home and Explore
+    list first. The seed test user, the one user who can get an API token, bookmarks it, so the
+    JSON API shows the post's gif_url.
+    """
+    tag = f'QA RUN {run_id}'
+    now = datetime.now(timezone.utc)
+    author = new_user('gif', run, nonce)
+    gif_post = Post(body=tagged_body(tag, 'gif post', nonce), author=author, gif_url=GIF_URL,
+                    timestamp=now - timedelta(hours=4))
+    db.session.add_all([author, gif_post])
+    db.session.flush()
+    if Bookmark is not None:
+        db.session.add(Bookmark(user_id=test_user.id, post_id=gif_post.id,
+                                timestamp=now - timedelta(hours=4)))
+    return {
+        'gf_username': author.username,
+        'gf_post_id': gif_post.id,
+        'gf_url': GIF_URL,
+    }
 
 
 def seed_bookmarks(run_id, run, nonce, login_user, test_user):
@@ -541,6 +589,8 @@ def seed_rows(run_id, login_email):
     hiding_ids = {}
     if HAS_HIDING and Bookmark is not None:
         hiding_ids = seed_admin_hide(run_id, run, nonce, login_user, test_user)
+    country_ids = seed_country(run, nonce) if HAS_COUNTRY else {}
+    gif_ids = seed_gif(run_id, run, nonce, test_user) if HAS_GIF else {}
     test_user_id = test_user.id
     db.session.commit()
     log(f'seeded {feed_username} and {other_username} for {tag}')
@@ -555,6 +605,8 @@ def seed_rows(run_id, login_email):
         **bookmark_ids,
         **first_use_ids,
         **hiding_ids,
+        **country_ids,
+        **gif_ids,
     }
 
 

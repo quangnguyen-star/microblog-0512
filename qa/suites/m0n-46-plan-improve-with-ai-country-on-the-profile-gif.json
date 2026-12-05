@@ -1,0 +1,772 @@
+{
+  "_about": "QA suite for epic M0N-46 (Improve with AI, country on the profile, GIF picker), from the frozen contract of its cards: M0N-48 foundation, M0N-49 Improve with AI, M0N-50 country, M0N-51 GIF picker. Epic QA runs no stubs and leaves GEMINI_API_KEY and GIPHY_API_KEY unset, and the countries service may or may not be reachable from the QA network. So QA never sees a successful AI answer or a GIF search result, and these scenarios test what holds with the keys off (AC-4) and what the app shows from data the seed hook made. Scenarios: (1) M0N-49 types a draft, clicks Improve with AI, waits for the unavailable notice, checks the draft is untouched, that POST /ai/improve answers 503 unavailable and that nothing was posted. (2) M0N-50 saves an about me on the edit-profile page, which holds whether or not the Country list is shown. (3) M0N-50 opens a profile whose seeded user saved France, which shows the country element and the flag, and one with no country, which shows none. (4) M0N-50 reads the user object over the API: the saved code for the seeded country user and null for the test user. (5) M0N-51 reads gif_url over the API: null on a post with no GIF and the URL on the seeded post with one. (6) M0N-51 opens the GIF picker from the GIF button beside the post box, types a word in its Search GIFs box and waits for GIFs unavailable right now, sends a plain post, and checks GET /gifs/search answers 503 unavailable. (7) M0N-51 opens the profile of the seeded author of a post with a GIF and sees the image by its test id. The JSON API takes only a token, so the two API scenarios sign in to it as the seeded test user. The seed hook (bin/qa-seed.py) prints co_* and gf_* values for scenarios 3 to 5 and 7. Everything the keys or a failing upstream decide is listed under _untested with the reason.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-46-plan-improve-with-ai-country",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "_note": "parallelism 1: the scenarios share one {{run_id}} and one signed-in user, and the edit-profile scenario changes that user's about me.",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-46-plan-improve-with-ai-country",
+    "email": "qa+m0n-46-plan-improve-with-ai-country@example.com",
+    "tag": "QA RUN m0n-46-plan-improve-with-ai-country"
+  },
+  "_untested": {
+    "AC-1": "M0N-49: the happy path (a rewritten version of the draft, offered with Use this and Discard) needs a Gemini key, which is unset in QA, and a live Gemini answer, and epic QA runs no stubs. What holds with the key unset (the unavailable notice, the draft kept as typed, nothing posted until Submit) is checked by the scenario tagged AC-1.4.",
+    "AC-1.1": "M0N-49: the Thinking spinner shows only while the answer is awaited. With the Gemini key unset the answer comes back in milliseconds, so no wait can reliably catch the spinner, and QA cannot slow the service or stub it. The Improve with AI button is checked as a precondition of the AC-1.4 scenario.",
+    "AC-1.2": "M0N-49: the rewritten version exists only when a Gemini key is set and Gemini answers, and its language and length are the model's output, which a scenario must never assert. The 140-character cap is a property of the route's code that test_ai_improve.py covers.",
+    "AC-1.3": "M0N-49: Use this and Discard appear only once Gemini has returned a rewritten version. QA cannot set the key or stub Gemini, so no screen QA drives offers them.",
+    "AC-1.5": "M0N-49: QA does not hold the Gemini key's value, so it cannot look for it in a page or an answer, and the server logs are not reachable from a browser or an API step.",
+    "AC-2.1": "M0N-50: the Country select is rendered only when the countries service answers, and whether the QA network reaches it is not known, so a scenario that selects a country would fail for the environment and not for the app. What holds in both states (the page loads and the about me still saves) is checked by the scenario tagged country-edit-page.",
+    "AC-2.4": "M0N-50: that the country list is fetched once and reused for a day is a count of upstream calls. No screen or API of the app shows that count, and QA cannot see the countries service's traffic.",
+    "AC-2.5": "M0N-50: the Country list unavailable right now notice needs the countries service to be down. QA cannot take it down and epic QA runs no stubs. The part that holds either way, that the other fields still save, is checked by the scenario tagged country-edit-page, and a saved country showing on a profile by the AC-2.2 scenario.",
+    "AC-3": "M0N-51: attaching a GIF needs a GIPHY key and live search results, which QA cannot set and epic QA runs no stubs. What holds without them is checked by the scenarios tagged AC-3.2, AC-3.3 and AC-3.5.",
+    "AC-3.1": "M0N-51: the GIF button and the Search GIFs box are driven as steps of the AC-3.5 scenario, which waits for the picker's own unavailable text. What AC-3.1 adds, that typing a word shows up to 8 GIFs, needs a GIPHY key and live results, which QA cannot set and epic QA runs no stubs.",
+    "AC-3.4": "M0N-51: that the same search within 10 minutes makes no second call to GIPHY is a count of upstream calls. No screen or API of the app shows it, and a GIPHY key is needed to search at all.",
+    "AC-3.6": "M0N-51: QA does not hold the GIPHY key's value, so it cannot look for it in a page or an answer, and the server logs are not reachable from a browser or an API step.",
+    "AC-4.1": "M0N-48: .env.example is a file in the repository. No route, screen or API of the running app serves it."
+  },
+  "scenarios": [
+    {
+      "name": "A signed-in user asks Improve with AI about a draft with no Gemini key, sees the unavailable notice and keeps the draft, unposted",
+      "tags": [
+        "M0N-49",
+        "AC-1.4",
+        "AC-4",
+        "improve-with-ai"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, where the post box is",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Improve with AI button sits under the post box",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Improve with AI",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a draft into the post box, tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA {{run_id}} a quick note about my day at the office"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "ask for an improved version of the draft",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Improve with AI",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app has finished waiting and shows its own unavailable text",
+          "timeout_ms": 75000,
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "AI help is unavailable right now",
+              "exact": true
+            }
+          },
+          "_note": "The wait is on the finished state: the unavailable notice shows once the answer is in. The timeout covers the 60 second upstream limit."
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft in the post box is still exactly as typed: nothing replaces it",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Say something",
+              "exact": true
+            },
+            "value": "QA {{run_id}} a quick note about my day at the office"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the route for the same draft: with no key it answers unavailable",
+          "method": "POST",
+          "api_path": "/ai/improve",
+          "body": {
+            "text": "QA {{run_id}} a quick note about my day at the office"
+          },
+          "status": 503,
+          "capture": {
+            "ai_error": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the route refused with the unavailable error",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "ai_error",
+            "value": "unavailable"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "leave the draft unsent and open the user's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "nothing was posted: the profile holds no post with the draft's text",
+          "expected": {
+            "kind": "owned_count",
+            "owned_tag": "QA {{run_id}} a quick note about my day at the office",
+            "count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user saves their about me on the edit-profile page and sees it on their profile, whatever state the Country list is in",
+      "tags": [
+        "M0N-50",
+        "AC-2",
+        "country-edit-page"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the edit-profile page",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the edit-profile page loads with its Username field",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "label",
+              "name": "Username",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type an about me tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "About me",
+            "exact": true
+          },
+          "value": "QA {{run_id}} about me from the country page"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the save is confirmed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your changes have been saved.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the edit-profile page holds the saved about me",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "About me",
+              "exact": true
+            },
+            "value": "QA {{run_id}} about me from the country page"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read back the user's own profile page",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows the saved about me",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} about me from the country page"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the profile of a user who saved a country and sees it next to the username, and none on a profile without one",
+      "tags": [
+        "M0N-50",
+        "AC-2",
+        "AC-2.2",
+        "country-profile"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the seeded user whose country is France",
+          "url": "/user/{{secret:QA_SEED_CO_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile is the seeded user's",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_CO_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the heading names the seeded user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "User: {{secret:QA_SEED_CO_USERNAME}}",
+              "exact": false
+            }
+          },
+          "_note": "The heading's accessible name also holds the country the profile shows next to the username (the flag and the name or the code), so it is matched as a substring."
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows the country next to the username",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "profile-country"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the country carries France's flag, which is built from the code whether or not the countries service answered",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "\ud83c\uddeb\ud83c\uddf7"
+            }
+          },
+          "_note": "The flag is written as JSON escapes. Its name is not asserted: the profile shows the name only when the countries list is fetched and the code otherwise."
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's own profile, which has no saved country",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the heading names the user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "User: {{secret:QA_LOGIN_EMAIL}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows no country",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "profile-country"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and reads a user whose country is the saved code and one whose country is null",
+      "tags": [
+        "M0N-50",
+        "AC-2",
+        "AC-2.3",
+        "api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask without a token, which the API refuses",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_CO_USER_ID}}",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded user who saved France",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_CO_USER_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "saved_country": "$.country"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user object carries the two-letter code",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "saved_country",
+            "value": "{{secret:QA_SEED_CO_CODE}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the seeded test user, who has set no country",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "user": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "tell whether the user object has a country field that is null",
+          "from_capture": "user",
+          "expr": "if has(\"country\") and .country == null then \"country-null\" else \"country-wrong\" end",
+          "capture": {
+            "country_state": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user object has a country field and it is null",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "country_state",
+            "value": "country-null"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The seeded test user signs in to the API and reads gif_url as null on a post with no GIF and as the URL on a post with one",
+      "tags": [
+        "M0N-51",
+        "AC-3.3",
+        "api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask without a token, which the API refuses",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header for the seeded test user",
+          "from_capture": "refused",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_TEST_USERNAME}}:{{secret:QA_SEED_TEST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "get a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body for the seeded post that has no GIF",
+          "from_capture": "api_token",
+          "expr": "{ post_id: (\"{{secret:QA_SEED_BM_API_A_POST_ID}}\" | tonumber) }",
+          "capture": {
+            "add_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the seeded post that has no GIF",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "add_body",
+          "status": 201
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the bookmarks, whose items carry the post object",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/bookmarks?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "bookmarks": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "tell whether the post with no GIF has a gif_url field that is null",
+          "from_capture": "bookmarks",
+          "expr": "[ .[] | select(.post_id == (\"{{secret:QA_SEED_BM_API_A_POST_ID}}\" | tonumber)) ] | .[0].post | if . != null and has(\"gif_url\") and .gif_url == null then \"gif-url-null\" else \"gif-url-wrong\" end",
+          "capture": {
+            "gif_state": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with no GIF has a gif_url field and it is null",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "gif_state",
+            "value": "gif-url-null"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the gif_url of the seeded post that has a GIF",
+          "from_capture": "bookmarks",
+          "expr": "[ .[] | select(.post_id == (\"{{secret:QA_SEED_GF_POST_ID}}\" | tonumber)) ] | .[0].post.gif_url",
+          "capture": {
+            "gif_url": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with a GIF carries its URL",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "gif_url",
+            "value": "{{secret:QA_SEED_GF_URL}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user with no GIPHY key sees the picker's unavailable text, still sends a post without a GIF, and the GIF search answers unavailable",
+      "tags": [
+        "M0N-51",
+        "AC-3.5",
+        "AC-4",
+        "post-without-gif"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, where the post box is",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the GIF button sits next to the post box",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "GIF",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the GIF picker, which shows its search box",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "GIF",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a word into the GIF search box",
+          "target": {
+            "by": "label",
+            "name": "Search GIFs",
+            "exact": true
+          },
+          "value": "cat"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the picker has finished searching and shows its own unavailable text",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "GIFs unavailable right now",
+              "exact": true
+            }
+          },
+          "_note": "The wait is on the finished state: the search starts after a short pause and the picker swaps Searching GIFs for the unavailable text once the route has answered 503."
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a post without picking a GIF, tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA {{run_id}} plain post"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post appears on Home",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} plain post"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "search GIFs for a word: with no key the route answers unavailable",
+          "method": "GET",
+          "api_path": "/gifs/search?q=cat",
+          "status": 503,
+          "capture": {
+            "gif_error": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the search refused with the unavailable error",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "gif_error",
+            "value": "unavailable"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server stored the post: it is on the profile",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} plain post"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the profile of a user whose post carries a GIF and sees the GIF under the post",
+      "tags": [
+        "M0N-51",
+        "AC-3.2",
+        "gif-on-post"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the seeded user whose post carries a GIF",
+          "url": "/user/{{secret:QA_SEED_GF_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile is the seeded user's",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_GF_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the heading names the seeded user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "User: {{secret:QA_SEED_GF_USERNAME}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows its GIF",
+          "timeout_ms": 30000,
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "post-gif-{{secret:QA_SEED_GF_POST_ID}}"
+            }
+          },
+          "_note": "The image is hosted on giphy.com and the seeded address is made up, so it may not load: a broken image still takes up room with its alt text GIF. The timeout covers a slow failure."
+        }
+      ]
+    }
+  ]
+}
