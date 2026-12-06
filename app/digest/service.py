@@ -1,7 +1,7 @@
 """The weekly digest: what goes in it, the claim that makes a send
 at-most-once, and the email itself."""
 from collections import namedtuple
-from datetime import timezone
+from datetime import timedelta, timezone
 import json
 import re
 import secrets
@@ -13,7 +13,8 @@ from app import db, gemini, usage
 from app.email import send_email
 from app.feed import ranking
 from app.feed.visibility import feed_filter
-from app.models import Digest, DigestLink, ForYouEntry, Post, User
+from app.models import (
+    Digest, DigestLink, ForYouEntry, ForYouRun, Post, User)
 from app.moderation import utcnow
 
 TOP_N = 5
@@ -25,8 +26,17 @@ SUMMARY_MAX = 300
 # digest of the day: the cap is the most summaries a day can spend on Gemini.
 SUMMARY_SCOPE = 'digest_gemini'
 SUMMARY_DAILY_CAP = 2000
-# Gemini errors in a row after which a run stops asking for summaries.
+# Gemini errors in a row after which a run stops asking for summaries. Only
+# an outcome that says Gemini could not be reached or read counts: a reply
+# of the wrong shape (bad_schema) is an answer.
 GEMINI_ERRORS_IN_A_ROW = 3
+GEMINI_DOWN_OUTCOMES = ('timeout', 'http_error', 'bad_body')
+# The stored For you list is used while it was built this recently: the job
+# only rebuilds the list of a user seen in the last week.
+STORED_LIST_MAX_AGE = timedelta(days=7)
+# Tries a digest gets in its week when it keeps failing before the email is
+# handed over for a reason that may pass (see TRANSIENT_ERRORS).
+MAX_ATTEMPTS = 3
 WORDS_PER_QUERY = 200
 
 HANDLE = re.compile(r'@([\w.\-]+)')
@@ -35,6 +45,28 @@ EMAIL = re.compile(r'[\w.+\-]+@[\w\-]+\.[\w.\-]+')
 # Every control character but tab, line feed and carriage return.
 CONTROL = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
 LINK_MARKS = ('://', 'www.')
+# A web address written without a scheme: a word with a dot in it that ends
+# in a top-level domain, one in common use or reserved for examples, or
+# shaped like a country code.
+TLDS = ('com', 'net', 'org', 'edu', 'gov', 'info', 'biz', 'io', 'co', 'ai',
+        'app', 'dev', 'xyz', 'online', 'site', 'shop', 'store', 'tech',
+        'blog', 'news', 'live', 'link', 'cloud', 'club', 'top', 'example',
+        'test', 'invalid', 'localhost', 'local')
+DOMAIN = re.compile(
+    r'(?<![\w@.\-])(?:[\w\-]+\.)+(?:' + '|'.join(TLDS) + r'|[a-z]{2})'
+    r'(?![\w\-])', re.IGNORECASE)
+# What a failed try says about itself in `error` while its week waits for
+# the next one: 'attempt <n>: <exception class>'.
+ATTEMPT = re.compile(r'attempt (\d+):')
+# Errors that say the database or the network was not there for a moment. A
+# try that fails any other way before the email is handed over (a build or
+# render bug, a programming error) will fail again, and is not repeated.
+TRANSIENT_ERRORS = (sa.exc.OperationalError, sa.exc.InterfaceError,
+                    sa.exc.TimeoutError, TimeoutError)
+# Digests whose email went out but whose row could not be marked sent, as
+# {digest id: time of the send}, for the next run to settle. It lives in the
+# process: a restart before the database is back forgets it.
+UNRECORDED_SENDS = {}
 
 # What the email says of one post, as plain values: a Gemini call commits the
 # session and takes a while, so nothing the digest still needs is read from a
@@ -92,14 +124,18 @@ def post_url(username, post_id):
     return f'{base_url()}/user/{username}#post{post_id}'
 
 
-def stored_posts(user):
+def stored_posts(user, now):
     """The first TOP_N posts of the stored For you list that `user` may still
     be shown: the list is built every few minutes, so a post can have been
-    hidden, muted or blocked since."""
+    hidden, muted or blocked since. A list built more than STORED_LIST_MAX_AGE
+    before `now` is not used: a user who has not been seen for weeks has
+    none that is rebuilt, and its posts are not what they missed this week."""
     return db.session.scalars(
         sa.select(Post)
         .join(ForYouEntry, ForYouEntry.post_id == Post.id)
+        .join(ForYouRun, ForYouRun.user_id == ForYouEntry.user_id)
         .where(ForYouEntry.user_id == user.id,
+               ForYouRun.computed_at >= now - STORED_LIST_MAX_AGE,
                *feed_filter(user, blocks=True))
         .order_by(ForYouEntry.rank).limit(TOP_N)).all()
 
@@ -122,13 +158,15 @@ def shown_body(post, user):
     return text.replace('\x00', '')
 
 
-def top_items(user, now):
+def top_items(user, now, week_likes=None):
     """The posts of the digest as Items: the top of the stored For you list,
-    or a fresh ranking when there is none to use. A ranked post is checked
-    against what the reader may be shown, as the stored ones are."""
-    posts = stored_posts(user)
+    or a fresh ranking when there is none to use (or it is too old). A ranked
+    post is checked against what the reader may be shown, as the stored ones
+    are. `week_likes` is the WeekLikes of `now` that a run counted once."""
+    posts = stored_posts(user, now)
     if not posts:
-        ranked = ranking.rank_for_user(user, now, limit=TOP_N)
+        ranked = ranking.rank_for_user(user, now, limit=TOP_N,
+                                       week_likes=week_likes)
         posts = [entry.post for entry in ranked][:TOP_N]
         shown = shown_ids(user, [post.id for post in posts])
         posts = [post for post in posts if post.id in shown]
@@ -195,13 +233,14 @@ def names_other_users(words, author_ids):
 
 def summary_is_sound(summary, post_ids, items):
     """A summary is kept only when it is at most SUMMARY_MAX characters with
-    no control character, link or email address in it, cites at least one
-    post of the digest and none that is not in it, mentions only their
-    authors by @handle and says no other user's name."""
+    no control character, link, bare web address or email address in it,
+    cites at least one post of the digest and none that is not in it,
+    mentions only their authors by @handle and says no other user's name."""
     if len(summary) > SUMMARY_MAX or CONTROL.search(summary):
         return False
     lowered = summary.lower()
-    if any(mark in lowered for mark in LINK_MARKS) or EMAIL.search(summary):
+    if (any(mark in lowered for mark in LINK_MARKS)
+            or EMAIL.search(summary) or DOMAIN.search(summary)):
         return False
     if not post_ids or not set(post_ids) <= {item.post_id for item in items}:
         return False
@@ -240,7 +279,10 @@ def summarise(user, items, breaker=None):
         return None, 'unavailable'
     except gemini.GeminiError as exc:
         if breaker is not None:
-            breaker.failed()
+            if exc.outcome in GEMINI_DOWN_OUTCOMES:
+                breaker.failed()
+            else:
+                breaker.answered()
         current_app.logger.warning('Digest summary failed: %s',
                                    type(exc).__name__)
         return None, 'failed'
@@ -256,15 +298,16 @@ def summarise(user, items, breaker=None):
     return answer['summary'], 'ok'
 
 
-def build_digest(user, now=None, breaker=None):
+def build_digest(user, now=None, breaker=None, week_likes=None):
     """The content of the digest of `user`: its items and its summary. None
-    when there is nothing to send.
+    when there is nothing to send. `week_likes` goes to the ranking when the
+    stored list cannot be used.
 
     A post can be hidden, deleted, muted or blocked while Gemini is working,
     so what the reader may be shown is read again after the call: such a post
     is left out, and the summary, which may have drawn on it, with it."""
     now = as_utc(now)
-    items = top_items(user, now)
+    items = top_items(user, now, week_likes)
     if not items:
         return None
     summary, status = summarise(user, items, breaker)
@@ -318,6 +361,30 @@ def claim_digest(user_id, key, now):
     return digest
 
 
+def reclaim_digest(user_id, key, now):
+    """The row of `user_id` for week `key` that is waiting for another try
+    (see release_claim), moved back to sending and stamped `now`. None when
+    there is none, or when another run took it first."""
+    taken = db.session.execute(
+        sa.update(Digest)
+        .where(Digest.user_id == user_id, Digest.week_key == key,
+               Digest.status == 'retry')
+        .values(status='sending', created_at=now)
+        .execution_options(synchronize_session=False))
+    db.session.commit()
+    if taken.rowcount != 1:
+        return None
+    return db.session.scalar(
+        sa.select(Digest).where(Digest.user_id == user_id,
+                                Digest.week_key == key))
+
+
+def attempts_made(digest):
+    """How many tries of the digest failed and were given back so far."""
+    found = ATTEMPT.match(digest.error or '')
+    return int(found.group(1)) if found else 0
+
+
 def finish_digest(digest_id, status, now, error=None):
     """Move a claimed digest on from sending. A row another run already
     moved is left alone."""
@@ -331,19 +398,22 @@ def finish_digest(digest_id, status, now, error=None):
     db.session.commit()
 
 
-def release_claim(digest_id):
-    """Take back the claim of a digest that failed before its email was
-    handed to the mail server, so that nothing was sent and the next run tries
-    the week again. Its links go with it. A row another run already moved on
-    from sending is left alone."""
+def release_claim(digest_id, attempts, error):
+    """Give back the claim of a digest that failed before its email was
+    handed to the mail server: nothing was sent, so the row waits as retry
+    and the next run tries the week again. `attempts` is the number of tries
+    made so far, kept with the exception class `error` in the row's error
+    text; its links go. A row another run already moved on from sending is
+    left alone."""
     sending = sa.select(Digest.id).where(Digest.id == digest_id,
                                          Digest.status == 'sending')
     db.session.execute(
         sa.delete(DigestLink).where(DigestLink.digest_id.in_(sending))
         .execution_options(synchronize_session=False))
     db.session.execute(
-        sa.delete(Digest)
+        sa.update(Digest)
         .where(Digest.id == digest_id, Digest.status == 'sending')
+        .values(status='retry', error=f'attempt {attempts}: {error}')
         .execution_options(synchronize_session=False))
     db.session.commit()
 
@@ -351,7 +421,9 @@ def release_claim(digest_id):
 def mark_sent(digest_id, now):
     """Record a digest as sent after its email went out. The email cannot be
     taken back, so an error here is only logged, by its class, and the write
-    tried once more: the digest still counts as sent."""
+    tried once more: the digest still counts as sent. When both writes fail
+    the row stays sending and the send is kept in UNRECORDED_SENDS, so that
+    the next run records it as sent and does not fail it as interrupted."""
     for _ in range(2):
         try:
             finish_digest(digest_id, 'sent', now)
@@ -361,29 +433,36 @@ def mark_sent(digest_id, now):
             current_app.logger.warning(
                 'Digest %s was sent but not recorded: %s', digest_id,
                 type(exc).__name__)
+    UNRECORDED_SENDS[digest_id] = now
 
 
-def send_digest(user_id, key, now, breaker=None):
+def send_digest(user_id, key, now, breaker=None, week_likes=None):
     """Send the digest of week `key` to a user: claim it, build it, send it.
     Returns 'sent', 'failed' or 'skipped' (nothing to put in it), or None
     when the user no longer wants it or another run holds the claim.
 
     The claim is committed before anything is built or sent, so a crash
     after it loses an email and never duplicates one. A failure before the
-    email is handed over (a build error, a database error) took nothing from
-    anybody and gives the claim back, so the week is tried again; a failure
-    of the send itself keeps it, as failed, and the week is not repeated.
-    `breaker` is shared by the sends of one run: see summarise."""
+    email is handed over took nothing from anybody. When it is one that may
+    pass (TRANSIENT_ERRORS) the claim is given back, up to MAX_ATTEMPTS tries
+    in all, and the week is tried again; any other, and the last of those,
+    ends the digest as failed with the exception class as its error, as does
+    a failure of the send itself: the week is not repeated. `breaker` is
+    shared by the sends of one run: see summarise. `week_likes` is the
+    WeekLikes of `now` that the run counted once."""
     user = db.session.get(User, user_id)
     if user is None or not user.digest_enabled or user.is_bot:
         return None
     email = user.email
-    digest = claim_digest(user_id, key, now)
+    sender = current_app.config['ADMINS'][0]
+    digest = (claim_digest(user_id, key, now)
+              or reclaim_digest(user_id, key, now))
     if digest is None:
         return None
     digest_id, token = digest.id, digest.token
+    attempts = attempts_made(digest) + 1
     try:
-        content = build_digest(user, now, breaker)
+        content = build_digest(user, now, breaker, week_likes)
         if content is None:
             finish_digest(digest_id, 'skipped', now)
             return 'skipped'
@@ -396,14 +475,17 @@ def send_digest(user_id, key, now, breaker=None):
         text_body, html_body = render_digest(user, token, content)
     except Exception as exc:
         db.session.rollback()
+        code = type(exc).__name__
         current_app.logger.warning('Digest for user %s failed: %s',
-                                   user_id, type(exc).__name__)
-        release_claim(digest_id)
+                                   user_id, code)
+        if isinstance(exc, TRANSIENT_ERRORS) and attempts < MAX_ATTEMPTS:
+            release_claim(digest_id, attempts, code)
+        else:
+            finish_digest(digest_id, 'failed', now, error=code)
         return 'failed'
     try:
-        send_email(SUBJECT, sender=current_app.config['ADMINS'][0],
-                   recipients=[email], text_body=text_body,
-                   html_body=html_body, sync=True)
+        send_email(SUBJECT, sender=sender, recipients=[email],
+                   text_body=text_body, html_body=html_body, sync=True)
     except Exception as exc:
         db.session.rollback()
         current_app.logger.warning('Digest for user %s failed: %s',

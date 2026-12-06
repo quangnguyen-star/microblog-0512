@@ -6,13 +6,19 @@ import pytz
 import sqlalchemy as sa
 from flask import current_app
 from app import db, holidays
-from app.digest.service import GeminiBreaker, as_utc, send_digest, week_key
+from app.digest.service import (
+    UNRECORDED_SENDS, GeminiBreaker, as_utc, finish_digest, send_digest,
+    week_key)
+from app.feed import ranking
 from app.models import Digest, User
 
 SEND_HOUR = 9
 RATE_LIMIT = 200
 RATE_WINDOW = timedelta(seconds=60)
 STALE_AFTER = timedelta(minutes=10)
+# A digest waiting for another try is due at the next tick for as long as its
+# user is due, which is a day or two; one still waiting after this is over.
+RETRY_STALE_AFTER = timedelta(days=2)
 # Wall-clock seconds a run may spend before it starts no more users. The job
 # lease is 600 seconds and one send can take two minutes (a Gemini call and
 # its repair), so a run that stops starting at 300 ends well inside it.
@@ -95,13 +101,36 @@ def possible_users(now):
     return sa.or_(*clauses) if clauses else None
 
 
+def has_digest(user, day, claims):
+    """True when `user` already has the digest that `day` is due for, given
+    their `claims`, [(week key, claimed at)]. A claim is the digest of its
+    week key, and a claim for either the week of the sent-on day or the one of
+    the chosen day covers it.
+
+    A Sunday digest moved to a Monday keeps the week of the Sunday, so it was
+    sent in the week of the Monday and covers nothing under its key. A user
+    who has chosen another day since has had their digest of that week: a
+    digest on any day but Sunday is not due in a week a claim was made in.
+    Sunday itself is the next one, a week on, and is due."""
+    sent_week, chosen_week = week_key(day.sent_on), week_key(day.chosen)
+    for key, claimed_at in claims:
+        if key in (sent_week, chosen_week):
+            return True
+        if day.chosen.isoweekday() != 7 and week_key(
+                local_time(user.timezone, claimed_at).date()) == sent_week:
+            return True
+    return False
+
+
 def due_users(now):
     """[(user id, week key)] of the users whose digest is due and not yet
     claimed, in id order. The week key is the ISO week of the day the user
     chose, which for a Sunday moved to a Monday is the week of the Sunday, so
     that the next Sunday has a week of its own. A digest claimed for the week
     of either the sent-on day or the chosen day counts, so a holiday lookup
-    that answered differently an hour ago cannot make a second digest."""
+    that answered differently an hour ago cannot make a second digest, and so
+    does one claimed for the week before and sent in this one (has_digest).
+    A claim waiting for another try does not: it is due."""
     possible = possible_users(now)
     if possible is None:
         return []
@@ -112,15 +141,20 @@ def due_users(now):
     for user in users:
         day = send_day(user, now)
         if day is not None:
-            candidates.append((user.id, day))
+            candidates.append((user, day))
     if not candidates:
         return []
-    keys = {week_key(date) for _, day in candidates for date in day}
-    claimed = {(user_id, key) for user_id, key in db.session.execute(
-        sa.select(Digest.user_id, Digest.week_key)
-        .where(Digest.week_key.in_(sorted(keys))))}
-    return [(user_id, week_key(day.chosen)) for user_id, day in candidates
-            if not any((user_id, week_key(date)) in claimed for date in day)]
+    keys = {week_key(date + timedelta(days=offset))
+            for _, day in candidates for date in day
+            for offset in (0, -7)}
+    claims = {}
+    for user_id, key, claimed_at in db.session.execute(
+            sa.select(Digest.user_id, Digest.week_key, Digest.created_at)
+            .where(Digest.week_key.in_(sorted(keys)),
+                   Digest.status != 'retry')):
+        claims.setdefault(user_id, []).append((key, claimed_at))
+    return [(user.id, week_key(day.chosen)) for user, day in candidates
+            if not has_digest(user, day, claims.get(user.id, ()))]
 
 
 def sends_in_window(now):
@@ -133,14 +167,43 @@ def sends_in_window(now):
                Digest.created_at <= now))
 
 
+def settle_unrecorded_sends():
+    """Record as sent the digests whose email went out while the database
+    could not take the write (UNRECORDED_SENDS). One that cannot be recorded
+    yet is kept for the next run."""
+    for digest_id, sent_at in list(UNRECORDED_SENDS.items()):
+        try:
+            finish_digest(digest_id, 'sent', sent_at)
+        except Exception as exc:
+            db.session.rollback()
+            current_app.logger.warning(
+                'Digest %s was sent but not recorded: %s', digest_id,
+                type(exc).__name__)
+            continue
+        del UNRECORDED_SENDS[digest_id]
+
+
 def fail_interrupted(now):
     """Mark the digests left in sending by a run that died as failed, so the
-    week's figures add up. Returns how many. They are not sent again."""
+    week's figures add up. Returns how many. They are not sent again. A digest
+    whose email went out is recorded as sent first (settle_unrecorded_sends)
+    and one still unrecorded keeps its label, not failed. A claim left
+    waiting for a try that never came (its user stopped being due) fails
+    too, with the error it has."""
+    settle_unrecorded_sends()
+    interrupted = [Digest.status == 'sending',
+                   Digest.created_at < now - STALE_AFTER]
+    if UNRECORDED_SENDS:
+        interrupted.append(Digest.id.not_in(sorted(UNRECORDED_SENDS)))
     result = db.session.execute(
-        sa.update(Digest)
-        .where(Digest.status == 'sending',
-               Digest.created_at < now - STALE_AFTER)
+        sa.update(Digest).where(*interrupted)
         .values(status='failed', error='interrupted')
+        .execution_options(synchronize_session=False))
+    db.session.execute(
+        sa.update(Digest)
+        .where(Digest.status == 'retry',
+               Digest.created_at < now - RETRY_STALE_AFTER)
+        .values(status='failed')
         .execution_options(synchronize_session=False))
     db.session.commit()
     return result.rowcount
@@ -148,23 +211,25 @@ def fail_interrupted(now):
 
 def digest_tick(now=None, budget=BUDGET_SECONDS, clock=time.monotonic):
     """Send the digests that are due and return the counts: sent, failed (a
-    digest that errored: one that failed before its email was handed over is
-    tried again by the next tick, one that failed in the send is not),
-    skipped (nothing to put in them), deferred (left for the next tick
-    because RATE_LIMIT sends were already made in the last minute, or because
-    `budget` seconds of `clock` were spent) and interrupted (claims an earlier
-    run never finished).
+    digest that errored: one that failed before its email was handed over for
+    a reason that may pass is tried again by the next tick, up to three tries
+    in all, any other is not), skipped (nothing to put in them), deferred
+    (left for the next tick because RATE_LIMIT sends were already made in the
+    last minute, or because `budget` seconds of `clock` were spent) and
+    interrupted (claims an earlier run never finished).
 
     Each digest is claimed before it is sent, so a run that dies half way
     loses at most the email it was on, and the next run carries on with the
     rest without repeating any. Passing `now` fixes the clock for the whole
     run; without it every step reads the real one. After three Gemini errors
-    in a row the rest of the run sends without summaries."""
+    in a row the rest of the run sends without summaries. The week's like
+    counts are grouped once per run and handed to every fresh ranking."""
     started = clock()
     counts = {'sent': 0, 'failed': 0, 'skipped': 0, 'deferred': 0,
               'interrupted': fail_interrupted(as_utc(now))}
     breaker = GeminiBreaker()
     due = due_users(as_utc(now))
+    week_likes = ranking.WeekLikes(as_utc(now)) if due else None
     for index, (user_id, key) in enumerate(due):
         stamp = as_utc(now)
         if (clock() - started >= budget
@@ -172,7 +237,8 @@ def digest_tick(now=None, budget=BUDGET_SECONDS, clock=time.monotonic):
             counts['deferred'] = len(due) - index
             break
         try:
-            outcome = send_digest(user_id, key, stamp, breaker)
+            outcome = send_digest(user_id, key, stamp, breaker,
+                                  week_likes)
         except Exception as exc:
             db.session.rollback()
             current_app.logger.warning('Digest for user %s failed: %s',
