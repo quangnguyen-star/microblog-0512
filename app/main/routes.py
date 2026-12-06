@@ -7,6 +7,7 @@ from flask_babel import _, get_locale
 import sqlalchemy as sa
 from langdetect import detect, LangDetectException
 from app import db
+from app.analytics import hooks as analytics_hooks
 from app.countries import country_name, flag_emoji, get_countries
 from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
     SearchForm
@@ -191,6 +192,7 @@ def user(username):
     mutual_follow = not own_profile and current_user.is_following(user) \
         and user.is_following(current_user)
     viewer_blocks = not own_profile and is_blocking(current_user, user)
+    analytics_hooks.profile_opened(user, current_user)
     return render_template('user.html', user=user, posts=posts.items,
                            next_url=next_url, prev_url=prev_url, form=form,
                            mutual_follow=mutual_follow,

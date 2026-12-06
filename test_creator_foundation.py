@@ -165,7 +165,7 @@ FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
-             ('get', '/moderation/lists'), ('get', '/out/1/1'))
+             ('get', '/moderation/lists'))
 API_STUBS = (
     ('post', '/api/payments/cards'), ('get', '/api/audio-rooms'),
     ('get', '/api/audio-rooms/1'), ('post', '/api/audio-rooms/1/interest'),
@@ -214,8 +214,6 @@ JOB_FUNCTIONS = (
     ('app.creator.payouts', 'payouts_job'),
     ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
     ('app.sponsor.pacing', 'sponsor_pacing_job'),
-    ('app.analytics.rollup', 'rollup_job'),
-    ('app.analytics.jobs', 'purge_job'),
     ('app.analytics.exports', 'exports_job'),
     ('app.analytics.insights', 'insights_job'))
 JOB_KEYS = (
@@ -1125,12 +1123,16 @@ class AnalyticsHookTests(ModelCase):
             record.assert_called_once_with('unfollow', self.bob.id,
                                            actor_id=self.alice.id)
 
-    def test_the_stub_records_nothing_and_raises_nothing(self):
+    def test_following_stores_the_event_with_the_follow(self):
         from app.analytics import events
-        self.assertIsNone(events.record_event('follow', self.alice.id))
         self.alice.follow(self.bob)
         db.session.commit()
         self.assertTrue(self.alice.is_following(self.bob))
+        stored = db.session.execute(sa.select(
+            AnalyticsEvent.kind, AnalyticsEvent.creator_id,
+            AnalyticsEvent.actor_id)).all()
+        self.assertEqual([tuple(row) for row in stored],
+                         [('follow', self.bob.id, self.alice.id)])
         self.assertIn('post_view', events.EVENT_KINDS)
         self.assertIn('subscriber_new', events.EVENT_KINDS)
 
@@ -1225,25 +1227,25 @@ class PermalinkTests(WebCase):
         self.assertIn(LOCKED_TEXT, html)
         self.assertNotIn('the secret body', html)
 
+    def viewed(self):
+        with self.app.app_context():
+            return [tuple(row) for row in db.session.execute(sa.select(
+                AnalyticsEvent.post_id, AnalyticsEvent.creator_id,
+                AnalyticsEvent.actor_id).where(
+                    AnalyticsEvent.kind == 'post_view')).all()]
+
     def test_the_report_page_is_not_a_view_of_the_post(self):
         post_id = self.add_post('bob says hello')
-        with mock.patch('app.analytics.events.record_event') as record:
-            self.get_html('/post/%d/report' % post_id)
-        viewed = [call for call in record.call_args_list
-                  if call.args[0] == 'post_view']
-        self.assertEqual(viewed, [])
+        self.get_html('/post/%d/report' % post_id)
+        self.assertEqual(self.viewed(), [])
 
     def test_a_post_listing_tells_the_analytics_about_each_post(self):
         first = self.add_post('first post')
         second = self.add_post('second post')
-        with mock.patch('app.analytics.events.record_event') as record:
-            self.get_html('/explore')
-        viewed = {call.kwargs['post_id'] for call in record.call_args_list
-                  if call.args[0] == 'post_view'}
-        self.assertEqual(viewed, {first, second})
-        for call in record.call_args_list:
-            self.assertEqual(call.args[1], self.bob_id)
-            self.assertEqual(call.kwargs['actor_id'], self.alice_id)
+        self.get_html('/explore')
+        self.assertEqual(sorted(self.viewed()),
+                         [(first, self.bob_id, self.alice_id),
+                          (second, self.bob_id, self.alice_id)])
 
 
 class StubRouteTests(WebCase):
