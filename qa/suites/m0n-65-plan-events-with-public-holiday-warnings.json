@@ -1,5 +1,5 @@
 {
-  "_about": "QA suite for the events epic (M0N-65). Starting data comes from bin/qa-seed (rows keyed ev_*), made through the app's own event service (create_event, set_rsvp, cancel_event, update_event) and the events job, which the seed runs twice as its 5-minute timer would. Only the time of an event that must already be over or under way is set back by hand. Card keys: M0N-68 foundation, M0N-69 holiday and calendar, M0N-70 Events page and form, M0N-71 event page, M0N-72 JSON API, M0N-73 job, M0N-74 posts. Signed-in scenarios run as the QA login user (session true), who hosts or answers the events they act on; everything another user did is already in the seed. The JSON API takes only a token, so the API scenarios have no session and sign in with a generated persona password that bin/qa-seed prints as a ready Basic authorization value; notice counts are read through GET /api/notifications of the persona who was notified. Filters are opened through the address (?country=XX, ?going=1) so they hold whether or not the country list is reachable; only the New event form scenario chooses a country from the list, as AC-1 says, so it needs the country list to be reachable. The refused end time is tried on the edit form of an event the user created, which keeps its saved country, so that scenario and the other editing scenarios work either way. A signed-in scenario cannot send the JSON API's token (the validator allows no Authorization header with a session), so it reads back by reloading the event page and by asking the server for that page with the session cookie; the stored state is read through the JSON API by the scenarios that sign in with a persona. An event a scenario looks for in the Events list has a country of its own and the list is opened through the address for that country, so the 25-per-page paging cannot hide it. Nothing here asserts what the holiday service or the country service answers (qa/SUITES.md section 9). Not reachable from QA: the file inside Add to calendar (the runner reads only JSON bodies, so the scenario checks the link and that the download answers 200) and the 403 a co-host gets for a forced cancel or delete (the POST is behind the form's token and the API has no such endpoint, so the scenario checks that the buttons are not offered). Scenarios run one at a time (parallelism 1) because they share the QA login user.",
+  "_about": "QA suite for the events epic (M0N-65). Starting data comes from bin/qa-seed (rows keyed ev_*), made through the app's own event service (create_event, set_rsvp, cancel_event, update_event) and the events job, which the seed runs twice as its 5-minute timer would. Only the time of an event that must already be over or under way is set back by hand. Card keys: M0N-68 foundation, M0N-69 holiday and calendar, M0N-70 Events page and form, M0N-71 event page, M0N-72 JSON API, M0N-73 job, M0N-74 posts. Signed-in scenarios run as the QA login user (session true), who hosts or answers the events they act on; everything another user did is already in the seed. The JSON API takes only a token, so the API scenarios have no session and sign in with a generated persona password that bin/qa-seed prints as a ready Basic authorization value; notice counts are read through GET /api/notifications of the persona who was notified. Filters are opened through the address (?country=XX, ?going=1) so they hold whether or not the country list is reachable; only the New event form scenario chooses a country from the list, as AC-1 says, so it needs the country list to be reachable. The refused end time is tried on the edit form of an event the user created, which keeps its saved country, so that scenario and the other editing scenarios work either way. A signed-in scenario cannot send the JSON API's token (the validator allows no Authorization header with a session), so it reads back by reloading the event page and by asking the server for that page with the session cookie; the stored state is read through the JSON API by the scenarios that sign in with a persona. An event a scenario looks for in the Events list has a country of its own and the list is opened through the address for that country, so the 25-per-page paging cannot hide it. Nothing here asserts what the holiday service or the country service answers (qa/SUITES.md section 9). Not reachable from QA: the file inside Add to calendar (the runner reads only JSON bodies, so the scenario checks the link and that the download answers 200) and the 403 a co-host gets for a forced cancel or delete (the POST is behind the form's token and the API has no such endpoint, so the scenario checks that the buttons are not offered). The answer counts of the event page are read as text (Going: 2, Maybe: 2, Waitlist: 1) because a test id can only be checked for being there; the Events page is also reached once through its navigation link (nav-events). Scenarios run one at a time (parallelism 1) because they share the QA login user.",
   "schema_version": "1.1.0",
   "run_id": "m0n-65-events",
   "config": {
@@ -65,6 +65,20 @@
           "expected": {
             "kind": "url_contains",
             "url": "/events/{{secret:QA_SEED_EV_VIEW_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page heading is the title of the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "{{secret:QA_SEED_EV_VIEW_TITLE}}",
+              "exact": true
+            }
           }
         },
         {
@@ -641,20 +655,44 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the Events page filtered to the first country",
-          "url": "/events?country={{secret:QA_SEED_EV_CTY_A}}"
+          "intent": "open Home",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Events page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-events"
+          }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the list is shown",
+          "intent": "the navigation opened the Events page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Events page offers its filter form",
           "expected": {
             "kind": "visible",
             "target": {
               "by": "testid",
-              "name": "events-list"
+              "name": "events-filter"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page filtered to the first country",
+          "url": "/events?country={{secret:QA_SEED_EV_CTY_A}}"
         },
         {
           "kind": "assert",
@@ -994,24 +1032,25 @@
           }
         },
         {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the person who is going is listed",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "testid",
-              "name": "going-user-{{secret:QA_SEED_EV_RSVP_GOER_UID}}"
-            }
-          }
-        },
-        {
           "kind": "action",
           "op": "click",
           "intent": "answer Going",
           "target": {
             "by": "testid",
             "name": "rsvp-going"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the count of people going went from 1 to 2",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Going: 2",
+              "exact": true
+            }
           }
         },
         {
@@ -1048,6 +1087,19 @@
           }
         },
         {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Maybe count is now 2 and the Going count 1",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Maybe: 2",
+              "exact": true
+            }
+          }
+        },
+        {
           "kind": "action",
           "op": "navigate",
           "intent": "open the event again",
@@ -1056,12 +1108,13 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the answer was stored: the user is still not in the going list",
+          "intent": "the answer was stored: the Maybe count is still 2 after reloading",
           "expected": {
-            "kind": "hidden",
+            "kind": "visible",
             "target": {
-              "by": "testid",
-              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+              "by": "text",
+              "name": "Maybe: 2",
+              "exact": true
             }
           }
         },
@@ -1182,12 +1235,26 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the page shows the number waitlisted",
+          "intent": "the page shows one person on the waitlist",
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "testid",
-              "name": "count-waitlist"
+              "by": "text",
+              "name": "Waitlist: 1",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the number going is still the capacity of 1",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Going: 1",
+              "exact": true
             }
           }
         },
