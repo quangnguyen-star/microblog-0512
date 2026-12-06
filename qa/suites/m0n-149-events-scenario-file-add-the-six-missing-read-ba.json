@@ -1,0 +1,33 @@
+{
+  "_about": "QA suite for the fix card M0N-149 (Events scenario file: add the six missing read-backs and check it against the landed code). The card changes QA files and nothing else: in the events suite (qa/suites/m0n-65-plan-events-with-public-holiday-warnings.json) the signed-in scenarios that drive an Events screen gain a final api GET, pinned to a status, of the page they just changed, sent with the session cookie because the signed-in JSON API takes only a token, and the suite with its seed (bin/qa-seed.py, build_events) was re-checked against the code on main. No route, screen or API of the app is new or different, so there is nothing for a browser or an api step to reach and this suite has no scenarios. A scenario here would only repeat the 23 scenarios of the m0n-65 suite, which already drive the Events list, the event page, the event form, the inbox, the post event card and the JSON API of the epic M0N-65 and now carry the read-backs; run twice they would share the seeded events and the events job and fail each other, and none would fail if the m0n-65 file were wrong. QA skips the epic with the reasons under _untested.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-149-events-scenario-file",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-149-events-scenario-file",
+    "email": "qa+m0n-149-events-scenario-file@example.com",
+    "tag": "QA RUN m0n-149-events-scenario-file"
+  },
+  "_untested": {
+    "qa/suites/m0n-65-plan-events-with-public-holiday-warnings.json": "M0N-149: a QA scenario file that epic QA reads and runs. No route or screen of the running app serves it, so a browser or api step cannot reach it; what it asserts about the app is run by that suite itself, whose signed-in scenarios now end with an api GET of the page they changed (the event page, the Events list, the inbox, the calendar download or the explore page) pinned to the status it must answer.",
+    "bin/qa-seed.py": "M0N-149: the QA_SEED_CMD script, which runs once per group of scenarios before the tests, outside the app, and prints the ev_* ids the m0n-65 suite reads as QA_SEED_EV_*. The events are made through the app's own event service and its job. No route or screen of the app calls it, so a browser or api step cannot reach it; the m0n-65 scenarios that start from its rows fail if it prints a wrong id or writes a wrong row.",
+    "fleet.conf": "M0N-149: only the comment above QA_SEED_CMD changed, to list the ev_* keys the seed prints. It is read by QA's runner, not by the app, so no route or screen reaches it.",
+    "AC-1": "Creating an event, its own page and the refused end time are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-1 (AC-1.1 to AC-1.3). The m0n-65 suite lists the Country select of the New event form under its own _untested, because the select exists only while the third-party country list answers (qa/SUITES.md section 9).",
+    "AC-2": "The Events list, its country and Going filters and the order of upcoming and ended events are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-2 (AC-2.1 to AC-2.3).",
+    "AC-3": "Answering Going or Maybe and the going list that follows are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-3 (AC-3.1, AC-3.2).",
+    "AC-4": "The waitlist of a full event and the move up when a place frees are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-4 (AC-4.1 to AC-4.3).",
+    "AC-5": "Cancelling an event, editing one and the notifications to the people who answered are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-5 (AC-5.1, AC-5.2).",
+    "AC-6": "The holiday line depends on what the third-party Nager.Date holiday service answers, which no suite can arrange (qa/SUITES.md section 9). M0N-149 does not change the app. The m0n-65 suite tests the page of an event on a date that is no holiday (AC-6.2) and lists AC-6.1 and AC-6.3 under its own _untested with that reason.",
+    "AC-7": "The reminder and the Add to calendar download are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-7 (AC-7.1, AC-7.2). The m0n-65 suite lists the contents of the .ics file under its own _untested, because the runner reads only JSON bodies.",
+    "AC-8": "The event card on a post and a post without an event are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-8 (AC-8.1, AC-8.2).",
+    "AC-9": "The JSON API of the events list and of creating and answering an event is the app's behaviour, unchanged by M0N-149, which edits the QA file that tests it. It is tested by the m0n-65 scenarios tagged AC-9 (AC-9.1, AC-9.2).",
+    "AC-10": "The ended state of an event and what a co-host may do are the app's behaviour, unchanged by M0N-149, which edits the QA file that tests them. They are tested by the m0n-65 scenarios tagged AC-10 (AC-10.1 to AC-10.4).",
+    "AC-11": "The events job, run twice, sending each reminder once, moving the waitlist up and ending past events, is the app's behaviour, unchanged by M0N-149, which edits the QA file that tests it. It is tested by the m0n-65 scenarios tagged AC-11 (AC-11.1, AC-11.2)."
+  },
+  "scenarios": []
+}
