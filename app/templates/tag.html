@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1 class="text-break" data-testid="tag-title">#{{ name }}</h1>
+    <div class="d-flex flex-wrap gap-2 mb-3" data-testid="tag-controls">
+        <form method="post" action="{{ url_for('main.tag_unfollow' if following else 'main.tag_follow', name=name) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-primary" data-testid="{{ 'tag-unfollow' if following else 'tag-follow' }}">{{ _('Unfollow tag') if following else _('Follow tag') }}</button>
+        </form>
+        <form method="post" action="{{ url_for('main.tag_unmute' if muted else 'main.tag_mute', name=name) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary" data-testid="{{ 'tag-unmute' if muted else 'tag-mute' }}">{{ _('Unmute tag') if muted else _('Mute tag') }}</button>
+        </form>
+    </div>
+    <section class="card mb-3" id="tag-summary" aria-labelledby="tag-summary-heading" data-testid="tag-summary"
+             data-endpoint="{{ summary_url }}" data-unavailable="{{ _('Summary unavailable right now') }}">
+        <div class="card-body">
+            <h2 class="h5 card-title" id="tag-summary-heading">{{ _("What's going on?") }}</h2>
+            <p class="card-text mb-1" id="tag-summary-text" role="status" aria-live="polite" data-testid="tag-summary-text">{{ _('Thinking...') }}</p>
+            <p class="small text-body-secondary mb-0" id="tag-summary-time" data-testid="tag-summary-time" hidden>{{ _('Generated at') }} <time id="tag-summary-stamp"></time></p>
+        </div>
+    </section>
+    {% for post in posts %}
+        {% include '_post.html' %}
+    {% else %}
+        {% if muted %}
+        <p data-testid="tag-muted-note">{{ _('You muted #%(name)s, so its posts are hidden. Unmute the tag to see them again.', name=name) }}</p>
+        {% else %}
+        <p data-testid="tag-empty">{{ _('No posts use #%(name)s yet.', name=name) }}</p>
+        {% endif %}
+    {% endfor %}
+    {% include '_pagination.html' %}
+    <script src="{{ url_for('static', filename='tag_summary.js') }}" defer></script>
+{% endblock %}

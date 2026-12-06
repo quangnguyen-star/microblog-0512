@@ -78,6 +78,9 @@
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.audit_log') }}" data-testid="nav-audit">{{ _('Audit log') }}</a>
             </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.admin_tags') }}" data-testid="nav-admin-tags">{{ _('Blocked tags') }}</a>
+            </li>
             {% endif %}
             {% if current_user.is_authenticated and can_handle_message_reports(current_user) %}
             <li class="nav-item">

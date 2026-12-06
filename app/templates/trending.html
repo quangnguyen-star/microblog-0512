@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Trending') }}</h1>
+    {% if computed_at %}
+    <p class="text-body-secondary" data-testid="trending-computed-at">{{ _('Computed') }} {{ moment(computed_at).format('lll') }}</p>
+    {% else %}
+    <p class="text-body-secondary" data-testid="trending-not-computed">{{ _('The trending list has not been computed yet. It is updated every few minutes.') }}</p>
+    {% endif %}
+    {% if entries %}
+    <ol class="list-group list-group-numbered mb-4" data-testid="trending-list">
+        {% for entry in entries %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="trending-tag-{{ entry.tag_id }}">
+            <a class="ms-2 me-auto text-break" href="{{ url_for('main.tag_page', name=entry.name) }}">#{{ entry.name }}</a>
+            <span class="badge text-bg-secondary rounded-pill">{{ ngettext('%(num)d post', '%(num)d posts', entry.post_count) }}</span>
+        </li>
+        {% endfor %}
+    </ol>
+    {% elif computed_at %}
+    <p data-testid="trending-empty">{{ _('No tag is trending right now. A tag shows up here when it is used in new posts.') }}</p>
+    {% endif %}
+    {% if current_user.is_admin %}
+    <p><a href="{{ url_for('main.admin_tags') }}" data-testid="trending-manage">{{ _('Block or unblock tags') }}</a></p>
+    {% endif %}
+{% endblock %}
