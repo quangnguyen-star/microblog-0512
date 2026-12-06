@@ -93,7 +93,8 @@ def index():
         except LangDetectException:
             language = ''
         post = Post(body=form.post.data, author=current_user,
-                    language=language, gif_url=form.gif_url.data or None)
+                    language=language, gif_url=form.gif_url.data or None,
+                    event_id=form.event_id.data)
         db.session.add(post)
         db.session.commit()
         flash(_('Your post is now live!'))

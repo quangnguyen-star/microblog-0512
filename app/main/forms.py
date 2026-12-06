@@ -1,4 +1,5 @@
 from flask import request
+from flask_login import current_user
 from flask_wtf import FlaskForm
 from wtforms import HiddenField, StringField, SubmitField, TextAreaField
 from wtforms.validators import ValidationError, DataRequired, Length
@@ -6,6 +7,8 @@ from wtforms.fields import SelectField
 import sqlalchemy as sa
 from flask_babel import _, lazy_gettext as _l
 from app import db
+from app.events.posts import event_choices
+from app.events.service import linkable_events
 from app.gifs import is_giphy_url
 from app.models import User
 from app.moderation.rules import REASON_LABELS, REPORT_REASONS
@@ -56,16 +59,43 @@ class EmptyForm(FlaskForm):
     submit = SubmitField('Submit')
 
 
+def event_choice(value):
+    """The id of the chosen event, None for no event. A value that is not a
+    whole number is kept as it came, so validate_event_id refuses it with the
+    form's own message."""
+    if value is None or value == '':
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
 class PostForm(FlaskForm):
     post = TextAreaField(_l('Say something'), validators=[
         DataRequired(), Length(min=1, max=140)])
     gif_url = HiddenField()
+    event_id = SelectField(_l('Link an event (optional)'), coerce=event_choice,
+                           validate_choice=False)
     submit = SubmitField(_l('Submit'))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        events = linkable_events(current_user) \
+            if current_user.is_authenticated else []
+        self.event_id.choices = event_choices(events)
+        self.linkable_event_ids = {event.id for event in events}
 
     def validate_gif_url(self, gif_url):
         if gif_url.data and not is_giphy_url(gif_url.data):
             raise ValidationError(
                 _('That GIF cannot be used. Choose one from the GIF picker.'))
+
+    def validate_event_id(self, event_id):
+        if event_id.data is not None \
+                and event_id.data not in self.linkable_event_ids:
+            raise ValidationError(
+                _('That event cannot be linked. Choose one from the list.'))
 
 
 class SearchForm(FlaskForm):

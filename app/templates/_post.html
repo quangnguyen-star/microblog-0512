@@ -20,6 +20,7 @@
                     <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
+                {% include 'events/_event_card.html' %}
                 {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
                 <br><br>
                 <span id="translation{{ post.id }}">
