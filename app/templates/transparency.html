@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+
+{% block content %}
+    {% macro figure(metric, month, value, suffix='') -%}
+        <span data-testid="{{ metric }}-{{ month }}">{% if value is none %}{{ _('n/a') }}{% else %}{{ value }}{{ suffix }}{% endif %}</span>
+    {%- endmacro %}
+    {% set outcome_labels = {
+        'dismiss': _('Dismissed'), 'remove': _('Removed'),
+        'warn': _('Warned')} %}
+    <h1>{{ _('Transparency report') }}</h1>
+    <p class="text-muted">{{ _('Month by month, how many reports were filed, how they were decided and how many appeals were received. Counts only: no names and no posts.') }}</p>
+    {% for m in months %}
+    <section class="mb-4" data-testid="month-{{ m.month }}">
+        <h2 class="h4">{{ m.month }}</h2>
+        <table class="table table-sm">
+            <tbody>
+                <tr><th colspan="2">{{ _('Reports received, by reason') }}</th></tr>
+                {% for reason, label in reason_labels.items() %}
+                <tr>
+                    <th scope="row" class="fw-normal">{{ label }}</th>
+                    <td class="text-end">{{ figure('reports-' ~ reason, m.month, m.reports_by_reason[reason]) }}</td>
+                </tr>
+                {% endfor %}
+                <tr><th colspan="2">{{ _('Decisions, by outcome') }}</th></tr>
+                {% for action, label in outcome_labels.items() %}
+                <tr>
+                    <th scope="row" class="fw-normal">{{ label }}</th>
+                    <td class="text-end">{{ figure('decisions-' ~ action, m.month, m.decisions_by_outcome[action]) }}</td>
+                </tr>
+                {% endfor %}
+                <tr><th colspan="2">{{ _('Time to decision') }}</th></tr>
+                <tr>
+                    <th scope="row" class="fw-normal">{{ _('Decided within %(hours)d hours', hours=target_hours) }}</th>
+                    <td class="text-end">{{ figure('within-target', m.month, m.decided_within_target_pct, '%') }}</td>
+                </tr>
+                <tr>
+                    <th scope="row" class="fw-normal">{{ _('Median hours to decision') }}</th>
+                    <td class="text-end">{{ figure('median-hours', m.month, m.median_hours_to_decision) }}</td>
+                </tr>
+                <tr><th colspan="2">{{ _('Appeals') }}</th></tr>
+                <tr>
+                    <th scope="row" class="fw-normal">{{ _('Appeals received') }}</th>
+                    <td class="text-end">{{ figure('appeals-received', m.month, m.appeals_received) }}</td>
+                </tr>
+                <tr>
+                    <th scope="row" class="fw-normal">{{ _('Appeals restored') }}</th>
+                    <td class="text-end">{{ figure('appeals-restored', m.month, m.appeals_restored) }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </section>
+    {% else %}
+    <p data-testid="transparency-empty">{{ _('No moderation activity yet.') }}</p>
+    {% endfor %}
+{% endblock %}
