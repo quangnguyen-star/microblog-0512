@@ -75,9 +75,12 @@ EVENT_COUNTRY_HOME = 'NZ'
 EVENT_COUNTRY_A = 'PT'
 EVENT_COUNTRY_B = 'NO'
 EVENT_COUNTRY_GOING = 'FI'
+EVENT_COUNTRY_GOING_OTHER = 'EE'
+EVENT_COUNTRY_CANCEL = 'LU'
 EVENT_COUNTRY_STATES = 'SE'
 EVENT_COUNTRY_ORDER = 'DK'
 EVENT_NO_HOLIDAY_MONTH_DAY = (2, 12)
+PLAIN_POST_MINUTES_AGO = 3
 EVENT_COUNTRY_VIEW = 'IE'
 EVENT_COUNTRY_DRAFTS = 'IS'
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
@@ -1190,12 +1193,14 @@ def build_events(svc, run_id, login_email):
                 'ev_view_id': view.id, 'ev_view_title': view.title,
                 'ev_view_desc': view.description, 'ev_view_place': view.place,
                 'ev_view_when': when_text(start, end), 'ev_hostpub_id': published.id,
-                'ev_hostdraft_id': draft.id, 'ev_draft_id': own_draft.id}
+                'ev_hostpub_title': published.title, 'ev_hostdraft_id': draft.id,
+                'ev_draft_id': own_draft.id}
 
     def part_endcheck():
-        start = day(6)
-        event = make_event(login_user, 'end check', start)
-        return {'ev_endcheck_id': event.id, 'ev_endcheck_when': when_text(start)}
+        start, end = day(6), day(6, 12)
+        event = make_event(login_user, 'end check', start, end=end)
+        return {'ev_endcheck_id': event.id, 'ev_endcheck_when': when_text(start, end),
+                'ev_endcheck_end': f'{end:%H:%M}'}
 
     def part_country():
         in_a = make_event(host, 'country a', day(6), country=EVENT_COUNTRY_A)
@@ -1206,15 +1211,16 @@ def build_events(svc, run_id, login_email):
     def part_going():
         going = make_event(host, 'going', day(6), country=EVENT_COUNTRY_GOING)
         maybe = make_event(host, 'maybe', day(6), country=EVENT_COUNTRY_GOING)
-        not_going = make_event(host, 'not going', day(6), country=EVENT_COUNTRY_GOING)
-        full = make_event(host, 'full', day(6), country=EVENT_COUNTRY_GOING, capacity=1)
+        not_going = make_event(host, 'not going', day(6), country=EVENT_COUNTRY_GOING_OTHER)
+        full = make_event(host, 'full', day(6), country=EVENT_COUNTRY_GOING_OTHER, capacity=1)
         answer(login_user, going, 'going', 'going')
         answer(login_user, maybe, 'maybe', 'maybe')
         answer(login_user, not_going, 'not_going', 'not_going')
         answer(filler(), full, 'going', 'going')
         answer(login_user, full, 'going', 'waitlist')
-        return {'ev_go_cty': EVENT_COUNTRY_GOING, 'ev_go_id': going.id, 'ev_maybe_id': maybe.id,
-                'ev_ng_id': not_going.id, 'ev_wl_id': full.id}
+        return {'ev_go_cty': EVENT_COUNTRY_GOING, 'ev_go_other_cty': EVENT_COUNTRY_GOING_OTHER,
+                'ev_go_id': going.id, 'ev_maybe_id': maybe.id, 'ev_ng_id': not_going.id,
+                'ev_wl_id': full.id}
 
     def part_rsvp():
         event = make_event(host, 'rsvp', day(7), end=day(7, 12))
@@ -1260,10 +1266,12 @@ def build_events(svc, run_id, login_email):
         return {'ev_promo_id': event.id, 'ev_pw1_basic': first_basic, 'ev_pw2_basic': second_basic}
 
     def part_cancel_screen():
-        event = make_event(login_user, 'cancel screen', day(5))
+        event = make_event(login_user, 'cancel screen', day(5), country=EVENT_COUNTRY_CANCEL)
+        sibling = make_event(host, 'cancel sibling', day(5), country=EVENT_COUNTRY_CANCEL)
         answer(filler(), event, 'going', 'going')
         answer(filler(), event, 'maybe', 'maybe')
-        return {'ev_cancel_ui_id': event.id}
+        return {'ev_cancel_ui_id': event.id, 'ev_cancel_cty': EVENT_COUNTRY_CANCEL,
+                'ev_cancel_sibling_id': sibling.id}
 
     def part_responders():
         going, going_basic = api_user('pg')
@@ -1302,7 +1310,8 @@ def build_events(svc, run_id, login_email):
         cancelled = make_event(host, 'cancelled', day(3))
         service.cancel_event(host, cancelled)
         run_events_job_twice(svc)
-        return {'ev_st_cty': EVENT_COUNTRY_STATES, 'ev_ended_id': ended.id, 'ev_endexp_id': with_end.id,
+        return {'ev_st_cty': EVENT_COUNTRY_STATES, 'ev_ended_id': ended.id, 'ev_ended_title': ended.title,
+                'ev_endexp_id': with_end.id,
                 'ev_live_id': live.id, 'ev_cancelled_id': cancelled.id}
 
     def part_order():
@@ -1350,8 +1359,10 @@ def build_events(svc, run_id, login_email):
                 'ev_post_when': when_text(start)}
 
     def part_plain_post():
+        # Older than the login user's bookmark and Spanish posts (the seeds of other suites list those first
+        # on Explore and on the profile) and newer than their paging posts, so it stays on page 1 of the profile.
         body = tagged_body(tag, 'plain post', nonce)
-        post = Post(body=body, author=login_user)
+        post = Post(body=body, author=login_user, timestamp=now - timedelta(minutes=PLAIN_POST_MINUTES_AGO))
         db.session.add(post)
         db.session.flush()
         return {'ev_plain_post_id': post.id, 'ev_plain_post_body': body}
