@@ -172,8 +172,7 @@ API_STUBS = (
     ('get', '/api/me/earnings'), ('post', '/api/brand/apply'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
     ('get', '/api/me/analytics'), ('get', '/api/me/exports'),
-    ('get', '/api/lists'), ('get', '/api/collections'),
-    ('post', '/api/lists/1/suggestions'))
+    ('get', '/api/collections'), ('post', '/api/lists/1/suggestions'))
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
