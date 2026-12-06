@@ -101,12 +101,11 @@ PART_ERRORS = (
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
 WEB_STUBS = (
-    ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
+    ('get', '/for-you'),
     ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
     ('get', '/agents'), ('get', '/practice'))
 API_STUBS = (
-    ('get', '/api/tags/python/posts'),
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
     ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
@@ -200,7 +199,7 @@ LEGACY_USER_TEMPLATE = r'''{% extends "base.html" %}
                 {% if user.last_seen %}
                 <p>{{ _('Last seen on') }}: {{ moment(user.last_seen).format('LLL') }}</p>
                 {% endif %}
-                <p>{{ _('%(count)d followers', count=user.followers_count()) }}, {{ _('%(count)d following', count=user.following_count()) }}</p>
+                <p>{{ _('%(count)d followers', count=user.followers_count()) }}, {{ _('%(count)d following', count=user.following_count()) }}</p>{% include 'profile/actions/_mute.html' %}
                 {% if user == current_user %}
                 <p><a href="{{ url_for('main.edit_profile') }}">{{ _('Edit your profile') }}</a></p>
                 {% if not current_user.get_task_in_progress('export_posts') %}
@@ -924,13 +923,11 @@ class SeamTests(unittest.TestCase):
             importlib.import_module(name)
 
     def test_stub_functions_raise_not_implemented(self):
-        from app.agents.drafting import agents_tick
         from app.digest.jobs import digest_tick
         from app.practice.jobs import practice_job
         from app.practice.scoring import score_pending
         calls = [
-            digest_tick, agents_tick, practice_job,
-            score_pending]
+            digest_tick, practice_job, score_pending]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()

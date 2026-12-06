@@ -1,0 +1,22 @@
+{% set box = trending_box() %}
+<section class="card mb-3" aria-labelledby="trending-box-heading" data-testid="trending-box">
+    <div class="card-body">
+        <h2 class="h5 card-title" id="trending-box-heading">{{ _('Trending') }}</h2>
+        {% if box.entries %}
+        <ol class="list-unstyled mb-2">
+            {% for entry in box.entries %}
+            <li class="d-flex justify-content-between gap-2" data-testid="trending-box-tag-{{ entry.tag_id }}">
+                <a class="text-break" href="{{ url_for('main.tag_page', name=entry.name) }}">#{{ entry.name }}</a>
+                <span class="small text-body-secondary text-nowrap">{{ ngettext('%(num)d post', '%(num)d posts', entry.post_count) }}</span>
+            </li>
+            {% endfor %}
+        </ol>
+        {% else %}
+        <p class="text-body-secondary mb-2" data-testid="trending-box-empty">{{ _('No tag is trending right now.') }}</p>
+        {% endif %}
+        {% if box.computed_at %}
+        <p class="small text-body-secondary mb-2" data-testid="trending-box-computed-at">{{ _('Computed') }} {{ moment(box.computed_at).fromNow() }}</p>
+        {% endif %}
+        <a href="{{ url_for('main.trending') }}" data-testid="trending-box-all">{{ _('See the full list') }}</a>
+    </div>
+</section>

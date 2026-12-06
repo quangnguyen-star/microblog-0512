@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Blocked tags') }}</h1>
+    <p class="text-body-secondary">{{ _('A blocked tag is left out of the trending list and the trending box at once. Its posts and its page stay as they are.') }}</p>
+
+    <form class="row g-2 align-items-end mb-4" method="post" action="{{ url_for('main.admin_block_tag') }}" data-testid="block-tag-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="col-auto">
+            <label class="form-label" for="block-tag-name">{{ _('Tag to block') }}</label>
+            <input class="form-control" type="text" id="block-tag-name" name="name" maxlength="31" required>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="block-tag-submit">{{ _('Block tag') }}</button>
+        </div>
+    </form>
+
+    <h2 class="h4">{{ _('Blocked from trending') }}</h2>
+    {% if blocked %}
+    <ul class="list-group mb-4" data-testid="blocked-tags">
+        {% for tag in blocked %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="blocked-tag-{{ tag.id }}">
+            <span class="text-break">
+                <a href="{{ url_for('main.tag_page', name=tag.name) }}">#{{ tag.name }}</a>
+                <span class="small text-body-secondary">{{ moment(tag.trend_blocked_at).format('lll') }}</span>
+            </span>
+            <form method="post" action="{{ url_for('main.admin_unblock_tag', tag_id=tag.id) }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unblock-tag-{{ tag.id }}" aria-label="{{ _('Unblock #%(name)s', name=tag.name) }}">{{ _('Unblock') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="blocked-tags-empty">{{ _('No tag is blocked.') }}</p>
+    {% endif %}
+{% endblock %}

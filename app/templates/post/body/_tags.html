@@ -1,0 +1,6 @@
+{%- set mentions = tag_mentions(shown.body) -%}
+{%- if mentions %}
+                <div class="mt-1 text-break" data-testid="post-tags-{{ post.id }}">
+                    {{ linkify_tags(mentions|join(' ')) }}
+                </div>
+{%- endif -%}
