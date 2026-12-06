@@ -50,12 +50,15 @@ def store_translation(post_id, lang, text, source):
     """Cache `text` for the post, unless it was edited while Gemini answered
     (the edit already cleared the cache, and the text is of the old body).
 
-    The post row is locked while the body is compared and the row inserted,
-    and edit_post locks the same row before it clears the cache, so an edit
-    either commits first (the body no longer matches) or waits for this
-    commit and then clears what is stored here."""
+    The post row is locked (FOR NO KEY UPDATE, so the foreign key checks of
+    other inserts into post_tag, post_edit, likes and reports are not held up)
+    while the body is compared and the row inserted, and edit_post takes the
+    same lock before it clears the cache, so an edit either commits first (the
+    body no longer matches) or waits for this commit and then clears what is
+    stored here."""
     current = db.session.scalar(
-        sa.select(Post.body).where(Post.id == post_id).with_for_update())
+        sa.select(Post.body).where(Post.id == post_id)
+        .with_for_update(key_share=True))
     if current != source:
         db.session.rollback()
         return

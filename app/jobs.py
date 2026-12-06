@@ -242,3 +242,25 @@ register_job('agents', 'app.agents.drafting:agents_tick',
              'AGENTS_JOB_SECONDS')
 register_job('practice', 'app.practice.jobs:practice_job',
              'PRACTICE_JOB_SECONDS')
+register_job('rooms_tick', 'app.rooms.jobs:rooms_tick',
+             'ROOMS_TICK_JOB_SECONDS')
+register_job('room_recaps', 'app.rooms.recap:room_recaps_job',
+             'ROOM_RECAPS_JOB_SECONDS')
+register_job('chat_purge', 'app.rooms.chat:chat_purge_job',
+             'CHAT_PURGE_JOB_SECONDS')
+register_job('renewals', 'app.creator.jobs:renewals_job',
+             'RENEWALS_JOB_SECONDS')
+register_job('payouts', 'app.creator.payouts:payouts_job',
+             'PAYOUTS_JOB_SECONDS')
+register_job('sponsor_offers', 'app.sponsor.offer_jobs:sponsor_offers_job',
+             'SPONSOR_OFFERS_JOB_SECONDS')
+register_job('sponsor_pacing', 'app.sponsor.pacing:sponsor_pacing_job',
+             'SPONSOR_PACING_JOB_SECONDS')
+register_job('analytics_rollup', 'app.analytics.rollup:rollup_job',
+             'ANALYTICS_ROLLUP_JOB_SECONDS')
+register_job('analytics_purge', 'app.analytics.jobs:purge_job',
+             'ANALYTICS_PURGE_JOB_SECONDS')
+register_job('analytics_exports', 'app.analytics.exports:exports_job',
+             'ANALYTICS_EXPORTS_JOB_SECONDS')
+register_job('analytics_insights', 'app.analytics.insights:insights_job',
+             'ANALYTICS_INSIGHTS_JOB_SECONDS')

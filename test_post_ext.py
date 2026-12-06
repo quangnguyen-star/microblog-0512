@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 from datetime import timedelta
+import re
 import unittest
 from unittest import mock
 from langdetect import LangDetectException
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import PendingRollbackError
 from app import create_app, db, gemini, usage
 from app.models import (
     Article, AuditLog, Notice, Post, PostEdit, PostTranslation, User)
@@ -93,16 +95,16 @@ class PostExtCase(unittest.TestCase):
         return article
 
     def watch_locks(self):
-        """The SELECT ... FOR UPDATE statements the session runs from now on,
-        spelled the way PostgreSQL gets them (SQLite drops the clause, so the
-        SQL it receives cannot tell)."""
+        """The SELECT ... FOR UPDATE and FOR NO KEY UPDATE statements the
+        session runs from now on, spelled the way PostgreSQL gets them (SQLite
+        drops the clause, so the SQL it receives cannot tell)."""
         locks = []
 
         def record(state):
             if state.is_select:
                 sql = str(state.statement.compile(
                     dialect=postgresql.dialect()))
-                if 'FOR UPDATE' in sql:
+                if re.search(r'FOR (NO KEY )?UPDATE', sql):
                     locks.append(sql)
 
         db.event.listen(db.session, 'do_orm_execute', record)
@@ -363,6 +365,7 @@ class TranslationCase(PostExtCase):
         translate_post(self.bob, self.post, 'vi')
         self.assertEqual(len(locks), 1)
         self.assertIn('post.body', locks[0])
+        self.assertIn('FOR NO KEY UPDATE', locks[0])
 
     def test_a_translation_stored_by_a_peer_meanwhile_is_kept(self):
         post_id = self.post.id
@@ -526,6 +529,14 @@ class EditCase(PostExtCase):
         return db.session.scalars(
             sa.select(PostEdit).where(PostEdit.post_id == post.id)
             .order_by(PostEdit.version)).all()
+
+    def audit_actions(self):
+        return [entry.action for entry in db.session.scalars(
+            sa.select(AuditLog).order_by(AuditLog.id)).all()]
+
+    def removal_notices(self):
+        return db.session.scalars(sa.select(Notice).where(
+            Notice.kind == 'content_warning_removed')).all()
 
     def test_an_edit_replaces_the_body_and_keeps_the_old_version(self):
         result = edit_post(self.alice, self.post, 'second draft', None)
@@ -747,6 +758,120 @@ class EditCase(PostExtCase):
         edit_post(self.alice, self.post, 'second draft', None)
         self.assertEqual(len(locks), 1)
         self.assertIn('FROM post', locks[0])
+        self.assertIn('FOR NO KEY UPDATE', locks[0])
+
+    def test_nobody_but_the_author_takes_the_lock(self):
+        locks = self.watch_locks()
+        for user in (self.bob, self.admin):
+            self.assertRefused(403, 'You can only edit your own posts.',
+                               edit_post, user, self.post, 'hijacked', None)
+        self.assertEqual(locks, [])
+
+    def test_a_refusal_lets_go_of_the_lock_and_the_transaction(self):
+        fresh = self.add_post(self.alice, 'fresh')
+        self.age(self.post, 31)
+        cases = (
+            (403, 'You can only edit your own posts.', self.bob, self.post,
+             'x', None),
+            (409, WINDOW_PASSED, self.alice, self.post, 'late', None),
+            (400, 'A post cannot be empty.', self.alice, fresh, ' ', None),
+            (400, BODY_TOO_LONG, self.alice, fresh, 'x' * 141, None),
+            (400, WARNING_TOO_LONG, self.alice, fresh, 'fresh', 'w' * 61))
+        for status, message, user, post, body, warning in cases:
+            with self.subTest(status=status, message=message):
+                self.assertRefused(status, message, edit_post, user, post,
+                                   body, warning)
+                self.assertFalse(db.session.in_transaction())
+
+    def test_an_edit_that_changes_nothing_lets_go_of_the_lock(self):
+        edit_post(self.alice, self.post, 'first draft', None)
+        self.assertFalse(db.session.in_transaction())
+
+    def test_a_post_that_is_gone_is_404(self):
+        post_id = self.post.id
+        db.session.execute(sa.delete(Post).where(Post.id == post_id))
+        db.session.commit()
+        self.assertRefused(404, NOT_FOUND, edit_post, self.alice, self.post,
+                           'second draft', None)
+        self.assertFalse(db.session.in_transaction())
+
+    def test_a_post_deleted_after_it_was_loaded_is_404(self):
+        self.assertEqual(self.post.user_id, self.alice.id)
+        db.session.execute(
+            sa.delete(Post).where(Post.id == self.post.id)
+            .execution_options(synchronize_session=False))
+        self.assertRefused(404, NOT_FOUND, edit_post, self.alice, self.post,
+                           'second draft', None)
+        self.assertFalse(db.session.in_transaction())
+
+    def test_a_broken_session_is_not_taken_for_a_missing_post(self):
+        with mock.patch.object(
+                db.session, 'execute',
+                side_effect=PendingRollbackError('the session is broken')):
+            with self.assertRaises(PendingRollbackError):
+                edit_post(self.alice, self.post, 'second draft', None)
+
+    def set_by_admin(self, post, text='spoilers'):
+        set_content_warning(self.admin, post, text)
+        self.assertEqual(post.content_warning, text)
+
+    def test_an_edit_without_a_warning_keeps_one_an_admin_set(self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'second draft', None)
+        self.assertEqual(self.post.body, 'second draft')
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertEqual(self.audit_actions(),
+                         ['content_warning_added', 'post_edited'])
+        self.assertEqual(self.removal_notices(), [])
+
+    def test_an_edit_of_nothing_but_the_missing_warning_changes_nothing(self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'first draft', None)
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertIsNone(self.post.edited_at)
+        self.assertEqual(self.stored_edits(self.post), [])
+
+    def test_an_explicit_blank_warning_removes_one_an_admin_set(self):
+        for blank in ('', '   '):
+            with self.subTest(blank=blank):
+                post = self.add_post(self.alice, 'with warning')
+                self.set_by_admin(post)
+                edit_post(self.alice, post, 'without warning', blank)
+                self.assertIsNone(post.content_warning)
+                [stored] = self.stored_edits(post)
+                self.assertEqual(stored.content_warning, 'spoilers')
+
+    def test_new_text_replaces_a_warning_an_admin_set(self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'first draft', 'mine')
+        self.assertEqual(self.post.content_warning, 'mine')
+
+    def test_none_removes_a_warning_the_author_wrote(self):
+        post = self.add_post(self.alice, 'with warning', content_warning='old')
+        edit_post(self.alice, post, 'without warning', None)
+        self.assertIsNone(post.content_warning)
+
+    def test_none_removes_a_warning_the_author_wrote_after_the_admins_went(
+            self):
+        self.set_by_admin(self.post)
+        set_content_warning(self.admin, self.post, None)
+        edit_post(self.alice, self.post, 'second draft', 'mine')
+        edit_post(self.alice, self.post, 'third draft', None)
+        self.assertIsNone(self.post.content_warning)
+
+    def test_none_removes_a_warning_an_admin_set_on_their_own_post(self):
+        post = self.add_post(self.admin, 'admin post')
+        self.set_by_admin(post)
+        edit_post(self.admin, post, 'edited admin post', None)
+        self.assertIsNone(post.content_warning)
+
+    def test_a_warning_an_admin_set_again_is_kept_again(self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'second draft', '')
+        self.assertIsNone(self.post.content_warning)
+        self.set_by_admin(self.post, 'graphic')
+        edit_post(self.alice, self.post, 'third draft', None)
+        self.assertEqual(self.post.content_warning, 'graphic')
 
     def test_an_edit_reindexes_the_post_with_its_new_body(self):
         indexed = []
@@ -771,6 +896,24 @@ class EditCase(PostExtCase):
 
 
 class HistoryCase(PostExtCase):
+    def test_a_stale_instance_does_not_show_the_previous_version_twice(self):
+        post = self.add_post(self.alice, 'draft one')
+        written = post.timestamp
+        edited = written + timedelta(minutes=5)
+        db.session.add(PostEdit(post_id=post.id, version=1, body='draft one',
+                                created_at=written))
+        db.session.execute(
+            sa.update(Post).where(Post.id == post.id)
+            .values(body='draft two', content_warning='warned',
+                    edited_at=edited)
+            .execution_options(synchronize_session=False))
+        self.assertEqual(post.body, 'draft one')
+        self.assertEqual(
+            [(v.version, v.body, v.content_warning, v.timestamp, v.current)
+             for v in post_history(post)],
+            [(1, 'draft one', None, written, False),
+             (2, 'draft two', 'warned', edited, True)])
+
     def test_an_unedited_post_has_one_current_version(self):
         post = self.add_post(self.alice, 'only draft', content_warning='cw')
         [version] = post_history(post)

@@ -343,11 +343,19 @@ class ModelCase(unittest.TestCase):
         return post
 
     def add_tag(self, name, *posts):
-        tag = Tag(name=name)
-        db.session.add(tag)
-        db.session.flush()
+        """The tag called `name` on each of `posts`. A post whose body has
+        the hashtag is tagged by the session listener already, so the tag and
+        the link are only added when they are missing."""
+        tag = db.session.scalar(sa.select(Tag).where(Tag.name == name))
+        if tag is None:
+            tag = Tag(name=name)
+            db.session.add(tag)
+            db.session.flush()
+        linked = set(db.session.scalars(
+            sa.select(PostTag.post_id).where(PostTag.tag_id == tag.id)))
         for post in posts:
-            db.session.add(PostTag(post_id=post.id, tag_id=tag.id))
+            if post.id not in linked:
+                db.session.add(PostTag(post_id=post.id, tag_id=tag.id))
         db.session.commit()
         return tag
 
@@ -927,15 +935,12 @@ class SeamTests(unittest.TestCase):
     def test_stub_functions_raise_not_implemented(self):
         from app.agents.drafting import agents_tick
         from app.feed.for_you import for_you_job
-        from app.feed.tags import backfill_tags
-        from app.feed.trending import trending_job
         from app.practice.jobs import practice_job
         from app.practice.rooms import sweep_idle
         from app.practice.scoring import score_pending
         calls = [
-            trending_job, for_you_job,
-            agents_tick, practice_job, sweep_idle, score_pending,
-            backfill_tags]
+            for_you_job, agents_tick,
+            practice_job, sweep_idle, score_pending]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()

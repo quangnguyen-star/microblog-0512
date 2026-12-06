@@ -505,6 +505,13 @@ def watch_moderation(session, flush_context):
 
 
 def pause_before_commit(session):
+    """Pause the agents of the posts the commit's own changes reported or
+    removed. before_commit runs before the commit's flush, so the pending
+    Report and Decision rows are flushed here first: watch_moderation only
+    sees a row once it has been flushed, and a caller that commits without an
+    earlier flush or query would otherwise not be checked until the next
+    commit."""
+    session.flush()
     post_ids = session.info.pop('agent_check_post_ids', None)
     if not post_ids:
         return
