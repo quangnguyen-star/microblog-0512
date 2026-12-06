@@ -102,6 +102,8 @@ def create_app(config_class=None):
     start_events_scheduler(app)
     from app.messaging.retention import start_purge_scheduler
     start_purge_scheduler(app)
+    from app.moderation.scoring import start_scoring_scheduler
+    start_scoring_scheduler(app)
 
     return app
 

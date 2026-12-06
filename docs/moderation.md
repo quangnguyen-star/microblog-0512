@@ -2,6 +2,8 @@
 
 Readers can report a post, moderators decide on the reports, and an author can appeal a removal. Most steps leave an audit row, and the ones that matter to a user also send a notice. The `audit_log` and `notice` tables are the exact record of what was written, and the two tables below list which step writes which. The workflow lives in `app/moderation/`. The web pages and the JSON API are thin callers of its services, which raise `ModerationError(status, message)` for a refusal. The web routes turn it into a 403, a 404 or a flash message, and the API turns it into `error_response(status, message)`.
 
+The AI scoring assistant that suggests an action for each reported post is described in `docs/ai-moderation.md`.
+
 ## Roles and workflow
 
 There are three kinds of user. A reader can report posts, appeal the removal of their own posts and read their own notices. A moderator (`User.is_moderator`) can also work the queue and review appeals. An admin (`User.is_admin`) can do everything a moderator can, and in addition grants and revokes the moderator role, reads the audit log, decides escalated reports, and is told when a report is overdue. `User.can_moderate()` is true for both a moderator and an admin.

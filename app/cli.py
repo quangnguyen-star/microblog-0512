@@ -5,6 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
 from app.messaging.retention import purge_messages
+from app.moderation.scoring import run_scoring_tick
 from app.moderation.sweep import run_sweep
 
 bp = Blueprint('cli', __name__, cli_group=None)
@@ -104,4 +105,11 @@ def purge_messages_command():
     """Purge direct messages past the retention period and the empty
     conversations they leave."""
     for name, count in purge_messages().items():
+        click.echo(f'{name}: {count}')
+
+
+@bp.cli.command('moderation-score')
+def moderation_score():
+    """Run the AI scoring assistant once over the reported posts."""
+    for name, count in run_scoring_tick().items():
         click.echo(f'{name}: {count}')
