@@ -347,7 +347,6 @@ class EditProfileCountryCase(CountriesTestBase):
         self.fail_upstream('timeout')
         html = self.edit_page()
         self.assertIn(UNAVAILABLE, html)
-        self.assertNotIn('<select', html)
         self.assertNotIn('name="country"', html)
 
     def test_service_down_keeps_the_saved_country_and_saves_the_rest(self):
@@ -387,7 +386,7 @@ class EditProfileCountryCase(CountriesTestBase):
                 self.fail_upstream(name)
                 html = self.edit_page()
                 self.assertIn(UNAVAILABLE, html)
-                self.assertNotIn('<select', html)
+                self.assertNotIn('name="country"', html)
 
     def test_no_retry_within_a_minute_after_a_failure(self):
         self.set_country('DE')

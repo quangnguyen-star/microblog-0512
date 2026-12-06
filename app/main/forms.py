@@ -10,6 +10,7 @@ from app import db
 from app.events.posts import event_choices
 from app.events.service import linkable_events
 from app.gifs import is_giphy_url
+from app.messaging.rules import PRIVACY_CHOICES
 from app.models import User
 from app.moderation.rules import REASON_LABELS, REPORT_REASONS
 
@@ -24,18 +25,29 @@ def normalize_newlines(value):
     return value.replace('\r\n', '\n') if isinstance(value, str) else value
 
 
+PRIVACY_LABELS = {
+    'follow_back': _l('Everyone I follow back'),
+    'nobody': _l('Nobody'),
+}
+
+
 class EditProfileForm(FlaskForm):
     username = StringField(_l('Username'), validators=[DataRequired()],
                            filters=[strip_whitespace])
     about_me = TextAreaField(_l('About me'),
                              validators=[Length(min=0, max=140)])
     country = SelectField(_l('Country'))
+    message_privacy = SelectField(
+        _l('Who can message me'),
+        choices=[(value, PRIVACY_LABELS[value]) for value in PRIVACY_CHOICES])
     submit = SubmitField(_l('Submit'))
 
     def __init__(self, original_username, *args, countries=None,
-                 saved_country=None, **kwargs):
-        # A submission without a country field keeps the saved one.
+                 saved_country=None, saved_privacy=None, **kwargs):
+        # A submission without a country or privacy field keeps the saved one.
         kwargs.setdefault('country', saved_country or '')
+        kwargs.setdefault('message_privacy',
+                          saved_privacy or 'follow_back')
         super().__init__(*args, **kwargs)
         self.original_username = original_username
         if countries is None:

@@ -187,12 +187,14 @@ def user_popup(username):
 def edit_profile():
     countries = get_countries()
     form = EditProfileForm(current_user.username, countries=countries,
-                           saved_country=current_user.country)
+                           saved_country=current_user.country,
+                           saved_privacy=current_user.message_privacy)
     if form.validate_on_submit():
         current_user.username = form.username.data
         current_user.about_me = form.about_me.data
         if countries is not None:
             current_user.country = form.country.data or None
+        current_user.message_privacy = form.message_privacy.data
         db.session.commit()
         flash(_('Your changes have been saved.'))
         return redirect(url_for('main.edit_profile'))

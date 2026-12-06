@@ -25,6 +25,13 @@
             {%- endfor %}
         </div>
         {% endif %}
+        <div class="mb-3">
+            {{ form.message_privacy.label(class='form-label') }}
+            {{ form.message_privacy(class='form-select' + (' is-invalid' if form.message_privacy.errors else '')) }}
+            {%- for error in form.message_privacy.errors %}
+            <div class="invalid-feedback">{{ error }}</div>
+            {%- endfor %}
+        </div>
         {{ wtf.form_field(form.submit) }}
     </form>
 {% endblock %}
