@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.events') }}">{{ _('All events') }}</a></p>
+    <h1>{{ event.title }}</h1>
+    <p><span class="badge text-bg-secondary fs-6" data-testid="event-status">{{ status_label }}</span></p>
+    {% if banner %}
+    <div class="alert alert-warning" role="status" data-testid="event-banner">{{ banner }}</div>
+    {% endif %}
+
+    <dl class="row">
+        <dt class="col-sm-3">{{ _('When') }}</dt>
+        <dd class="col-sm-9" data-testid="event-when">{{ when }}</dd>
+        <dt class="col-sm-3">{{ _('Place') }}</dt>
+        <dd class="col-sm-9" data-testid="event-place">{{ event.place }}</dd>
+        {% if country %}
+        <dt class="col-sm-3">{{ _('Country') }}</dt>
+        <dd class="col-sm-9" data-testid="event-country">{{ country }}</dd>
+        {% endif %}
+        <dt class="col-sm-3">{{ _('Host') }}</dt>
+        <dd class="col-sm-9"><a href="{{ url_for('main.user', username=event.creator.username) }}" data-testid="event-host">{{ event.creator.username }}</a></dd>
+        {% if cohosts %}
+        <dt class="col-sm-3">{{ _('Co-hosts') }}</dt>
+        <dd class="col-sm-9">
+            <ul class="list-inline mb-0" data-testid="event-cohosts">
+                {% for cohost in cohosts %}
+                <li class="list-inline-item" data-testid="event-cohost-{{ cohost.id }}"><a href="{{ url_for('main.user', username=cohost.username) }}">{{ cohost.username }}</a></li>
+                {% endfor %}
+            </ul>
+        </dd>
+        {% endif %}
+    </dl>
+    {% if holiday %}
+    <p class="text-body-secondary" data-testid="event-holiday">{{ holiday }}</p>
+    {% endif %}
+    {% if event.description %}
+    <p class="text-break" style="white-space: pre-line;" data-testid="event-description">{{ event.description }}</p>
+    {% endif %}
+
+    <div class="mb-4">
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.event_ics', event_id=event.id) }}" data-testid="add-to-calendar">{{ _('Add to calendar') }}</a>
+        {% if can_edit %}
+        <a class="btn btn-outline-primary" href="{{ url_for('main.event_edit', event_id=event.id) }}" data-testid="event-edit">{{ _('Edit event') }}</a>
+        {% endif %}
+        {% if can_publish %}
+        <form class="d-inline" method="post" action="{{ url_for('main.event_publish', event_id=event.id) }}">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-primary" data-testid="event-publish">{{ _('Publish event') }}</button>
+        </form>
+        {% endif %}
+        {% if can_cancel %}
+        <form class="d-inline" method="post" action="{{ url_for('main.event_cancel', event_id=event.id) }}">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger" data-testid="event-cancel">{{ _('Cancel event') }}</button>
+        </form>
+        {% endif %}
+        {% if can_delete %}
+        <form class="d-inline" method="post" action="{{ url_for('main.event_delete', event_id=event.id) }}">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger" data-testid="event-delete">{{ _('Delete event') }}</button>
+        </form>
+        {% endif %}
+    </div>
+
+    <h2 class="h4">{{ _('Answers') }}</h2>
+    <ul class="list-inline">
+        <li class="list-inline-item">{{ _('Going') }}: <span data-testid="count-going">{{ counts.going }}</span></li>
+        <li class="list-inline-item">{{ _('Maybe') }}: <span data-testid="count-maybe">{{ counts.maybe }}</span></li>
+        <li class="list-inline-item">{{ _('Not going') }}: <span data-testid="count-not_going">{{ counts.not_going }}</span></li>
+        <li class="list-inline-item">{{ _('Waitlist') }}: <span data-testid="count-waitlist">{{ counts.waitlist }}</span></li>
+    </ul>
+    <p data-testid="my-rsvp">{{ answer_text }}</p>
+    {% if can_answer %}
+    <form class="mb-4" method="post" action="{{ url_for('main.event_rsvp', event_id=event.id) }}">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <div class="btn-group" role="group" aria-label="{{ _('Your answer') }}">
+            <button type="submit" name="status" value="going" class="btn {{ 'btn-primary' if answer_status in ('going', 'waitlist') else 'btn-outline-primary' }}" data-testid="rsvp-going">{{ _('Going') }}</button>
+            <button type="submit" name="status" value="maybe" class="btn {{ 'btn-primary' if answer_status == 'maybe' else 'btn-outline-primary' }}" data-testid="rsvp-maybe">{{ _('Maybe') }}</button>
+            <button type="submit" name="status" value="not_going" class="btn {{ 'btn-primary' if answer_status == 'not_going' else 'btn-outline-primary' }}" data-testid="rsvp-not_going">{{ _('Not going') }}</button>
+        </div>
+    </form>
+    {% endif %}
+
+    <h2 class="h4">{{ _('Who is going') }}</h2>
+    <div data-testid="going-list">
+        {% if going %}
+        <ul class="list-unstyled">
+            {% for user in going %}
+            <li data-testid="going-user-{{ user.id }}"><a href="{{ url_for('main.user', username=user.username) }}">{{ user.username }}</a></li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p data-testid="going-empty">{{ _('Nobody yet.') }}</p>
+        {% endif %}
+    </div>
+{% endblock %}

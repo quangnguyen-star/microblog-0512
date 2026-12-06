@@ -9,7 +9,6 @@ import unittest
 from unittest import mock
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
-from flask import url_for
 from flask_migrate import upgrade, downgrade
 import sqlalchemy as sa
 from app import create_app, db
@@ -1693,17 +1692,6 @@ class EventNoticeTextCase(unittest.TestCase):
                 sa.event.remove(db.engine, 'before_cursor_execute', record)
         self.assertEqual(
             [s for s in statements if re.search(r'FROM event(\s|$)', s)], [])
-
-    def test_the_stub_pages_exist_and_answer_501(self):
-        with self.app.test_request_context():
-            self.assertEqual(url_for('main.events'), '/events')
-            self.assertEqual(url_for('main.event_page', event_id=7),
-                             '/events/7')
-            self.assertEqual(url_for('main.event_edit', event_id=7),
-                             '/events/7/edit')
-        for url in ('/events', '/events/7', '/events/7/edit'):
-            self.assertEqual(self.client.get(url).status_code, 501, url)
-        self.assertEqual(self.client.post('/events/7/edit').status_code, 501)
 
     def test_the_stub_pages_need_a_signed_in_user(self):
         anonymous = self.app.test_client()
