@@ -1304,8 +1304,9 @@ class SignalApiTests(ApiCase):
         token = self.poll(room_id, 'bob')['token']
         self.relay(room_id, 'bob', kind='candidate', payload={'c': 1},
                    token=token)
+        wrong = 'not-a-join-token'
         self.relay(room_id, 'bob', status=403, kind='candidate',
-                   payload={'c': 1}, token='nonsense')
+                   payload={'c': 1}, token=wrong)
 
     def test_a_token_that_is_not_the_callers_is_a_403(self):
         room_id = self.start('bob', 'carol')
