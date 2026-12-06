@@ -1,0 +1,3665 @@
+{
+  "_about": "QA suite for the reports, moderation and appeals epic (M0N-53). Starting data comes from bin/qa-seed (rows and ids keyed mo_*), made through the app's own report, decision, appeal and sweep services. Signed-in scenarios run as the QA role users bin/qa-mint.py signs in: moderator (removes and warns), mod2 (reviews appeals), admin, reporter and one author per profile or inbox (authrev, authrem, authout, blocked, notified); their rows are made once per QA run and put back (the appeal deleted, the notices unread) when a later seed call of the same run finds them. API scenarios sign in with the generated password of a persona bin/qa-seed prints. Card keys M0N-56..M0N-64 follow the plan order C2..C10. Scenarios run one at a time (parallelism 1) because the role users are shared. The 15-minute timer itself cannot be watched by QA: the seed runs the overdue check twice and the scenario reads the result.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-53-reports-moderation",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-53-reports-moderation",
+    "email": "qa+m0n-53-reports-moderation@example.com",
+    "tag": "QA RUN m0n-53-reports-moderation"
+  },
+  "scenarios": [
+    {
+      "name": "A signed-in user reports a post that already has two open reports and it leaves Home and the author's profile at once",
+      "tags": [
+        "M0N-56",
+        "M0N-62",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.4",
+        "report-web"
+      ],
+      "session": "reporter",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, which lists the post of the author the reporter follows",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the post is on Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W1_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the report page from the Report link on the post",
+          "target": {
+            "by": "testid",
+            "name": "report-post-{{secret:QA_SEED_MO_W1_POST_ID}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report page of the post opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/post/{{secret:QA_SEED_MO_W1_POST_ID}}/report"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the reason harassment",
+          "target": {
+            "by": "label",
+            "name": "Reason",
+            "exact": true
+          },
+          "value": "harassment"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "add a note tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Note (optional)",
+            "exact": true
+          },
+          "value": "QA {{run_id}} report note"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the report: it is the third open report on the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Send report",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the report was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your report was sent",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is gone from Home at once",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W1_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile",
+          "url": "/user/{{secret:QA_SEED_MO_W1_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is gone from the profile",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W1_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server no longer finds the post visible: it answers 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W1_POST_ID}}/report",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "An author whose post has three open reports sees it marked Hidden while under review, and never who reported it",
+      "tags": [
+        "M0N-62",
+        "M0N-56",
+        "AC-1",
+        "AC-1.3",
+        "AC-1.5",
+        "hidden-pending"
+      ],
+      "session": "authrev",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREV}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the author still sees their own post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W2_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is marked Hidden while under review",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Hidden while under review",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no reporter's username is shown on the profile",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W2_REP_PREFIX}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Home from the navigation",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Home",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/index"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is not on Home",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W2_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore from the navigation",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is not on Explore",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W2_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the author",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREV}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reports a post with a reason and a note; own posts, long notes and a second report are refused",
+      "tags": [
+        "M0N-56",
+        "M0N-64",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.2",
+        "AC-8",
+        "AC-8.1",
+        "report-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the reporter notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the reporter",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_A1_USERNAME}}:{{secret:QA_SEED_MO_A1_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the reporter gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report the user's own post: refused",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A1_OWN_POST_ID}}/report",
+          "status": 403,
+          "body": {
+            "reason": "spam"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a report whose note is 301 characters",
+          "expr": "{reason: \"spam\", note: ([range(301) | \"x\"] | join(\"\"))}",
+          "capture": {
+            "long_note_body": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report another user's post with a 301-character note: refused",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A1_POST_ID}}/report",
+          "status": 400,
+          "body_capture": "long_note_body",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report the post with a reason and a note",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A1_POST_ID}}/report",
+          "status": 201,
+          "body": {
+            "reason": "harassment",
+            "note": "QA {{run_id}} report note"
+          },
+          "capture": {
+            "report_post": "$.post_id",
+            "report_reason": "$.reason",
+            "report_status": "$.status",
+            "report_note": "$.note"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report is on the post that was reported",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_post",
+            "value": "{{secret:QA_SEED_MO_A1_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report keeps the reason",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_reason",
+            "value": "harassment"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new report is open",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_status",
+            "value": "open"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report keeps the note",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_note",
+            "value": "QA {{run_id}} report note"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report the same post a second time: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A1_POST_ID}}/report",
+          "status": 409,
+          "body": {
+            "reason": "spam"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin makes a user a moderator and removes the role from another from the user list, and the audit log shows it",
+      "tags": [
+        "M0N-60",
+        "AC-2",
+        "AC-2.1",
+        "AC-6",
+        "AC-6.1",
+        "roles"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user list",
+          "url": "/users"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the admin reached the user list",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/users"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user to promote has a Make moderator button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "make-moderator-{{secret:QA_SEED_MO_W3_GRANT_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "make the user a moderator",
+          "target": {
+            "by": "testid",
+            "name": "make-moderator-{{secret:QA_SEED_MO_W3_GRANT_ID}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user now has a Remove moderator button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "remove-moderator-{{secret:QA_SEED_MO_W3_GRANT_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "remove the role from the seeded moderator",
+          "target": {
+            "by": "testid",
+            "name": "remove-moderator-{{secret:QA_SEED_MO_W3_REVOKE_ID}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "that user is offered Make moderator again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "make-moderator-{{secret:QA_SEED_MO_W3_REVOKE_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log filtered to role grants",
+          "url": "/audit?action=moderator_granted"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the grant is logged with the user it was for",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W3_GRANT_USERNAME}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log filtered to role removals",
+          "url": "/audit?action=moderator_revoked"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the removal is logged with the user it was for",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W3_REVOKE_USERNAME}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the audit log for the admin",
+          "method": "GET",
+          "api_path": "/audit?action=moderator_revoked",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator opens the Moderation page and finds the reported posts, with the overdue one marked",
+      "tags": [
+        "M0N-63",
+        "M0N-56",
+        "AC-2",
+        "AC-2.2",
+        "moderation-page"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the Moderation page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-moderation",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator reached the page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with reports 60 hours old has a row",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_Q_OLD_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with a report 2 hours old has a row",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_Q_NEW_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the row past the 48-hour target is marked Overdue",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-overdue-{{secret:QA_SEED_MO_Q_OLD_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the row inside the target is not marked Overdue",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-overdue-{{secret:QA_SEED_MO_Q_NEW_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Moderation page for the moderator",
+          "method": "GET",
+          "api_path": "/moderation",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator signs in to the API and reads the queue: one row per post, overdue first, oldest first, with reasons and counts, and no post escalated to the admins",
+      "tags": [
+        "M0N-56",
+        "M0N-64",
+        "M0N-58",
+        "AC-2",
+        "AC-2.2",
+        "AC-2.3",
+        "AC-8",
+        "AC-8.2",
+        "AC-10",
+        "AC-10.2",
+        "queue-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the moderator notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the moderator",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_Q_USERNAME}}:{{secret:QA_SEED_MO_Q_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the moderator gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the moderation queue",
+          "method": "GET",
+          "api_path": "/api/moderation/queue?per_page=100",
+          "status": 200,
+          "capture": {
+            "queue": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "are the three posts in the queue, oldest first",
+          "expr": "([.[] | .post_id]) as $ids | [(\"{{secret:QA_SEED_MO_Q_OLD_ID}}\" | tonumber), (\"{{secret:QA_SEED_MO_Q_MID_ID}}\" | tonumber), (\"{{secret:QA_SEED_MO_Q_NEW_ID}}\" | tonumber)] | map(. as $p | $ids | index($p)) | ((all(. != null)) and (. == sort)) | tostring",
+          "capture": {
+            "queue_order": "$"
+          },
+          "from_capture": "queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the posts are listed oldest first, the overdue one first",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "queue_order",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the oldest post: one row, overdue, two reports, both reasons, the oldest report 60 hours old",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_Q_OLD_ID}}\" | tonumber))] | \"\\(length) \\(.[0].overdue) \\(.[0].report_count) \\((.[0].reasons // {}) | keys | sort | join(\",\")) \\(.[0].age_hours >= 60 and .[0].age_hours < 72)\"",
+          "capture": {
+            "old_row": "$"
+          },
+          "from_capture": "queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one overdue row with two reports, their reasons and the age of the oldest report",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "old_row",
+            "value": "1 true 2 harassment,spam true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the newest post: one row, not overdue, one report",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_Q_NEW_ID}}\" | tonumber))] | \"\\(length) \\(.[0].overdue) \\(.[0].report_count)\"",
+          "capture": {
+            "new_row": "$"
+          },
+          "from_capture": "queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one row that is not overdue, with one report",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "new_row",
+            "value": "1 false 1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many rows the queue holds for the post escalated at 100 hours",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_S_ESCALATED_ID}}\" | tonumber))] | length | tostring",
+          "from_capture": "queue",
+          "capture": {
+            "escalated_rows": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a moderator who is not an admin does not see the escalated post: only the admins' queue holds it",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "escalated_rows",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who is not a moderator is refused the Moderation page and is not offered it",
+      "tags": [
+        "M0N-63",
+        "AC-2",
+        "AC-2.4",
+        "moderation-refused"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: Home opened signed in",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/index"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation does not offer Moderation",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Moderation",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation does not offer the audit log",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Audit log",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation offers Transparency to everyone",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Transparency",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the transparency page",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Transparency",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the transparency page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/transparency"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a normal user asks for the Moderation page: refused",
+          "method": "GET",
+          "api_path": "/moderation",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a normal user asks for a decision page: refused",
+          "method": "GET",
+          "api_path": "/moderation/post/{{secret:QA_SEED_MO_Q_NEW_ID}}",
+          "status": 403
+        }
+      ]
+    },
+    {
+      "name": "A moderator dismisses the reports on a hidden post and it is shown again",
+      "tags": [
+        "M0N-56",
+        "M0N-63",
+        "AC-3",
+        "AC-3.1",
+        "decide-dismiss"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile",
+          "url": "/user/{{secret:QA_SEED_MO_W6_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the post is hidden while its reports are open",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W6_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server does not find the post visible: 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W6_POST_ID}}/report",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page of the post",
+          "url": "/moderation/post/{{secret:QA_SEED_MO_W6_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator reached the decision page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/post/{{secret:QA_SEED_MO_W6_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Dismiss reports",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "dismiss"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision for all the open reports at once",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision was recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has left the queue: its reports are closed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_W6_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_MO_W6_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is shown again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W6_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server finds the post visible again: 200",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W6_POST_ID}}/report",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator removes a reported post with a reason and a note and it is hidden for everyone",
+      "tags": [
+        "M0N-56",
+        "M0N-63",
+        "AC-3",
+        "AC-3.2",
+        "decide-remove"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "precondition: the server finds the reported post visible: 200",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W7_POST_ID}}/report",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page of the post",
+          "url": "/moderation/post/{{secret:QA_SEED_MO_W7_POST_ID}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Remove post",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "remove"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the removal reason spam",
+          "target": {
+            "by": "label",
+            "name": "Removal reason",
+            "exact": true
+          },
+          "value": "spam"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "add a removal note tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Removal note (optional)",
+            "exact": true
+          },
+          "value": "QA {{run_id}} removal note"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision was recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision sent the moderator back to the Moderation queue",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has left the queue: its reports are closed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_W7_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_MO_W7_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is hidden for everyone else",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W7_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server no longer finds the post visible: 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W7_POST_ID}}/report",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "A moderator warns the author of a reported post: the post stays and the report leaves the queue",
+      "tags": [
+        "M0N-56",
+        "M0N-63",
+        "AC-3",
+        "AC-3.3",
+        "decide-warn"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile",
+          "url": "/user/{{secret:QA_SEED_MO_W8_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the reported post is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W8_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page of the post",
+          "url": "/moderation/post/{{secret:QA_SEED_MO_W8_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator reached the decision page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/post/{{secret:QA_SEED_MO_W8_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Warn author",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "warn"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision was recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision sent the moderator back to the Moderation queue",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post's reports are decided: it has no row any more",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_W8_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_MO_W8_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post stays",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W8_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server still finds the post visible: 200",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W8_POST_ID}}/report",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator signs in to the API and decides; a second decision, a post with no open reports and their own post are refused",
+      "tags": [
+        "M0N-56",
+        "M0N-64",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.4",
+        "AC-8",
+        "AC-8.2",
+        "AC-9",
+        "AC-9.1",
+        "decide-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the moderator notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the moderator",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_D_USERNAME}}:{{secret:QA_SEED_MO_D_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the moderator gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "dismiss the three open reports of the hidden post",
+          "method": "POST",
+          "api_path": "/api/moderation/posts/{{secret:QA_SEED_MO_D_HIDDEN_ID}}/decision",
+          "status": 200,
+          "body": {
+            "action": "dismiss"
+          },
+          "capture": {
+            "post_status": "$.post_status",
+            "closed": "$.reports_closed"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the dismissed post is visible again",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_status",
+            "value": "visible"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "all three open reports were closed at once",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "closed",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "decide on the same reports a second time: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/moderation/posts/{{secret:QA_SEED_MO_D_HIDDEN_ID}}/decision",
+          "status": 409,
+          "body": {
+            "action": "dismiss"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "decide on a post with no open reports: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/moderation/posts/{{secret:QA_SEED_MO_D_CLEAN_ID}}/decision",
+          "status": 409,
+          "body": {
+            "action": "dismiss"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "decide on reports about the moderator's own post: refused",
+          "method": "POST",
+          "api_path": "/api/moderation/posts/{{secret:QA_SEED_MO_D_OWN_ID}}/decision",
+          "status": 403,
+          "body": {
+            "action": "dismiss"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user with three warnings in 30 days cannot post, and the post box says until when",
+      "tags": [
+        "M0N-62",
+        "M0N-56",
+        "AC-3",
+        "AC-3.5",
+        "posting-blocked"
+      ],
+      "session": "blocked",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home as the warned user",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post box is replaced by a notice that posting is blocked",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "posting-blocked",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notice says until when posting is blocked",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You cannot post until",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "there is no post box to write in",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "label",
+              "name": "Say something",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the notifications page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-notifications",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notifications page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/inbox"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user was told posting is blocked, and until when",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You cannot post until",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user was told about the warnings",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You received a warning about your post.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the notifications page",
+          "method": "GET",
+          "api_path": "/inbox",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The author of a removed post sees the reason and the note, appeals once, and the appeal shows on the post",
+      "tags": [
+        "M0N-57",
+        "M0N-62",
+        "AC-3",
+        "AC-3.2",
+        "AC-4",
+        "AC-4.1",
+        "AC-4.5",
+        "appeal-web"
+      ],
+      "session": "authrem",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREM}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the author sees the removal note",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W9_NOTE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the author sees the removal reason",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Reason: Harassment",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write the appeal note",
+          "target": {
+            "by": "label",
+            "name": "Appeal note",
+            "exact": true
+          },
+          "value": "QA {{run_id}} appeal note"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the appeal",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Appeal removal",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the appeal was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your appeal was sent.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "after the page said the appeal was sent, the author is back on their profile: a refused appeal goes to Home instead",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREM}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal's status shows on the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Appeal: open",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal form is gone: a removal is appealed once",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Appeal removal",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile again",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREM}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal's status is still on the post after a fresh page load",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "appeal-status-{{secret:QA_SEED_MO_W9_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the author",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL_AUTHREM}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The author of a removed post signs in to the API and appeals once; a long note, a second appeal, a post that is not removed and one past 7 days are refused",
+      "tags": [
+        "M0N-57",
+        "M0N-64",
+        "AC-4",
+        "AC-4.1",
+        "AC-8",
+        "AC-8.3",
+        "AC-9",
+        "AC-9.2",
+        "AC-9.3",
+        "appeal-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the author notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the author",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_A5_USERNAME}}:{{secret:QA_SEED_MO_A5_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the author gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build an appeal whose note is 501 characters",
+          "expr": "{note: ([range(501) | \"x\"] | join(\"\"))}",
+          "capture": {
+            "long_appeal": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal with a 501-character note: refused",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A5_REMOVED2_ID}}/appeal",
+          "status": 400,
+          "body_capture": "long_appeal",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal the removal with a note",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A5_REMOVED_ID}}/appeal",
+          "status": 201,
+          "body": {
+            "note": "QA {{run_id}} appeal note"
+          },
+          "capture": {
+            "appeal_post": "$.post_id",
+            "appeal_status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal is on the removed post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "appeal_post",
+            "value": "{{secret:QA_SEED_MO_A5_REMOVED_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new appeal is open",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "appeal_status",
+            "value": "open"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal the same removal a second time: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A5_REMOVED_ID}}/appeal",
+          "status": 409,
+          "body": {
+            "note": "QA {{run_id}} second appeal"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal a post that is not removed: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A5_VISIBLE_ID}}/appeal",
+          "status": 409,
+          "body": {
+            "note": "QA {{run_id}} appeal"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal a removal that is 8 days old: refused with a conflict",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A5_OLD_ID}}/appeal",
+          "status": 409,
+          "body": {
+            "note": "QA {{run_id}} late appeal"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The moderator who removed a post is refused the review of its appeal",
+      "tags": [
+        "M0N-57",
+        "M0N-63",
+        "AC-4",
+        "AC-4.2",
+        "appeal-remover"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the remover asks for the appeal of their own removal: refused",
+          "method": "GET",
+          "api_path": "/moderation/appeal/{{secret:QA_SEED_MO_W11_APPEAL_ID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the remover tries to restore the post on appeal: refused",
+          "method": "POST",
+          "api_path": "/moderation/appeal/{{secret:QA_SEED_MO_W11_APPEAL_ID}}",
+          "status": 403,
+          "body": {
+            "outcome": "restore"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the appeal page",
+          "url": "/moderation/appeal/{{secret:QA_SEED_MO_W11_APPEAL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the remover opened the appeal page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/appeal/{{secret:QA_SEED_MO_W11_APPEAL_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page offers no Restore",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Restore post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page offers no Uphold",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Uphold removal",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Moderation page",
+          "url": "/moderation"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal is not listed for the remover",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "appeal-row-{{secret:QA_SEED_MO_W11_APPEAL_ID}}",
+              "exact": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A different moderator restores a removed post on appeal and it is shown again",
+      "tags": [
+        "M0N-57",
+        "M0N-63",
+        "AC-4",
+        "AC-4.3",
+        "appeal-restore"
+      ],
+      "session": "mod2",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile",
+          "url": "/user/{{secret:QA_SEED_MO_W12_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the removed post is hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W12_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server does not find the post visible: 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W12_POST_ID}}/report",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the appeal page",
+          "url": "/moderation/appeal/{{secret:QA_SEED_MO_W12_APPEAL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator opened the appeal page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/appeal/{{secret:QA_SEED_MO_W12_APPEAL_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page offers Restore post to a moderator who did not remove the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Restore post",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "restore the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Restore post",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the appeal was decided",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Appeal decided.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_MO_W12_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is shown again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W12_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server finds the post visible again: 200",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W12_POST_ID}}/report",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A different moderator upholds the removal on appeal and it is final",
+      "tags": [
+        "M0N-57",
+        "M0N-63",
+        "AC-4",
+        "AC-4.4",
+        "appeal-uphold"
+      ],
+      "session": "mod2",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "precondition: the server does not find the removed post visible: 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W13_POST_ID}}/report",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the appeal page",
+          "url": "/moderation/appeal/{{secret:QA_SEED_MO_W13_APPEAL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page offers Uphold removal",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Uphold removal",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "uphold the removal",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Uphold removal",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the appeal was decided",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Appeal decided.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision sent the moderator back to the Moderation queue",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_MO_W13_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post stays hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W13_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server still does not find the post visible: 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_MO_W13_POST_ID}}/report",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the appeal page again",
+          "url": "/moderation/appeal/{{secret:QA_SEED_MO_W13_APPEAL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal is closed: the removal stands",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "appeal-closed",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decided appeal offers no decision: it is final",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Uphold removal",
+              "exact": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The author of a removed post whose appeal was upheld sees the outcome on the post and cannot appeal again",
+      "tags": [
+        "M0N-57",
+        "M0N-62",
+        "AC-4",
+        "AC-4.4",
+        "AC-4.5",
+        "appeal-outcome"
+      ],
+      "session": "authout",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL_AUTHOUT}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the author sees their removed post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W14_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal's outcome shows on the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Appeal: upheld",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post offers no new appeal",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Appeal removal",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open Explore from the navigation",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Explore",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Explore opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/explore"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the removed post is not on Explore",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_W14_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the profile for the author",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL_AUTHOUT}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user sees the number of unread notifications on the navigation bar, reads them on the notifications page, and the badge clears",
+      "tags": [
+        "M0N-61",
+        "M0N-63",
+        "AC-5",
+        "AC-5.1",
+        "inbox-badge"
+      ],
+      "session": "notified",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation shows the unread count next to Notifications",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Notifications {{secret:QA_SEED_MO_W15_UNREAD}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the notifications page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-notifications",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notifications page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/inbox"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list tells the user a post was removed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your post was removed.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list tells the user they were warned",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You received a warning about your post.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home again",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notices were read: the count is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "nav-notice-count",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the notifications page",
+          "method": "GET",
+          "api_path": "/inbox",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An author signs in to the API and reads their notifications: removal, restore, upheld, warnings, block and unblock",
+      "tags": [
+        "M0N-61",
+        "M0N-64",
+        "M0N-56",
+        "M0N-57",
+        "AC-3",
+        "AC-3.3",
+        "AC-4",
+        "AC-4.3",
+        "AC-5",
+        "AC-5.2",
+        "AC-8",
+        "AC-8.4",
+        "notices-author"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the author notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the author",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_A7_USERNAME}}:{{secret:QA_SEED_MO_A7_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the author gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the user's notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "status": 200,
+          "capture": {
+            "notices": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "which kinds of notice are missing",
+          "expr": "([\"post_removed\", \"post_restored\", \"appeal_upheld\", \"user_warned\", \"posting_blocked\", \"posting_unblocked\"] - ([.[] | .kind])) | length | tostring",
+          "capture": {
+            "missing_kinds": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user was told of every removal, restore, upheld appeal, warning, block and unblock",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "missing_kinds",
+            "value": "0"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many warnings the user was told of",
+          "expr": "[.[] | select(.kind == \"user_warned\")] | length | tostring",
+          "capture": {
+            "warned": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "three warnings: restoring a post added none",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "warned",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many times posting was blocked",
+          "expr": "[.[] | select(.kind == \"posting_blocked\")] | length | tostring",
+          "capture": {
+            "blocked": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "posting was blocked once",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "blocked",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "are the notices still unread after reading them",
+          "expr": "[.[] | select(.read == false)] | length > 0 | tostring",
+          "capture": {
+            "unread": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "reading the list through the API does not mark it read",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unread",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A reporter signs in to the API and is told only \"action taken\" or \"no action\" about the reports they made",
+      "tags": [
+        "M0N-61",
+        "M0N-56",
+        "M0N-64",
+        "AC-5",
+        "AC-5.3",
+        "notices-reporter"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the reporter notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the reporter",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_A8_USERNAME}}:{{secret:QA_SEED_MO_A8_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the reporter gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the reporter's notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "status": 200,
+          "capture": {
+            "notices": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "is there a notice saying action was taken on the removed post",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_A8_ACTIONED_ID}}\" | tonumber))] | map(tojson | ascii_downcase | split(\"_\") | join(\" \")) | any(contains(\"action taken\") or contains(\"actioned\")) | tostring",
+          "capture": {
+            "action_taken": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reporter was told action was taken",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "action_taken",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "is there a notice saying no action was taken on the dismissed post",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_A8_DISMISSED_ID}}\" | tonumber))] | map(tojson | ascii_downcase | split(\"_\") | join(\" \")) | any(contains(\"no action\") or contains(\"dismissed\")) | tostring",
+          "capture": {
+            "no_action": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reporter was told no action was taken",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "no_action",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "does the notice give away the moderator's note or name",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_MO_A8_ACTIONED_ID}}\" | tonumber))] | map(tojson | ascii_downcase) | any(contains(\"{{secret:QA_SEED_MO_A8_NOTE}}\" | ascii_downcase) or contains(\"{{secret:QA_SEED_MO_A8_MODERATOR}}\" | ascii_downcase)) | tostring",
+          "capture": {
+            "leaks": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notice says nothing about the note or the moderator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "leaks",
+            "value": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin finds the report, decision, warning and appeal entries in the audit log with who made them, and cannot change the log",
+      "tags": [
+        "M0N-60",
+        "AC-6",
+        "AC-6.1",
+        "AC-6.3",
+        "audit-list"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log: the reporter's report entries",
+          "url": "/audit?moderator={{secret:QA_SEED_MO_AU_REPORTER}}&action=report_filed"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filter shows the reporter it was applied for",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Moderator",
+              "exact": true
+            },
+            "value": "{{secret:QA_SEED_MO_AU_REPORTER}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report entry shows who reported",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_REPORTER}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log: the moderator's removal decisions",
+          "url": "/audit?moderator={{secret:QA_SEED_MO_AU_MOD}}&action=decision_remove"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision entry shows who decided",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_MOD}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log: the moderator's warnings",
+          "url": "/audit?moderator={{secret:QA_SEED_MO_AU_MOD}}&action=warning_issued"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the warning entry shows who warned",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_MOD}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log: the author's appeal entries",
+          "url": "/audit?moderator={{secret:QA_SEED_MO_AU_AUTHOR}}&action=appeal_filed"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the appeal entry shows who appealed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_AUTHOR}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "try to add to the audit log: no such route",
+          "method": "POST",
+          "api_path": "/audit",
+          "status": 405
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "try to edit the audit log: no such route",
+          "method": "PUT",
+          "api_path": "/audit",
+          "status": 405
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "try to delete from the audit log: no such route",
+          "method": "DELETE",
+          "api_path": "/audit",
+          "status": 405
+        }
+      ]
+    },
+    {
+      "name": "An admin filters the audit log by moderator, action and date",
+      "tags": [
+        "M0N-60",
+        "AC-6",
+        "AC-6.2",
+        "audit-filter"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log",
+          "url": "/audit"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "filter by one moderator",
+          "target": {
+            "by": "label",
+            "name": "Moderator",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_MO_AU_MOD}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "filter by that moderator's own kind of action",
+          "target": {
+            "by": "label",
+            "name": "Action",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_MO_AU_DECISION_ACTION}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "apply the filters",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Filter",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form sent the chosen action: the address of the filtered log names it",
+          "expected": {
+            "kind": "url_contains",
+            "url": "action={{secret:QA_SEED_MO_AU_DECISION_ACTION}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page applied the chosen action to the log",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Action",
+              "exact": true
+            },
+            "value": "{{secret:QA_SEED_MO_AU_DECISION_ACTION}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the entries of that moderator and action are listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_MOD}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the other moderator's entries are not",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_MOD2}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "narrow the end date to a day before any entry",
+          "target": {
+            "by": "label",
+            "name": "To",
+            "exact": true
+          },
+          "value": "2000-01-01"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "apply the narrower range",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Filter",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no entry is that old: the date filter left them out",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_MOD}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the log filtered by moderator, action and date",
+          "method": "GET",
+          "api_path": "/audit?moderator={{secret:QA_SEED_MO_AU_MOD}}&action={{secret:QA_SEED_MO_AU_DECISION_ACTION}}&to=2000-01-01",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "Anyone can open the transparency page without signing in and read the month's reports by reason, decisions by outcome and time to a decision",
+      "tags": [
+        "M0N-59",
+        "AC-7",
+        "AC-7.1",
+        "AC-7.2",
+        "AC-7.3",
+        "transparency"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "nobody is signed in: the API refuses a visitor with no token",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the current month, which the page names its sections by",
+          "expr": "now | strftime(\"%Y-%m\")",
+          "from_capture": "refused",
+          "capture": {
+            "month": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the sign-in page as a signed-out visitor",
+          "url": "/auth/login"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the transparency page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-transparency",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page opened and did not send the visitor to sign in",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/transparency"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows its heading",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Transparency report",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month lists the reports received by reason",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "reports-spam-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month lists the decisions by outcome",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "decisions-remove-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month shows the share decided within 48 hours",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "within-target-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month shows the median time to a decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "median-hours-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the page with no session",
+          "method": "GET",
+          "api_path": "/transparency",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The transparency page shows the month's appeals received and restored, and no usernames or post text",
+      "tags": [
+        "M0N-59",
+        "AC-7",
+        "AC-7.4",
+        "AC-7.5",
+        "transparency-appeals"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "nobody is signed in: the API refuses a visitor with no token",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the current month, which the page names its sections by",
+          "expr": "now | strftime(\"%Y-%m\")",
+          "from_capture": "refused",
+          "capture": {
+            "month": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the sign-in page as a signed-out visitor",
+          "url": "/auth/login"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the transparency page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-transparency",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page opened and did not send the visitor to sign in",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/transparency"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month shows the appeals received",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "appeals-received-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the month shows how many appeals restored a post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "appeals-restored-{{month}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no author's username is shown",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_AUTHOR}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no post text is shown",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_MO_AU_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the page with no session",
+          "method": "GET",
+          "api_path": "/transparency",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A normal user signs in to the API and is refused the moderator-only and author-only calls, and reads an empty list of notifications",
+      "tags": [
+        "M0N-64",
+        "M0N-57",
+        "M0N-56",
+        "AC-8",
+        "AC-8.2",
+        "AC-8.3",
+        "AC-8.4",
+        "api-refused"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for a normal user notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of a normal user",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_A3_USERNAME}}:{{secret:QA_SEED_MO_A3_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a normal user gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the moderation queue: refused",
+          "method": "GET",
+          "api_path": "/api/moderation/queue",
+          "status": 403,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "decide on a reported post: refused",
+          "method": "POST",
+          "api_path": "/api/moderation/posts/{{secret:QA_SEED_MO_A3_REPORTED_ID}}/decision",
+          "status": 403,
+          "body": {
+            "action": "dismiss"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "appeal someone else's removal: refused",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_MO_A3_REMOVED_ID}}/appeal",
+          "status": 403,
+          "body": {
+            "note": "QA {{run_id}} appeal"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read their own notifications",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 200,
+          "capture": {
+            "mine": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many notifications the new user has",
+          "expr": "length | tostring",
+          "capture": {
+            "mine_count": "$"
+          },
+          "from_capture": "mine"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a user nothing happened to has none",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "mine_count",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API after the overdue check ran twice and finds one overdue notice per post and the 100-hour post escalated once",
+      "tags": [
+        "M0N-58",
+        "M0N-64",
+        "AC-10",
+        "AC-10.1",
+        "AC-10.2",
+        "AC-10.3",
+        "sweep"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the admin notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_MO_S_USERNAME}}:{{secret:QA_SEED_MO_S_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the admin's notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "status": 200,
+          "capture": {
+            "notices": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many overdue notices the admin has for the 60-hour post",
+          "expr": "[.[] | select(.kind == \"report_overdue\" and .post_id == (\"{{secret:QA_SEED_MO_S_OVERDUE_ID}}\" | tonumber))] | length | tostring",
+          "capture": {
+            "overdue_notices": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one overdue notice, though the check ran twice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "overdue_notices",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "how many overdue notices the admin has for the 100-hour post",
+          "expr": "[.[] | select(.kind == \"report_overdue\" and .post_id == (\"{{secret:QA_SEED_MO_S_ESCALATED_ID}}\" | tonumber))] | length | tostring",
+          "capture": {
+            "escalated_notices": "$"
+          },
+          "from_capture": "notices"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one overdue notice for the older post too",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "escalated_notices",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the admins' queue",
+          "method": "GET",
+          "api_path": "/api/moderation/queue?per_page=100",
+          "status": 200,
+          "capture": {
+            "queue": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the 100-hour post is escalated and the 2-hour post is not",
+          "expr": "([.[] | select(.post_id == (\"{{secret:QA_SEED_MO_S_ESCALATED_ID}}\" | tonumber))] | \"\\(length) \\(.[0].escalated)\") + \" / \" + ([.[] | select(.post_id == (\"{{secret:QA_SEED_MO_S_FRESH_ID}}\" | tonumber))] | \"\\(length) \\(.[0].escalated) \\(.[0].overdue)\")",
+          "capture": {
+            "escalation": "$"
+          },
+          "from_capture": "queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the old post is escalated, the fresh one is neither escalated nor overdue",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "escalation",
+            "value": "1 true / 1 false false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin finds the post escalated at 100 hours in the admins' queue and its escalation logged once in the audit log",
+      "tags": [
+        "M0N-58",
+        "M0N-63",
+        "M0N-60",
+        "AC-10",
+        "AC-10.2",
+        "AC-10.3",
+        "escalation-audit"
+      ],
+      "session": "admin",
+      "setup": [],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Moderation page as an admin",
+          "url": "/moderation"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin reached the Moderation page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with a report 100 hours old is in the admins' queue",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_MO_S_ESCALATED_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its row is marked Escalated",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-escalated-{{secret:QA_SEED_MO_S_ESCALATED_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with a report 2 hours old is not marked Escalated",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-escalated-{{secret:QA_SEED_MO_S_FRESH_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log",
+          "url": "/audit"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "filter the log to escalations",
+          "target": {
+            "by": "label",
+            "name": "Action",
+            "exact": true
+          },
+          "value": "report_escalated"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "apply the filter",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Filter",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filtered log opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "action=report_escalated"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the escalation of the 100-hour report is logged",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "report_ids: [{{secret:QA_SEED_MO_S_ESCALATED_REPORT_ID}}]",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the escalation is logged once: there is no second entry for that report",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "report_ids: [{{secret:QA_SEED_MO_S_ESCALATED_REPORT_ID}}]",
+              "exact": false,
+              "nth": 1
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the log filtered to escalations",
+          "method": "GET",
+          "api_path": "/audit?action=report_escalated",
+          "status": 200
+        }
+      ]
+    }
+  ]
+}

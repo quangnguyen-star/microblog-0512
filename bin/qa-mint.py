@@ -9,9 +9,13 @@ Usage, from the app root with the app's env (bin/qa-login feeds it to the runnin
 
 Only a qa+* address is accepted. The user gets a password hash that no credential can match,
 so nobody can sign in to it. The username is the email itself, which puts the email on the
-user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The app's
-only role is admin (User.is_admin): the role "admin" makes the user an admin through the model,
-the role "user" (or none) leaves the user as it is, a normal user.
+user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The role "admin"
+makes the user an admin through the model (User.is_admin), and the roles "moderator" and "mod2" make
+the user a moderator (User.is_moderator). Every other role name that QA gives out (reporter, authrev,
+authrem, authout, blocked, notified) is a normal user of its own: a signed-in scenario that needs a
+profile or an inbox that no other scenario writes to takes one of them. bin/qa-seed.py makes the same
+users, from the same address, and the rows each of them starts from. The role "user" (or none) leaves
+the user as it is.
 
 Stdout is the cookie value and nothing else; everything else goes to stderr.
 """
@@ -26,7 +30,9 @@ from app.models import User
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
-ROLES = ('', 'user', 'admin')
+PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified')
+MODERATOR_ROLES = ('moderator', 'mod2')
+ROLES = ('', 'user', 'admin') + MODERATOR_ROLES + PLAIN_ROLES
 
 
 def fail(message):
@@ -50,13 +56,18 @@ def find_or_create_user(email):
 
 def grant_role(user, role):
     """Give the user the role through the app's own model; the plain roles need nothing."""
-    if role != 'admin':
-        return
-    if not hasattr(User, 'is_admin'):
-        fail('the app has no admin role in this tree')
-    if not user.is_admin:
-        user.is_admin = True
-        db.session.commit()
+    if role == 'admin':
+        if not hasattr(User, 'is_admin'):
+            fail('the app has no admin role in this tree')
+        if not user.is_admin:
+            user.is_admin = True
+            db.session.commit()
+    elif role in MODERATOR_ROLES:
+        if not hasattr(User, 'is_moderator'):
+            fail('the app has no moderator role in this tree')
+        if not user.is_moderator:
+            user.is_moderator = True
+            db.session.commit()
 
 
 def main(args):
@@ -65,7 +76,7 @@ def main(args):
     if not QA_EMAIL.match(email):
         fail('the email must be a qa+* address')
     if role not in ROLES:
-        fail('the role must be empty, user or admin')
+        fail('the role must be empty, user, admin, a moderator role or a plain persona role')
 
     app = create_app()
     serializer = app.session_interface.get_signing_serializer(app)

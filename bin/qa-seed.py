@@ -17,11 +17,14 @@ values the admin and hide scenarios start from (see seed_admin_hide). When the a
 `flask import-legacy` command it also runs it on three CSV files and prints the li_* values the
 legacy import scenarios start from (see seed_legacy_import). When the app has User.country and
 Post.gif_url it also prints the co_* and gf_* values the country and GIF scenarios start from (see
-seed_country and seed_gif); a tree without those columns just leaves them out.
+seed_country and seed_gif); a tree without those columns just leaves them out. When the app has the
+moderation workflow (User.is_moderator and app.moderation) it also prints the mo_* values the report,
+moderation, appeal, notice, audit and sweep scenarios start from (see seed_moderation), every row of it
+made by the app's own report, decision, appeal and sweep services.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
-(testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD) and the two admins of
-seed_admin_hide, whose generated passwords are printed, can sign in.
+(testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
+seed_admin_hide and the API personas of seed_moderation, whose generated passwords are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
@@ -34,6 +37,7 @@ import secrets
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from flask import current_app
@@ -52,6 +56,13 @@ except ImportError:
 HAS_HIDING = hasattr(User, 'is_admin') and hasattr(Post, 'hidden')
 HAS_COUNTRY = hasattr(User, 'country')
 HAS_GIF = hasattr(Post, 'gif_url')
+
+MODERATION_LOCK_KEY = 5354
+OVERDUE_HOURS = 60
+MID_HOURS = 30
+FRESH_HOURS = 2
+ESCALATED_HOURS = 100
+OLD_REMOVAL_DAYS = 8
 
 COUNTRY_CODE = 'FR'
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
@@ -554,6 +565,453 @@ def seed_legacy_import(run_id):
     return out
 
 
+def naive_utc(moment=None):
+    """A moment as the moderation models store it: naive UTC."""
+    return (moment or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def moderation_services():
+    """The app's report, decision, appeal and sweep services, or None when the app has none."""
+    try:
+        from app.moderation.appeals import decide_appeal, file_appeal
+        from app.moderation.decisions import decide_reports
+        from app.moderation.reports import report_post
+        from app.moderation.sweep import run_sweep
+        from app.models import Appeal, AuditLog, Notice
+    except ImportError:
+        return None
+    if not hasattr(User, 'is_moderator'):
+        return None
+    return SimpleNamespace(decide_appeal=decide_appeal, file_appeal=file_appeal,
+                           decide_reports=decide_reports, report_post=report_post,
+                           run_sweep=run_sweep, Appeal=Appeal, AuditLog=AuditLog, Notice=Notice)
+
+
+@contextlib.contextmanager
+def run_lock():
+    """Make parallel seed calls of one QA run take turns on the rows only one scenario reads.
+
+    A Postgres advisory lock, held on a connection of its own for as long as the block runs: the
+    services commit, so a lock tied to the seed's own transaction would not last. SQLite needs none.
+    """
+    if db.engine.dialect.name != 'postgresql':
+        yield
+        return
+    with db.engine.connect() as connection:
+        connection.execute(sa.text('SELECT pg_advisory_lock(:key)'), {'key': MODERATION_LOCK_KEY})
+        try:
+            yield
+        finally:
+            connection.execute(sa.text('SELECT pg_advisory_unlock(:key)'),
+                               {'key': MODERATION_LOCK_KEY})
+            connection.commit()
+
+
+def seed_moderation(run_id, login_email):
+    """The mo_* values of build_moderation, or {} when the app has no moderation workflow or it fails.
+
+    The rows are made by code that follows the app's frozen contract, so a mismatch must cost only
+    the moderation scenarios their data, never the seed of every other suite.
+    """
+    svc = moderation_services()
+    if svc is None:
+        log('the app has no moderation workflow: no moderation rows')
+        return {}
+    try:
+        return build_moderation(svc, run_id, login_email)
+    except (Exception, SystemExit) as error:
+        # tagged_body() and the helpers above end a run with SystemExit: here that costs only these rows.
+        db.session.rollback()
+        log(f'the moderation rows were not made: {error!r}')
+        return {}
+
+
+def build_moderation(svc, run_id, login_email):
+    """Add the rows the moderation scenarios start from and return the ids they read (mo_*).
+
+    Everything another user did is done here through the app's own services, so the notices, the
+    audit rows, the automatic hiding at three reports and the posting block are the app's own:
+    report_post, decide_reports, file_appeal, decide_appeal and run_sweep. Only the age of a report
+    or of a removal is set back by hand, because nothing else can make time pass.
+
+    The users that signed-in scenarios run as are the QA login role users (qa+<run>-<role>@...,
+    the address the QA run gives each role, which bin/qa-mint.py signs in): moderator removes and
+    warns, mod2 reviews appeals, reporter reports. The roles authrev, authrem, authout, blocked and
+    notified each own the profile or inbox of exactly one scenario, so their rows are made once for the
+    whole QA run, under a lock, from text with no per-call part. Everything else is per call: authors,
+    reporters and moderators of their own, and the API personas, whose generated passwords are
+    printed (apirep, apiqm, apidm, apiau, apinorm, apiall, apirn, apiadm).
+    Each part is made on its own, so one that fails leaves only its scenarios without rows.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = naive_utc()
+    local, domain = login_email.split('@', 1)
+    username_length = User.__table__.c.username.type.length
+
+    def ensure_user(username, email, **flags):
+        user = find_user_by_email(email)
+        if user is None:
+            if len(username) > username_length:
+                raise RuntimeError(f'{username} is too long to be a username')
+            db.session.add(User(username=username, email=email,
+                                password_hash=UNUSABLE_PASSWORD_HASH, **flags))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                # QA seeds in parallel: another call (or the mint) made the user first.
+                db.session.rollback()
+            user = find_user_by_email(email)
+            if user is None:
+                raise RuntimeError(f'could not create {email}')
+        if any(getattr(user, name) != value for name, value in flags.items()):
+            for name, value in flags.items():
+                setattr(user, name, value)
+            db.session.commit()
+        return user
+
+    def role_user(role, **flags):
+        email = f'{local}-{role}@{domain}'
+        return ensure_user(email, email, **flags)
+
+    def make_user(label, **flags):
+        user = new_user(label, run, nonce)
+        for name, value in flags.items():
+            setattr(user, name, value)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def api_user(label, **flags):
+        user = make_user(label, **flags)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        return user, password
+
+    def make_post(author, what, minutes_ago=10, shared=False):
+        post = Post(body=tagged_body(tag, what, 'shared' if shared else nonce), author=author,
+                    timestamp=datetime.now(timezone.utc) - timedelta(minutes=minutes_ago))
+        db.session.add(post)
+        db.session.flush()
+        return post
+
+    def report(reporter, post, reason='spam', hours_ago=None, note=None):
+        row = svc.report_post(reporter, post, reason, note=note)
+        if hours_ago is not None:
+            row.created_at = now - timedelta(hours=hours_ago)
+            db.session.commit()
+        return row
+
+    def decide(moderator, post, action, reason=None, note=None, days_ago=None):
+        decision = svc.decide_reports(moderator, post, action, reason=reason, note=note)
+        if days_ago is not None:
+            decision.created_at = now - timedelta(days=days_ago)
+            db.session.commit()
+        return decision
+
+    def removed_post(author, what, remover, reporter, note, days_ago=None, shared=False):
+        """A post a moderator removed on one report, with the note the author is shown."""
+        post = make_post(author, what, shared=shared)
+        db.session.commit()
+        report(reporter, post, 'harassment')
+        decide(remover, post, 'remove', reason='harassment', note=note, days_ago=days_ago)
+        return post
+
+    def run_part(name, part):
+        try:
+            values = part()
+            db.session.commit()
+            return values
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'the moderation rows of {name} were not made: {error!r}')
+            return {}
+
+    moderator = role_user('moderator', is_moderator=True)
+    role_user('mod2', is_moderator=True)
+    crowd = [make_user(f'crowd{number}') for number in range(3)]
+    helper = make_user('mthree', is_moderator=True)
+    db.session.commit()
+
+    def settle(post, status):
+        """Put a persona's post back in the moderation state its scenario starts from."""
+        hidden = status in ('hidden_pending', 'removed')
+        if post.moderation_status != status or post.hidden != hidden:
+            post.moderation_status = status
+            post.hidden = hidden
+
+    def forget_appeal(post):
+        """Delete the appeal a scenario filed on a persona's post, so a second seed of the same run id
+        leaves the appeal form there again. The audit rows stay: the audit log is append-only."""
+        db.session.execute(sa.delete(svc.Appeal).where(svc.Appeal.post_id == post.id))
+
+    def shared_personas():
+        """One profile or inbox per scenario: made by the first seed call of the run, found by the rest.
+
+        A later call, such as a re-seed after a flaky first try of the same run, also puts back what a
+        scenario changes: the appeal one files, the notices another reads, the status of a post.
+        """
+        out = {}
+        reporters = [ensure_user(f'qa-mrv-{run}-{number}',
+                                 f'qa+{run}-mrv-{number}@{EMAIL_DOMAIN}') for number in range(3)]
+
+        def existing(author, what):
+            body = tagged_body(tag, what, 'shared')
+            post = db.session.scalar(sa.select(Post).where(Post.user_id == author.id,
+                                                           Post.body == body))
+            return post, body
+
+        authrev = role_user('authrev')
+        post, body = existing(authrev, 'w2 post under review')
+        if post is None:
+            post = make_post(authrev, 'w2 post under review', shared=True)
+            db.session.commit()
+            for reporter in reporters:
+                report(reporter, post, 'spam')
+        settle(post, 'hidden_pending')
+        out.update(mo_w2_post_id=post.id, mo_w2_post_body=body, mo_w2_rep_prefix=f'qa-mrv-{run}-')
+
+        authrem = role_user('authrem')
+        note = tagged_body(tag, 'w9 removal note', 'shared')
+        post, body = existing(authrem, 'w9 removed post')
+        if post is None:
+            removed_post(authrem, 'w9 removed post', moderator, reporters[0], note, shared=True)
+            post, body = existing(authrem, 'w9 removed post')
+        forget_appeal(post)
+        settle(post, 'removed')
+        out.update(mo_w9_post_id=post.id, mo_w9_post_body=body, mo_w9_note=note)
+
+        authout = role_user('authout')
+        post, body = existing(authout, 'w14 upheld post')
+        if post is None:
+            post = removed_post(authout, 'w14 upheld post', moderator, reporters[0],
+                                tagged_body(tag, 'w14 removal note', 'shared'), shared=True)
+            appeal = svc.file_appeal(authout, post, tagged_body(tag, 'w14 appeal note', 'shared'))
+            svc.decide_appeal(helper, appeal, 'uphold')
+        settle(post, 'removed')
+        out.update(mo_w14_post_body=body)
+
+        blocked = role_user('blocked')
+        post, body = existing(blocked, 'w10 warned post 0')
+        if post is None:
+            for number in range(3):
+                warned = make_post(blocked, f'w10 warned post {number}', shared=True)
+                db.session.commit()
+                report(reporters[number], warned, 'other')
+                decide(moderator, warned, 'warn')
+        out.update(mo_w10_ready='1')
+
+        notified = role_user('notified')
+        post, body = existing(notified, 'w15 removed post')
+        if post is None:
+            removed_post(notified, 'w15 removed post', moderator, reporters[0],
+                         tagged_body(tag, 'w15 removal note', 'shared'), shared=True)
+            warned = make_post(notified, 'w15 warned post', shared=True)
+            db.session.commit()
+            report(reporters[1], warned, 'spam')
+            decide(moderator, warned, 'warn')
+        db.session.execute(sa.update(svc.Notice).where(svc.Notice.user_id == notified.id)
+                           .values(read_at=None))
+        out.update(mo_w15_unread=notified.unread_notice_count())
+        return out
+
+    def w1_reporter():
+        """The reporter follows an author whose post has two reports: the third is the reporter's."""
+        reporter = role_user('reporter')
+        author = make_user('wone')
+        post = make_post(author, 'w1 post to report', minutes_ago=5)
+        db.session.commit()
+        reporter.follow(author)
+        db.session.commit()
+        report(crowd[0], post, 'spam')
+        report(crowd[1], post, 'harassment')
+        return {'mo_w1_author': author.username, 'mo_w1_post_id': post.id,
+                'mo_w1_post_body': post.body}
+
+    def w3_roles():
+        """Two users the admin changes on the user list: it is paged by username, 25 to a page, and its
+        buttons are keyed by user id. A leading '00-' sorts them onto page 1 among the few of their kind."""
+        grant = make_user('wgrant', username=f'00-qa-wgrant-{run}-{nonce}')
+        revoke = make_user('wrevoke', username=f'00-qa-wrevoke-{run}-{nonce}', is_moderator=True)
+        return {'mo_w3_grant_username': grant.username, 'mo_w3_grant_id': grant.id,
+                'mo_w3_revoke_username': revoke.username, 'mo_w3_revoke_id': revoke.id}
+
+    def queue_rows():
+        """Three reported posts of three authors: two reports 60 hours old, one 30 hours, one 2 hours."""
+        out = {}
+        queue_mod, password = api_user('apiqm', is_moderator=True)
+        for name, hours, reports in (('old', OVERDUE_HOURS, (('spam', 0), ('harassment', 1))),
+                                     ('mid', MID_HOURS, (('other', 0),)),
+                                     ('new', FRESH_HOURS, (('false_information', 0),))):
+            author = make_user(f'q{name}')
+            post = make_post(author, f'queue {name} post', minutes_ago=hours * 60 + 30)
+            db.session.commit()
+            for number, (reason, extra) in enumerate(reports):
+                report(crowd[number], post, reason, hours_ago=hours - extra)
+            out.update({f'mo_q_{name}_id': post.id, f'mo_q_{name}_author': author.username})
+        out.update(mo_q_username=queue_mod.username, mo_q_password=password)
+        return out
+
+    def decision_rows():
+        decider, password = api_user('apidm', is_moderator=True)
+        hidden = make_post(make_user('dhid'), 'api hidden post')
+        clean = make_post(make_user('dclean'), 'api clean post')
+        own = make_post(decider, 'api moderator own post')
+        db.session.commit()
+        for reporter in crowd:
+            report(reporter, hidden, 'spam')
+        report(crowd[0], own, 'other')
+        return {'mo_d_username': decider.username, 'mo_d_password': password,
+                'mo_d_hidden_id': hidden.id, 'mo_d_clean_id': clean.id, 'mo_d_own_id': own.id}
+
+    def reporter_api():
+        reporter, password = api_user('apirep')
+        post = make_post(make_user('aone'), 'api post to report')
+        own = make_post(reporter, 'api reporter own post')
+        db.session.commit()
+        return {'mo_a1_username': reporter.username, 'mo_a1_password': password,
+                'mo_a1_post_id': post.id, 'mo_a1_own_post_id': own.id}
+
+    def appeal_rows():
+        author, password = api_user('apiau')
+        db.session.commit()
+        fresh = removed_post(author, 'api removed post', moderator, crowd[0], 'QA appeal fresh')
+        second = removed_post(author, 'api second removed post', moderator, crowd[2], 'QA appeal second')
+        old = removed_post(author, 'api old removed post', moderator, crowd[1], 'QA appeal old',
+                           days_ago=OLD_REMOVAL_DAYS)
+        visible = make_post(author, 'api visible post')
+        return {'mo_a5_username': author.username, 'mo_a5_password': password,
+                'mo_a5_removed_id': fresh.id, 'mo_a5_removed2_id': second.id,
+                'mo_a5_old_id': old.id, 'mo_a5_visible_id': visible.id}
+
+    def normal_user_rows():
+        user, password = api_user('apinorm')
+        author = make_user('nauth')
+        reported = make_post(author, 'api normal reported post')
+        db.session.commit()
+        report(crowd[0], reported, 'other')
+        removed = removed_post(author, 'api normal removed post', moderator, crowd[1], 'QA normal')
+        return {'mo_a3_username': user.username, 'mo_a3_password': password,
+                'mo_a3_reported_id': reported.id, 'mo_a3_removed_id': removed.id}
+
+    def notice_rows():
+        """Three warnings (the third blocks), the block's end, then a restored and an upheld removal."""
+        author, password = api_user('apiall')
+        posts = [make_post(author, f'api all post {number}') for number in range(5)]
+        db.session.commit()
+        for post in posts[:3]:
+            report(crowd[0], post, 'other')
+            decide(moderator, post, 'warn')
+        author.posting_blocked_until = now - timedelta(hours=1)
+        db.session.commit()
+        svc.run_sweep()
+        for post, outcome in zip(posts[3:], ('restore', 'uphold')):
+            report(crowd[1], post, 'spam')
+            decide(moderator, post, 'remove', reason='spam', note=f'QA notice {outcome}')
+            appeal = svc.file_appeal(author, post, f'QA {outcome} appeal')
+            svc.decide_appeal(helper, appeal, outcome)
+        return {'mo_a7_username': author.username, 'mo_a7_password': password}
+
+    def reporter_notice_rows():
+        reporter, password = api_user('apirn')
+        author = make_user('rnauth')
+        actioned = make_post(author, 'api reporter actioned post')
+        dismissed = make_post(author, 'api reporter dismissed post')
+        db.session.commit()
+        note = tagged_body(tag, 'removal note for the reporter', nonce)
+        report(reporter, actioned, 'harassment')
+        decide(moderator, actioned, 'remove', reason='harassment', note=note)
+        report(reporter, dismissed, 'other')
+        decide(moderator, dismissed, 'dismiss')
+        return {'mo_a8_username': reporter.username, 'mo_a8_password': password,
+                'mo_a8_actioned_id': actioned.id, 'mo_a8_dismissed_id': dismissed.id,
+                'mo_a8_note': note, 'mo_a8_moderator': moderator.username}
+
+    def sweep_rows():
+        """Reports 60 and 100 hours old, and the sweep run twice by the app's own code."""
+        admin, password = api_user('apiadm', is_admin=True)
+        overdue = make_post(make_user('sover'), 'sweep overdue post', minutes_ago=OVERDUE_HOURS * 60 + 30)
+        escalated = make_post(make_user('sesc'), 'sweep escalated post',
+                              minutes_ago=ESCALATED_HOURS * 60 + 30)
+        fresh = make_post(make_user('sfresh'), 'sweep fresh post')
+        db.session.commit()
+        report(crowd[0], overdue, 'spam', hours_ago=OVERDUE_HOURS)
+        escalated_report = report(crowd[0], escalated, 'spam', hours_ago=ESCALATED_HOURS)
+        report(crowd[0], fresh, 'spam', hours_ago=FRESH_HOURS)
+        svc.run_sweep()
+        svc.run_sweep()
+        return {'mo_s_username': admin.username, 'mo_s_password': password,
+                'mo_s_overdue_id': overdue.id, 'mo_s_escalated_id': escalated.id,
+                'mo_s_escalated_report_id': escalated_report.id, 'mo_s_fresh_id': fresh.id}
+
+    def decision_scenarios():
+        """One reported post per moderator scenario: three reports (hidden), one, one, and appeals."""
+        out = {}
+        for name, reports in (('w6', 3), ('w7', 1), ('w8', 1)):
+            author = make_user(name)
+            post = make_post(author, f'{name} reported post')
+            db.session.commit()
+            for reporter in crowd[:reports]:
+                report(reporter, post, 'spam')
+            out.update({f'mo_{name}_author': author.username, f'mo_{name}_post_id': post.id,
+                        f'mo_{name}_post_body': post.body})
+        return out
+
+    def appeal_scenarios():
+        out = {}
+        for name in ('w11', 'w12', 'w13'):
+            author = make_user(name)
+            post = removed_post(author, f'{name} removed post', moderator, crowd[0],
+                                tagged_body(tag, f'{name} removal note', nonce))
+            appeal = svc.file_appeal(author, post, tagged_body(tag, f'{name} appeal note', nonce))
+            out.update({f'mo_{name}_author': author.username, f'mo_{name}_post_id': post.id,
+                        f'mo_{name}_post_body': post.body, f'mo_{name}_appeal_id': appeal.id})
+        return out
+
+    def audit_rows():
+        """A reporter, two moderators and an author who each did something, so each has audit rows."""
+        reporter = make_user('aurep')
+        author = make_user('auauth')
+        first, second = make_user('aumod', is_moderator=True), make_user('aumod2', is_moderator=True)
+        removed = make_post(author, 'audit removed post')
+        warned = make_post(author, 'audit warned post')
+        dismissed = make_post(author, 'audit dismissed post')
+        db.session.commit()
+        for post in (removed, warned, dismissed):
+            report(reporter, post, 'spam')
+        decide(first, removed, 'remove', reason='spam', note=tagged_body(tag, 'audit note', nonce))
+        decide(first, warned, 'warn')
+        decide(second, dismissed, 'dismiss')
+        appeal = svc.file_appeal(author, removed, tagged_body(tag, 'audit appeal', nonce))
+        svc.decide_appeal(helper, appeal, 'uphold')
+
+        def actions(user):
+            return db.session.scalars(sa.select(svc.AuditLog.action).where(
+                svc.AuditLog.actor_id == user.id).order_by(svc.AuditLog.id)).all()
+
+        return {'mo_au_reporter': reporter.username, 'mo_au_author': author.username,
+                'mo_au_post_body': removed.body, 'mo_au_mod': first.username,
+                'mo_au_mod2': second.username, 'mo_au_decision_action': actions(first)[0],
+                'mo_au_report_action': actions(reporter)[0]}
+
+    out = {}
+    with run_lock():
+        out.update(run_part('the shared personas', shared_personas))
+    for name, part in (('the report scenario', w1_reporter), ('the user list', w3_roles),
+                       ('the queue', queue_rows), ('the API decisions', decision_rows),
+                       ('the API report', reporter_api), ('the API appeal', appeal_rows),
+                       ('the refused API calls', normal_user_rows),
+                       ('the author notices', notice_rows),
+                       ('the reporter notices', reporter_notice_rows),
+                       ('the overdue sweep', sweep_rows),
+                       ('the moderator decisions', decision_scenarios),
+                       ('the appeal reviews', appeal_scenarios), ('the audit log', audit_rows)):
+        out.update(run_part(name, part))
+    log(f'seeded {len(out)} moderation values for {tag}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -625,6 +1083,7 @@ def main(args):
         upgrade()
         out = seed_rows(run_id, login_email)
         out.update(seed_legacy_import(run_id))
+        out.update(seed_moderation(run_id, login_email))
     sys.stdout.write(json.dumps(out) + '\n')
 
 
