@@ -119,6 +119,7 @@ Audit immutability is enforced by ORM flush listeners and by having no edit or d
 | `main.grant_moderator`, `main.revoke_moderator` | POST `/user/<username>/make_moderator` and `/remove_moderator` | Change the role. Admin only. |
 | `main.audit_log` | GET `/audit` | The audit log with filters, for admins. |
 | `main.transparency` | GET `/transparency` | Public monthly counts from `monthly_stats()`: reports by reason, decisions by outcome, share decided within `TARGET_HOURS`, median hours to a decision, appeals received and restored. It holds no names and no post text. |
+| `main.ai_calibration` | GET `/admin/calibration` | Admins only. How often the AI suggestion matched the decisions made between two dates, from `calibration_report()`: scored and not scored counts, criteria dropped, agreement overall and per criterion, a grid of suggested against decided, and the 20 newest disagreements as links. `from`, `to`, `version` and `compare` are query fields; a chosen `compare` version is shown in a second column over the same decisions. A bad date or version re-renders the form with the message and status 400. It writes nothing and shows no post text and no names. |
 
 ## API endpoints
 
@@ -134,6 +135,7 @@ All of these are under `/api` and need a bearer token from `POST /api/tokens`. A
 | `GET /api/moderation/appeals` | 200 paged open appeals the caller may review, items `{id, post_id, body, note, created_at, removal_reason, removal_note}` | 403 not a moderator |
 | `POST /api/moderation/appeals/<id>/decision` with `{outcome}` | 200 `{id, status, post_status}` | 400 bad outcome, 403 the remover, the appellant or a non-moderator, 404, 409 already decided |
 | `GET /api/notifications` | 200 paged notices of the caller, newest first, items `{id, kind, post_id, data, created_at, read}` | |
+| `GET /api/admin/calibration?from=&to=&version=` (dates `YYYY-MM-DD`) | 200 `{version, from, to, decisions, scored, not_scored, criteria_dropped {total, <criterion>}, agreement {overall, per_criterion {<criterion>}} with each entry as {agreed, total, rate}, confusion {suggested: {decided: n}}, recent_disagreements [{decision_id, post_id, suggested, decided, decided_at, url}]}`. Both dates are included, in UTC; the defaults are today and 29 days before, and the current version. `rate` is rounded to 2 places and null when `total` is 0 | 400 bad date, reversed range or unknown version, 403 not an admin |
 
 The paged lists have the usual `items`, `_meta` and `_links`, with `per_page` defaulting to 10 and capped at 100. The queue and the appeal list are paged in Python over the service's list, the notices in SQL. `GET /api/notifications` does not mark notices read.
 
