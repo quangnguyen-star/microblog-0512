@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 from flask import g
-from flask_login import AnonymousUserMixin
+from flask_login import AnonymousUserMixin, current_user
 import pytz
 import sqlalchemy as sa
 from app import create_app, db, jobs
@@ -27,8 +27,17 @@ DAY_ONE = datetime(2026, 12, 5, 9, 0)
 DAY_TWO = datetime(2026, 12, 6, 9, 0)
 NOTHING = {'changed': 0, 'unchanged': 0, 'frozen': 0, 'skipped': 0}
 BODY = 'read https://example.com/first and (https://example.org/second).'
+LONG_LABEL = 'a' * 64
+# text that looks like a URL but that a redirect cannot use: a host that does
+# not parse, a port that is not a number in range, an empty or too long label
+BAD_URLS = ('http://[oops', 'http://[abc]/x', 'http://\uff20.com/',
+            'http://a:99999/', 'http://a:abc/', 'http://a..b/',
+            'http://%s.example/' % LONG_LABEL)
 UNPARSEABLE = ('a http://[oops b http://[abc]/x c https://ok.example/1 '
-               'd http://\uff20.com/ e https://ok.example/2')
+               'd http://\uff20.com/ e http://a:99999/ f http://a:abc/ '
+               'g http://a..b/ h http://%s.example/ i https://ok.example/2'
+               % LONG_LABEL)
+WIKI = 'https://en.wikipedia.org/wiki/Python_(programming_language)'
 LINK = re.compile(r'<a href="/out/(\d+)/(\d+)" rel="nofollow noopener" '
                   r'target="_blank">(.*?)</a>')
 
@@ -96,9 +105,37 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(nth_url(UNPARSEABLE, 1), 'https://ok.example/1')
         self.assertEqual(nth_url(UNPARSEABLE, 2), 'https://ok.example/2')
         self.assertIsNone(nth_url(UNPARSEABLE, 3))
-        for text in ('http://[oops', 'http://[abc]/x', 'http://\uff20.com/'):
+        for text in BAD_URLS:
             self.assertEqual(post_urls(text), [])
             self.assertIsNone(nth_url(text, 1))
+            self.assertEqual(url_spans('see (%s).' % text), [])
+
+    def test_a_bracket_that_the_url_opened_stays_with_it(self):
+        for text, url in ((WIKI, WIKI), (WIKI + '.', WIKI),
+                          ('(%s)' % WIKI, WIKI), ('(%s).' % WIKI, WIKI),
+                          ('http://[::1]', 'http://[::1]'),
+                          ('http://[::1]:8080/x).', 'http://[::1]:8080/x'),
+                          ('http://[::1].', 'http://[::1]'),
+                          ('https://a.com/{x}', 'https://a.com/{x}'),
+                          ('https://a.com/a_(b)).', 'https://a.com/a_(b)')):
+            self.assertEqual(post_urls(text), [url], text)
+            self.assertEqual(nth_url(text, 1), url)
+
+    def test_a_bracket_that_the_text_opened_is_not_part_of_the_url(self):
+        for text, url in (('see (https://a.com/x).', 'https://a.com/x'),
+                          ('(see https://a.com/x.)', 'https://a.com/x'),
+                          ('[https://a.com/x]', 'https://a.com/x'),
+                          ('{https://a.com/x}!', 'https://a.com/x'),
+                          ('(https://a.com/x), then', 'https://a.com/x')):
+            self.assertEqual(post_urls(text), [url], text)
+
+    def test_the_text_of_a_url_with_a_bracket_is_what_the_span_cuts(self):
+        body = 'see (%s) and (https://a.com/x).' % WIKI
+        spans = url_spans(body)
+        self.assertEqual([url for _, _, url in spans],
+                         [WIKI, 'https://a.com/x'])
+        for start, end, url in spans:
+            self.assertEqual(body[start:end], url)
 
     def test_a_span_is_the_text_of_its_url_and_the_numbers_are_the_same(self):
         body = 'x ' + UNPARSEABLE + ' ' + BODY + ' http://[oops.'
@@ -151,6 +188,12 @@ class LinkifyTests(unittest.TestCase):
             str(linkify('https://example.com/?a=1&b=2', 4)),
             anchor(4, 1, 'https://example.com/?a=1&amp;b=2'))
 
+    def test_a_link_keeps_its_own_bracket_and_the_sentence_keeps_its_own(self):
+        self.assertEqual(
+            str(linkify('see (%s) and (https://a.com/x).' % WIKI, 4)),
+            'see (' + anchor(4, 1, WIKI) + ') and ('
+            + anchor(4, 2, 'https://a.com/x') + ').')
+
     def test_what_is_not_an_http_url_is_not_a_link(self):
         body = 'javascript:alert(1) ftp://example.com/x data:text/html,hi'
         self.assertEqual(str(linkify(body, 4)), body)
@@ -158,7 +201,8 @@ class LinkifyTests(unittest.TestCase):
     def test_the_numbers_on_the_page_are_the_numbers_of_the_redirect(self):
         bodies = (BODY, UNPARSEABLE, 'no link', 'http://[oops',
                   ' '.join('https://example.com/%d.' % n for n in range(12)),
-                  'a https://example.com/x?q=1&r=2, b (http://example.org/y)')
+                  'a https://example.com/x?q=1&r=2, b (http://example.org/y)',
+                  'see (%s) and http://[::1]:8080/x).' % WIKI)
         for body in bodies:
             shown = [(int(post_id), int(n), html.unescape(text))
                      for post_id, n, text in LINK.findall(
@@ -970,6 +1014,14 @@ class WebCase(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         return client
 
+    def add_user(self, username):
+        with self.app.app_context():
+            user = User(username=username, email=username + '@example.com')
+            user.set_password('cat')
+            db.session.add(user)
+            db.session.commit()
+            return user.id
+
     def add_post(self, body, user_id=None, **fields):
         with self.app.app_context():
             post = Post(body=body, user_id=user_id or self.bob_id, **fields)
@@ -1037,7 +1089,8 @@ class RenderHookTests(WebCase):
             self.assertEqual(len(db.session.scalars(
                 sa.select(RollupDirty)).all()), 1)
 
-    def test_the_hook_adds_the_same_statements_for_one_post_or_many(self):
+    def test_the_hook_adds_the_same_statements_for_one_post_or_many_creators(
+            self):
         def page_statements(hooked):
             """Every statement the page sends, whatever it touches."""
             self.clean_analytics()
@@ -1064,11 +1117,14 @@ class RenderHookTests(WebCase):
         self.add_post('first post')
         added()
         one = added()
+        creators = [self.bob_id] + [self.add_user(name)
+                                    for name in ('carol', 'dave', 'erin')]
         for n in range(8):
-            self.add_post('post %d' % n)
+            self.add_post('post %d' % n, user_id=creators[n % len(creators)])
         self.assertGreater(one, 0)
         self.assertEqual(added(), one)
         self.assertEqual(len(self.stored('post_view')), 9)
+        self.assertEqual(self.dirty_count(), len(creators))
 
     def test_a_locked_post_is_not_a_view(self):
         self.add_post('the secret body')
@@ -1105,6 +1161,28 @@ class RenderHookTests(WebCase):
         self.assertEqual(self.client.get('/explore').status_code, 200)
         self.assertEqual(len(self.stored('post_view')), 1)
 
+    def test_a_failure_to_store_does_not_commit_the_pages_other_changes(self):
+        self.add_post('a post')
+        queue = hooks.queue
+
+        def queue_after_a_change(item):
+            """The page has a change of its own pending when it queues."""
+            current_user.about_me = 'unrelated'
+            queue(item)
+
+        with self.app.app_context():
+            before = db.session.get(User, self.alice_id).about_me
+        for fail in (RuntimeError('boom'),) + REAL_ERRORS:
+            with mock.patch('app.analytics.hooks.queue',
+                            queue_after_a_change), \
+                    mock.patch('app.analytics.events.known_keys',
+                               side_effect=fail):
+                response = self.client.get('/explore')
+            self.assertEqual(response.status_code, 200)
+            with self.app.app_context():
+                self.assertEqual(
+                    db.session.get(User, self.alice_id).about_me, before)
+        self.assertEqual(self.stored('post_view'), [])
 
     def test_a_real_database_error_never_fails_the_page(self):
         self.add_post('a post')
@@ -1339,6 +1417,31 @@ class OutRouteTests(WebCase):
             self.assertEqual(response.headers['Location'], url)
         self.assertEqual(
             self.client.get('/out/%d/3' % post_id).status_code, 404)
+
+    def test_a_url_the_redirect_cannot_use_is_404_and_records_nothing(self):
+        post_id = self.add_post(BODY)
+        for url in BAD_URLS:
+            with mock.patch('app.main.out_routes.nth_url', return_value=url):
+                response = self.client.get('/out/%d/1' % post_id)
+            self.assertEqual(response.status_code, 404, url)
+        self.assertEqual(self.stored('link_click'), [])
+        self.assertEqual(self.dirty_count(), 0)
+
+    def test_a_post_with_a_url_the_redirect_cannot_use_has_no_such_link(self):
+        post_id = self.add_post(' '.join(BAD_URLS))
+        for n in (1, 2):
+            self.assertEqual(
+                self.client.get('/out/%d/%d' % (post_id, n)).status_code,
+                404)
+        self.assertEqual(self.stored('link_click'), [])
+
+    def test_a_url_with_its_own_bracket_is_followed_whole(self):
+        post_id = self.add_post('see (%s) and http://[::1]:8080/x).' % WIKI)
+        for n, url in enumerate((WIKI, 'http://[::1]:8080/x'), 1):
+            response = self.client.get('/out/%d/%d' % (post_id, n))
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.headers['Location'], url)
+        self.assertEqual(len(self.stored('link_click')), 2)
 
     def test_it_takes_no_address_from_the_request(self):
         post_id = self.add_post(BODY)

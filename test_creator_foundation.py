@@ -1112,12 +1112,14 @@ class AnalyticsHookTests(ModelCase):
             self.alice.follow(self.bob)
             db.session.commit()
             record.assert_called_once_with('follow', self.bob.id,
+                                           post_id=None,
                                            actor_id=self.alice.id)
             record.reset_mock()
             self.alice.unfollow(self.bob)
             self.alice.unfollow(self.bob)
             db.session.commit()
             record.assert_called_once_with('unfollow', self.bob.id,
+                                           post_id=None,
                                            actor_id=self.alice.id)
 
     def test_following_stores_the_event_with_the_follow(self):

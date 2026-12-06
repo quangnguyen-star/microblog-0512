@@ -11,15 +11,44 @@ from flask import url_for
 from markupsafe import Markup, escape
 
 URL = re.compile(r'https?://[^\s<>"\'`]+', re.IGNORECASE)
-TRAILING = '.,;:!?)]}'
+# The punctuation that follows a link in a sentence, and the closing brackets
+# with the opening ones they match: the text around a link may have opened a
+# bracket that the link does not hold.
+SENTENCE_END = '.,;:!?'
+CLOSERS = {')': '(', ']': '[', '}': '{'}
+
+
+def is_trailing(url):
+    """Whether the last character of `url` ends the sentence, not the URL: a
+    mark of SENTENCE_END, or a closing bracket with no opener inside `url`.
+    The brackets of .../Python_(programming_language) and http://[::1] are the
+    URL's own, the one in "(see https://a.com/x)" is not."""
+    last = url[-1]
+    if last in CLOSERS:
+        return url.count(last) > url.count(CLOSERS[last])
+    return last in SENTENCE_END
+
+
+def trimmed(url):
+    """`url` without the characters at its end that is_trailing names."""
+    while url and is_trailing(url):
+        url = url[:-1]
+    return url
 
 
 def has_host(url):
-    """Whether `url` parses and names a host. urlsplit refuses a host that the
-    pattern accepts (an unclosed or non-address `[...]`, a name that breaks
-    NFKC): such a text is not a link."""
+    """Whether `url` names a host and can be redirected to. The pattern
+    accepts text that urlsplit refuses (an unclosed or non-address `[...]`, a
+    name that breaks NFKC), and a redirect reads the port and IDNA-encodes the
+    host: a port that is not a number in range, an empty label or one over 63
+    characters raises there. Such a text is not a link. (UnicodeError is a
+    ValueError.)"""
     try:
-        return bool(urlsplit(url).netloc)
+        parts = urlsplit(url)
+        parts.port
+        if parts.hostname:
+            parts.hostname.encode('idna')
+        return bool(parts.netloc)
     except ValueError:
         return False
 
@@ -28,13 +57,14 @@ def url_spans(body):
     """The http and https URLs in `body`, in the order they appear, as
     (start, end, url): `body[start:end]` is `url`, with a host that parses and
     without the punctuation that ends a sentence. A body that is not a string
-    has none, and a text that looks like a URL but does not parse is skipped,
-    so it takes no number."""
+    has none, and a text that looks like a URL but does not parse, or has a
+    port or host that a redirect cannot use, is skipped, so it takes no
+    number."""
     if not isinstance(body, str):
         return []
     spans = []
     for found in URL.finditer(body):
-        url = found.group().rstrip(TRAILING)
+        url = trimmed(found.group())
         if has_host(url):
             spans.append((found.start(), found.start() + len(url), url))
     return spans

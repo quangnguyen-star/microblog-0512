@@ -1,8 +1,9 @@
 """The link a reader follows out of a post: /out/<post id>/<n> redirects to the
 n-th URL in that post's text, counted from 1, and records the click. The
 address takes nothing else, so it cannot send a reader anywhere the post does
-not already point."""
-from flask import abort, current_app, redirect
+not already point. The click is recorded only once the redirect is built, so
+a URL that cannot be redirected to is a 404 and no click."""
+from flask import abort, current_app, redirect, request
 from flask_login import current_user
 from app.analytics import hooks
 from app.analytics.links import nth_url
@@ -24,5 +25,12 @@ def out(post_id, n):
     url = None if shown.locked else nth_url(post.body, n)
     if url is None:
         abort(404)
+    response = redirect(url)
+    try:
+        # the Location header is read for the wire after the view returns:
+        # read it here, where a port or host it cannot encode is still ours
+        response.get_wsgi_headers(request.environ)
+    except ValueError:
+        abort(404)
     hooks.link_followed(post, current_user, n)
-    return redirect(url)
+    return response
