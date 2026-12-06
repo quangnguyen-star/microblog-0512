@@ -1,8 +1,294 @@
-"""Routes answer 501 until their card fills them in."""
-from flask import abort
+"""The author pages of articles: the list, the editor, the buttons that move
+an article between drafts, scheduled, published and unpublished, and the
+revisions. The admin page of the domains a call to action may link to is
+here too."""
+from datetime import datetime
+from flask import abort, current_app, flash, redirect, render_template, \
+    request, url_for
+from flask_babel import _
+from flask_login import current_user, login_required
+import sqlalchemy as sa
+from app import db
+from app.api.bookmarks import MAX_POST_ID
+from app.articles import ArticleError, domains, require_author, service
+from app.articles.editing import save_changes
+from app.articles.slugs import public_url
 from app.main import bp
+from app.main.article_forms import ArticleForm, CtaDomainForm
+from app.main.forms import EmptyForm
+from app.main.routes import admin_required
+from app.models import Article, ArticleRevision
+from app.pagination import last_page_redirect, requested_page
+
+CTA_FIELDS = ('heading', 'text', 'label', 'url')
+TIME_FORMAT = '%Y-%m-%d %H:%M'
+
+
+def status_labels():
+    return {
+        'draft': _('Draft'),
+        'scheduled': _('Scheduled'),
+        'published': _('Published'),
+        'unpublished': _('Unpublished'),
+    }
+
+
+def author_of_request():
+    return current_user._get_current_object()
+
+
+def own_article(article_id):
+    """The article of the signed-in author, or the 404 for an unknown id,
+    an id no row can have and someone else's article."""
+    if not 0 < article_id <= MAX_POST_ID:
+        abort(404)
+    article = db.session.get(Article, article_id)
+    try:
+        require_author(current_user, article)
+    except ArticleError as error:
+        abort(error.status)
+    return article
+
+
+def edit_url(article):
+    return url_for('main.article_edit', article_id=article.id)
+
+
+def revision_count(article):
+    return db.session.scalar(
+        sa.select(sa.func.count()).select_from(ArticleRevision)
+        .where(ArticleRevision.article_id == article.id))
+
+
+def initial_values(article):
+    values = {
+        'title': article.title,
+        'body_md': article.body_md,
+        'tags': ', '.join(service.tag_names_of(article)),
+        'gif_url': article.cover_gif_url or '',
+        'slug': article.slug,
+    }
+    for name in CTA_FIELDS:
+        values['cta_' + name] = getattr(article, 'cta_' + name) or ''
+    return values
+
+
+def submitted_cta(form):
+    """The call to action typed in the form, None when its four fields are
+    all empty, which takes the call to action off the article."""
+    cta = {name: (form['cta_' + name].data or '').strip()
+           for name in CTA_FIELDS}
+    return cta if any(cta.values()) else None
+
+
+def submitted_fields(form):
+    return {
+        'title': form.title.data,
+        'body_md': form.body_md.data,
+        'tags': form.tags.data,
+        'cover_gif_url': form.gif_url.data or None,
+        'cta': submitted_cta(form),
+    }
 
 
 @bp.route('/articles')
+@login_required
 def articles():
-    abort(501)
+    page = requested_page()
+    rows = db.paginate(
+        sa.select(Article).where(Article.author_id == current_user.id)
+        .order_by(Article.updated_at.desc(), Article.id.desc()),
+        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
+        error_out=False)
+    out_of_range = last_page_redirect('main.articles', page, rows.total)
+    if out_of_range:
+        return out_of_range
+    next_url = url_for('main.articles', page=rows.next_num) \
+        if rows.has_next else None
+    prev_url = url_for('main.articles', page=rows.prev_num) \
+        if rows.has_prev else None
+    return render_template(
+        'articles/index.html', title=_('Articles'), articles=rows.items,
+        status_labels=status_labels(), time_format=TIME_FORMAT,
+        can_manage_domains=current_user.is_admin, next_url=next_url,
+        prev_url=prev_url, newer_label=_('Newer articles'),
+        older_label=_('Older articles'))
+
+
+@bp.route('/articles/new', methods=['GET', 'POST'])
+@login_required
+def article_new():
+    return handle_article_form(None)
+
+
+@bp.route('/articles/<int:article_id>/edit', methods=['GET', 'POST'])
+@login_required
+def article_edit(article_id):
+    return handle_article_form(own_article(article_id))
+
+
+def handle_article_form(article):
+    """The form of a new article (`article` is None) or of one the signed-in
+    author wrote. A refusal of the service shows the form again with what was
+    typed."""
+    editing = article is not None
+    show_saved = editing and request.method == 'GET'
+    form = ArticleForm(data=initial_values(article) if show_saved else None,
+                       with_slug=editing)
+    error = None
+    if request.method == 'POST':
+        if not form.validate_on_submit():
+            error = _('The form could not be saved. Please try again.')
+        else:
+            author = author_of_request()
+            try:
+                if editing:
+                    slug = (form.slug.data or '').strip() or service.UNCHANGED
+                    save_changes(author, article, slug=slug,
+                                 **submitted_fields(form))
+                else:
+                    article = service.create_article(
+                        author, **submitted_fields(form))
+            except ArticleError as failure:
+                if failure.status == 404:
+                    abort(404)
+                error = str(failure.message)
+            else:
+                flash(_('Article saved.') if editing else _('Draft saved.'))
+                return redirect(edit_url(article))
+    return render_template(
+        'articles/form.html',
+        title=_('Edit article') if editing else _('New article'),
+        form=form, article=article, error=error,
+        state_form=EmptyForm(formdata=None), status_labels=status_labels(),
+        time_format=TIME_FORMAT,
+        public_address=public_url(article.slug) if editing else None,
+        revision_count=revision_count(article) if editing else 0,
+        form_url=edit_url(article) if editing else url_for('main.article_new'),
+        cancel_url=url_for('main.articles'))
+
+
+def parse_when(value):
+    """A datetime from what the schedule form sent (a datetime-local value,
+    which is UTC here), None when it is missing or not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def act(article_id, perform, done, leave=None):
+    """Run one POST action of the editor and answer it.
+
+    `perform(author, article)` is a service call. A refusal that is not a 404
+    is flashed on the page `leave` names, the editor by default, so a button
+    that is no longer right is never a 500.
+    """
+    article = own_article(article_id)
+    page_url = edit_url(article)
+    if not EmptyForm().validate_on_submit():
+        flash(_('Your request could not be completed. Please try again.'),
+              'danger')
+        return redirect(page_url)
+    try:
+        perform(author_of_request(), article)
+    except ArticleError as error:
+        if error.status == 404:
+            abort(404)
+        flash(str(error.message), 'danger')
+        return redirect(page_url)
+    flash(done)
+    return redirect(leave or page_url)
+
+
+@bp.route('/articles/<int:article_id>/schedule', methods=['POST'])
+@login_required
+def article_schedule(article_id):
+    return act(
+        article_id,
+        lambda author, article: service.schedule_article(
+            author, article, parse_when(request.form.get('publish_at'))),
+        _('Article scheduled.'))
+
+
+@bp.route('/articles/<int:article_id>/draft', methods=['POST'])
+@login_required
+def article_draft(article_id):
+    return act(article_id, service.unschedule_article,
+               _('Article taken back to a draft.'))
+
+
+@bp.route('/articles/<int:article_id>/publish', methods=['POST'])
+@login_required
+def article_publish(article_id):
+    return act(article_id, service.publish_article, _('Article published.'))
+
+
+@bp.route('/articles/<int:article_id>/unpublish', methods=['POST'])
+@login_required
+def article_unpublish(article_id):
+    return act(article_id, service.unpublish_article,
+               _('Article unpublished.'))
+
+
+@bp.route('/articles/<int:article_id>/delete', methods=['POST'])
+@login_required
+def article_delete(article_id):
+    return act(article_id, service.delete_article, _('Article deleted.'),
+               leave=url_for('main.articles'))
+
+
+@bp.route('/articles/<int:article_id>/revisions')
+@login_required
+def article_revisions(article_id):
+    article = own_article(article_id)
+    revisions = service.list_revisions(author_of_request(), article)
+    return render_template(
+        'articles/revisions.html', title=_('Revisions'), article=article,
+        rows=[{'revision': revision,
+               'cta': service.revision_dict(revision)['cta']}
+              for revision in revisions],
+        time_format=TIME_FORMAT)
+
+
+@bp.route('/admin/cta-domains', methods=['GET', 'POST'])
+@admin_required
+def cta_domains():
+    form = CtaDomainForm()
+    error = None
+    if request.method == 'POST':
+        if not form.validate_on_submit():
+            error = _('The form could not be saved. Please try again.')
+        else:
+            try:
+                domain = domains.add_domain(author_of_request(),
+                                            form.domain.data)
+            except ArticleError as failure:
+                error = str(failure.message)
+            else:
+                flash(_('%(domain)s was added.', domain=domain.domain))
+                return redirect(url_for('main.cta_domains'))
+    return render_template(
+        'articles/domains.html', title=_('Call to action domains'),
+        form=form, error=error, rows=domains.list_domains(),
+        remove_form=EmptyForm(formdata=None))
+
+
+@bp.route('/admin/cta-domains/<domain>/remove', methods=['POST'])
+@admin_required
+def cta_domain_remove(domain):
+    if not EmptyForm().validate_on_submit():
+        flash(_('Your request could not be completed. Please try again.'),
+              'danger')
+        return redirect(url_for('main.cta_domains'))
+    try:
+        removed = domains.remove_domain(author_of_request(), domain)
+    except ArticleError as error:
+        if error.status == 404:
+            flash(str(error.message), 'danger')
+            return redirect(url_for('main.cta_domains'))
+        abort(error.status)
+    flash(_('%(domain)s was removed.', domain=removed))
+    return redirect(url_for('main.cta_domains'))

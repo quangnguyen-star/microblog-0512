@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% import "bootstrap_wtf.html" as wtf %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.articles') }}">{{ _('All articles') }}</a></p>
+    <h1>{{ _('Edit article') if article else _('New article') }}</h1>
+    {% if article %}
+    <p class="text-body-secondary">
+        <span class="badge text-bg-secondary fs-6" data-testid="article-status">{{ status_labels[article.status] }}</span>
+        <span class="ms-2" data-testid="article-updated">{{ _('Updated %(when)s UTC', when=article.updated_at.strftime(time_format)) }}</span>
+        {% if article.status == 'scheduled' and article.scheduled_for %}
+        <span class="ms-2" data-testid="article-scheduled">{{ _('Goes out %(when)s UTC', when=article.scheduled_for.strftime(time_format)) }}</span>
+        {% endif %}
+        <a class="ms-2" href="{{ url_for('main.article_page', slug=article.slug) }}" data-testid="article-view">{{ _('View article') if article.status == 'published' else _('Preview') }}</a>
+        <a class="ms-2" href="{{ url_for('main.article_revisions', article_id=article.id) }}" data-testid="article-revisions-link">{{ ngettext('%(num)d revision', '%(num)d revisions', revision_count) }}</a>
+    </p>
+    {% endif %}
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="article-form-error">{{ error }}</div>
+    {% endif %}
+    <form action="{{ form_url }}" method="post" novalidate data-testid="article-form">
+        {{ form.hidden_tag() }}
+        {{ wtf.form_field(form.title, true) }}
+        <div class="mb-3">
+            {{ form.body_md.label(class='form-label') }}
+            {{ form.body_md(class='form-control', rows=16, **{'aria-describedby': 'body-help'}) }}
+            <div class="form-text" id="body-help">{{ _('Write in Markdown. Images show only when they are GIFs from GIPHY.') }}</div>
+        </div>
+        {{ wtf.form_field(form.tags) }}
+        {% if 'slug' in form %}
+        <div class="mb-3">
+            {{ form.slug.label(class='form-label') }}
+            {{ form.slug(class='form-control', maxlength=100, **{'aria-describedby': 'slug-help'}) }}
+            <div class="form-text" id="slug-help">{{ _('The article lives at %(address)s. The old address keeps leading here.', address=public_address) }}</div>
+        </div>
+        {% endif %}
+        <div class="mb-3" data-testid="article-cover-tools">
+            <span class="form-label d-block">{{ _('Cover GIF (optional)') }}</span>
+            {% include '_gif_picker.html' %}
+        </div>
+        <fieldset class="mb-3">
+            <legend class="h5">{{ _('Call to action') }}</legend>
+            <p class="form-text">{{ _('A button at the end of the article. The link must be an https address on one of the allowed domains.') }}</p>
+            {{ wtf.form_field(form.cta_heading) }}
+            <div class="mb-3">
+                {{ form.cta_text.label(class='form-label') }}
+                {{ form.cta_text(class='form-control', rows=2, maxlength=300) }}
+            </div>
+            {{ wtf.form_field(form.cta_label) }}
+            {{ wtf.form_field(form.cta_url) }}
+        </fieldset>
+        {% if article %}
+        <button type="submit" class="btn btn-primary" data-testid="article-save">{{ _('Save changes') }}</button>
+        {% else %}
+        <button type="submit" class="btn btn-primary" data-testid="article-save-draft">{{ _('Save draft') }}</button>
+        {% endif %}
+        <a class="btn btn-link" href="{{ cancel_url }}">{{ _('Cancel') }}</a>
+    </form>
+
+    {% if article %}
+    <section class="mt-4" data-testid="article-state">
+        <h2 class="h4">{{ _('Status') }}</h2>
+        {% if article.status == 'draft' %}
+        <form class="row g-2 align-items-end mb-3" method="post" action="{{ url_for('main.article_schedule', article_id=article.id) }}" data-testid="article-schedule-form">
+            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
+            <div class="col-auto">
+                <label class="form-label" for="publish-at">{{ _('Publish at (UTC)') }}</label>
+                <input type="datetime-local" class="form-control" id="publish-at" name="publish_at" data-testid="article-publish-at">
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-outline-primary" data-testid="article-schedule">{{ _('Schedule') }}</button>
+            </div>
+        </form>
+        {% endif %}
+        {% if article.status == 'scheduled' %}
+        <form class="d-inline" method="post" action="{{ url_for('main.article_draft', article_id=article.id) }}">
+            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary" data-testid="article-draft">{{ _('Back to draft') }}</button>
+        </form>
+        {% endif %}
+        {% if article.status in ('draft', 'scheduled', 'unpublished') %}
+        <form class="d-inline" method="post" action="{{ url_for('main.article_publish', article_id=article.id) }}">
+            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
+            <button type="submit" class="btn btn-primary" data-testid="article-publish">{{ _('Publish again') if article.status == 'unpublished' else _('Publish now') }}</button>
+        </form>
+        {% endif %}
+        {% if article.status == 'published' %}
+        <form class="d-inline" method="post" action="{{ url_for('main.article_unpublish', article_id=article.id) }}">
+            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary" data-testid="article-unpublish">{{ _('Unpublish') }}</button>
+        </form>
+        {% endif %}
+        {% if article.status in ('draft', 'unpublished') %}
+        <form class="d-inline" method="post" action="{{ url_for('main.article_delete', article_id=article.id) }}">
+            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger" data-testid="article-delete">{{ _('Delete article') }}</button>
+        </form>
+        {% endif %}
+    </section>
+    {% endif %}
+{% endblock %}

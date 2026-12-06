@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Articles') }}</h1>
+    <p>
+        <a class="btn btn-primary" href="{{ url_for('main.article_new') }}" data-testid="article-new">{{ _('New article') }}</a>
+        {% if can_manage_domains %}
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.cta_domains') }}" data-testid="cta-domains-link">{{ _('Call to action domains') }}</a>
+        {% endif %}
+    </p>
+
+    {% if articles %}
+    <ul class="list-group mb-3" data-testid="articles-list">
+        {% for article in articles %}
+        <li class="list-group-item" data-testid="article-row-{{ article.id }}">
+            <div class="d-flex justify-content-between align-items-start">
+                <a class="fw-semibold text-break" href="{{ url_for('main.article_edit', article_id=article.id) }}" data-testid="article-edit-{{ article.id }}">{{ article.title }}</a>
+                <span class="badge text-bg-secondary" data-testid="article-status-{{ article.id }}">{{ status_labels[article.status] }}</span>
+            </div>
+            <div class="text-body-secondary small">
+                <span class="me-3" data-testid="article-updated-{{ article.id }}">{{ _('Updated %(when)s UTC', when=article.updated_at.strftime(time_format)) }}</span>
+                {% if article.status == 'scheduled' and article.scheduled_for %}
+                <span class="me-3" data-testid="article-scheduled-{{ article.id }}">{{ _('Goes out %(when)s UTC', when=article.scheduled_for.strftime(time_format)) }}</span>
+                {% endif %}
+                {% if article.status == 'published' %}
+                <a class="me-3" href="{{ url_for('main.article_page', slug=article.slug) }}" data-testid="article-view-{{ article.id }}">{{ _('View') }}</a>
+                {% endif %}
+                <a href="{{ url_for('main.article_revisions', article_id=article.id) }}" data-testid="article-revisions-{{ article.id }}">{{ _('Revisions') }}</a>
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+    {% include '_pagination.html' %}
+    {% else %}
+    <p data-testid="articles-empty">{{ _('You have not written an article yet. Start with a new article.') }}</p>
+    {% endif %}
+{% endblock %}

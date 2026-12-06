@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.article_edit', article_id=article.id) }}" data-testid="article-back">{{ _('Back to the article') }}</a></p>
+    <h1 class="text-break">{{ _('Revisions of %(title)s', title=article.title) }}</h1>
+    {% if rows %}
+    <p class="text-body-secondary">{{ _('A revision is a version that was published. Drafts are edited in place and are not kept.') }}</p>
+    <ul class="list-group mb-3" data-testid="revisions-list">
+        {% for row in rows %}
+        {% set revision = row.revision %}
+        <li class="list-group-item" data-testid="revision-{{ revision.number }}">
+            <div class="d-flex justify-content-between align-items-start">
+                <span class="fw-semibold text-break">{{ revision.title }}</span>
+                <span class="badge text-bg-secondary">{{ _('Revision %(number)d', number=revision.number) }}</span>
+            </div>
+            <div class="text-body-secondary small">{{ _('Saved %(when)s UTC', when=revision.created_at.strftime('%Y-%m-%d %H:%M')) }}</div>
+            <details class="mt-2">
+                <summary>{{ _('Show this version') }}</summary>
+                <pre class="mt-2 text-break" style="white-space: pre-wrap;">{{ revision.body_md }}</pre>
+                {% if revision.cover_gif_url %}
+                <p class="small mb-1">{{ _('Cover GIF: %(url)s', url=revision.cover_gif_url) }}</p>
+                {% endif %}
+                {% if row.cta %}
+                <p class="small mb-0">{{ _('Call to action: %(label)s, %(url)s', label=row.cta.label, url=row.cta.url) }}</p>
+                {% endif %}
+            </details>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="revisions-empty">{{ _('This article has not been published yet, so it has no revisions.') }}</p>
+    {% endif %}
+{% endblock %}

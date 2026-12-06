@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block head %}
+    <meta name="description" content="{{ seo.description }}">
+    <link rel="canonical" href="{{ seo.canonical }}">
+    {% if article.status != 'published' %}
+    <meta name="robots" content="noindex">
+    {% endif %}
+    {% for name, content in seo.open_graph.items() %}
+    <meta {{ 'name' if name.startswith('twitter:') else 'property' }}="{{ name }}" content="{{ content }}">
+    {% endfor %}
+    <script type="application/ld+json">{{ seo.json_ld|safe }}</script>
+{% endblock %}
+
+{% block content %}
+    <article data-testid="article-{{ article.id }}">
+        {% if banner %}
+        <div class="alert alert-warning" role="status" data-testid="article-banner">{{ banner }}</div>
+        {% endif %}
+        <h1 class="text-break" data-testid="article-title">{{ article.title }}</h1>
+        <p class="text-body-secondary">
+            <a href="{{ url_for('main.user', username=author.username) }}" data-testid="article-author">{{ author.username }}</a>
+            {% if article.published_at %}
+            <span class="mx-1" aria-hidden="true">&middot;</span>
+            <time datetime="{{ article.published_at.strftime('%Y-%m-%d') }}" data-testid="article-published">{{ _('Published %(date)s', date=article.published_at.strftime('%Y-%m-%d')) }}</time>
+            {% endif %}
+            {% if updated %}
+            <span class="mx-1" aria-hidden="true">&middot;</span>
+            <time datetime="{{ article.updated_at.strftime('%Y-%m-%d') }}" data-testid="article-updated">{{ _('Updated %(date)s', date=article.updated_at.strftime('%Y-%m-%d')) }}</time>
+            {% endif %}
+        </p>
+        {% if article.cover_gif_url %}
+        <p><img src="{{ article.cover_gif_url }}" alt="{{ _('Cover GIF') }}" class="img-fluid rounded" data-testid="article-cover"></p>
+        {% endif %}
+        <div class="article-body text-break" data-testid="article-body">{{ body_html }}</div>
+        {% if tags %}
+        <ul class="list-inline" data-testid="article-tags">
+            {% for tag in tags %}
+            <li class="list-inline-item"><a href="{{ url_for('main.tag_page', name=tag) }}" data-testid="article-tag-{{ tag }}">#{{ tag }}</a></li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if cta %}
+        <aside class="card card-body my-4" data-testid="article-cta-{{ article.id }}">
+            {% if cta.heading %}
+            <h2 class="h5">{{ cta.heading }}</h2>
+            {% endif %}
+            {% if cta.text %}
+            <p class="text-break">{{ cta.text }}</p>
+            {% endif %}
+            <div>
+                <a class="btn btn-primary" href="{{ cta.url }}" rel="nofollow sponsored noopener" data-testid="article-cta-link-{{ article.id }}">{{ cta.label }}</a>
+            </div>
+        </aside>
+        {% endif %}
+        <p>
+            {% if mine %}
+            <a class="btn btn-outline-primary btn-sm" href="{{ url_for('main.article_edit', article_id=article.id) }}" data-testid="article-edit-link-{{ article.id }}">{{ _('Edit article') }}</a>
+            {% endif %}
+            {% if report_url %}
+            <a class="small" href="{{ report_url }}" data-testid="report-article-{{ article.id }}">{{ _('Report this article') }}</a>
+            {% endif %}
+        </p>
+    </article>
+{% endblock %}
