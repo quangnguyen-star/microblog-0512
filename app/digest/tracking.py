@@ -57,7 +57,11 @@ def record_click(token, n, now=None):
 def unsubscribe(token, now=None):
     """Turn the digest off for the user the digest of `token` was sent to.
     It works however old the digest is, and again when it is already off.
-    False for an unknown token, True otherwise."""
+    False for an unknown token, True otherwise.
+
+    The web route must not call this on a plain GET: mail scanners and link
+    previews fetch every link of a message, and would unsubscribe everybody.
+    It confirms by POST (docs/digest.md)."""
     digest = digest_of(token)
     if digest is None:
         return False

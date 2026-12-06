@@ -1,16 +1,18 @@
 #!/usr/bin/env python
 from datetime import date, datetime, timedelta, timezone
+import inspect
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 import sqlalchemy as sa
-from app import create_app, db, gemini, holidays, mail
+from sqlalchemy.exc import IntegrityError, OperationalError
+from app import create_app, db, gemini, holidays, mail, usage
 from app.digest import jobs, metrics, service, tracking
 from app.digest.jobs import SendDay, digest_tick
 from app.feed import ranking
 from app.models import (
-    Digest, DigestClick, DigestLink, DigestOpen, ForYouEntry, Post, User,
-    UserBlock, UserMute)
+    Article, Digest, DigestClick, DigestLink, DigestOpen, ForYouEntry, Post,
+    User, UserBlock, UserMute)
 from config import Config
 
 # A Monday, in ISO week 2026-W11.
@@ -65,6 +67,8 @@ class DigestBase(unittest.TestCase):
         # ones; only generate_json, which needs the network, is replaced, by
         # an autospec so a call that does not fit its signature fails here.
         self.reply = None
+        self.replies = []
+        self.during_call = None
         self.prompts = []
         self.open_transactions = []
         self.generate_json = self.patch(gemini, 'generate_json',
@@ -137,13 +141,17 @@ class DigestBase(unittest.TestCase):
         """What gemini.generate_json does to its caller, minus the network:
         it commits the session, which expires every object the caller holds,
         and then answers with `self.reply` run through `validate`, or raises
-        it when it is an exception."""
+        it when it is an exception. `replies` are used first, one a call; and
+        `during_call` runs while the call is out, as another request would."""
         self.prompts.append((prompt, kwargs))
         self.open_transactions.append(db.session.in_transaction())
         db.session.commit()
-        if isinstance(self.reply, BaseException):
-            raise self.reply
-        return validate(self.reply)
+        if self.during_call is not None:
+            self.during_call()
+        reply = self.replies.pop(0) if self.replies else self.reply
+        if isinstance(reply, BaseException):
+            raise reply
+        return validate(reply)
 
     def set_key(self):
         self.app.config['GEMINI_API_KEY'] = 'test-key'
@@ -338,7 +346,7 @@ class TickTest(DigestBase):
         self.assertEqual(self.tick(datetime(2026, 3, 10, 12, 0)),
                          (counts(), []))
 
-    def test_a_sunday_holiday_takes_the_week_of_the_monday_it_moved_to(self):
+    def test_a_sunday_moved_to_monday_keeps_the_week_of_the_sunday(self):
         self.add_reader(digest_day=7)
         self.holiday_on.side_effect = lambda day, country: (
             'Holiday' if day == date(2026, 3, 8) else None)
@@ -346,11 +354,33 @@ class TickTest(DigestBase):
                          (counts(), []))
         result, _ = self.tick(MONDAY)
         self.assertEqual(result, counts(sent=1))
-        self.assertEqual(self.all_digests()[0].week_key, WEEK)
-        self.assertEqual(self.tick(datetime(2026, 3, 15, 12, 0)),
+        self.assertEqual(self.all_digests()[0].week_key, '2026-W10')
+        self.assertEqual(self.tick(MONDAY + timedelta(hours=8)),
+                         (counts(), []))
+
+    def test_the_sunday_after_a_moved_one_gets_its_own_digest(self):
+        self.add_reader(digest_day=7)
+        self.holiday_on.side_effect = lambda day, country: (
+            'Holiday' if day == date(2026, 3, 8) else None)
+        self.assertEqual(self.tick(MONDAY)[0], counts(sent=1))
+        result, messages = self.tick(datetime(2026, 3, 15, 12, 0))
+        self.assertEqual((result, len(messages)), (counts(sent=1), 1))
+        self.assertEqual(self.tick(datetime(2026, 3, 16, 12, 0)),
                          (counts(), []))
         result, _ = self.tick(datetime(2026, 3, 22, 12, 0))
         self.assertEqual(result, counts(sent=1))
+        self.assertEqual([digest.week_key for digest in self.all_digests()],
+                         ['2026-W10', '2026-W11', '2026-W12'])
+
+    def test_a_late_sunday_holiday_does_not_make_a_second_digest(self):
+        self.add_reader(digest_day=7)
+        self.assertEqual(self.tick(datetime(2026, 3, 8, 12, 0))[0],
+                         counts(sent=1))
+        self.holiday_on.side_effect = lambda day, country: (
+            'Holiday' if day == date(2026, 3, 8) else None)
+        self.assertEqual(self.tick(MONDAY), (counts(), []))
+        self.assertEqual([digest.week_key for digest in self.all_digests()],
+                         ['2026-W10'])
 
     def test_the_claim_is_made_before_the_send(self):
         reader = self.add_reader()
@@ -439,10 +469,90 @@ class TickTest(DigestBase):
         self.assertEqual(result, counts(sent=1, failed=1))
         self.assertEqual([message.recipients[0] for message in messages],
                          ['reader1@example.com'])
-        self.assertEqual(
-            (self.digest_of(first).status, self.digest_of(first).error),
-            ('failed', 'ValueError'))
+        self.assertIsNone(self.digest_of(first))
         self.assertEqual(self.digest_of(second).status, 'sent')
+        result, messages = self.tick(MONDAY + timedelta(minutes=1))
+        self.assertEqual(result, counts(sent=1))
+        self.assertEqual([message.recipients[0] for message in messages],
+                         ['reader0@example.com'])
+
+    def test_a_failure_before_the_send_does_not_use_up_the_week(self):
+        reader = self.add_reader()
+        with mock.patch.object(service, 'render_digest',
+                               side_effect=ValueError('bad template')):
+            with self.assertLogs(self.app.logger, 'WARNING') as logs:
+                result, messages = self.tick()
+        self.assertEqual((result, messages), (counts(failed=1), []))
+        self.assertEqual(self.all_digests(), [])
+        self.assertEqual(db.session.scalars(sa.select(DigestLink)).all(), [])
+        self.assertIn('ValueError', '\n'.join(logs.output))
+        result, messages = self.tick(MONDAY + timedelta(minutes=1))
+        self.assertEqual(result, counts(sent=1))
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(self.digest_of(reader).status, 'sent')
+
+    def test_a_database_error_while_building_does_not_use_up_the_week(self):
+        reader = self.add_reader()
+        error = OperationalError('SELECT 1', {}, Exception('gone away'))
+        with mock.patch.object(service, 'build_digest', side_effect=error):
+            with self.assertLogs(self.app.logger, 'WARNING'):
+                result, messages = self.tick()
+        self.assertEqual((result, messages), (counts(failed=1), []))
+        self.assertEqual(self.all_digests(), [])
+        result, messages = self.tick(MONDAY + timedelta(minutes=1))
+        self.assertEqual((result, len(messages)), (counts(sent=1), 1))
+        self.assertEqual(self.digest_of(reader).status, 'sent')
+
+    def test_a_claim_is_given_back_only_while_it_is_still_sending(self):
+        reader = self.add_reader()
+        claimed = service.claim_digest(reader.id, WEEK, MONDAY)
+        digest_id = claimed.id
+        service.finish_digest(digest_id, 'failed', MONDAY, error='Timeout')
+        db.session.add(DigestLink(digest_id=digest_id, n=1,
+                                  url=f'{BASE}/for-you'))
+        db.session.commit()
+        service.release_claim(digest_id)
+        self.assertEqual(self.digest_of(reader).status, 'failed')
+        self.assertEqual(len(db.session.scalars(sa.select(DigestLink)).all()),
+                         1)
+
+    def test_a_database_error_after_the_send_still_counts_as_sent(self):
+        reader = self.add_reader()
+        real_finish = service.finish_digest
+        errors = [OperationalError('UPDATE digest', {}, Exception('gone'))]
+
+        def flaky(*args, **kwargs):
+            if errors:
+                raise errors.pop()
+            return real_finish(*args, **kwargs)
+
+        with mock.patch.object(service, 'finish_digest', flaky):
+            with self.assertLogs(self.app.logger, 'WARNING') as logs:
+                result, messages = self.tick()
+        self.assertEqual((result, len(messages)), (counts(sent=1), 1))
+        digest = self.digest_of(reader)
+        self.assertEqual((digest.status, digest.sent_at), ('sent', MONDAY))
+        self.assertIn('OperationalError', '\n'.join(logs.output))
+        self.assertNotIn('gone', '\n'.join(logs.output))
+
+    def test_a_digest_that_cannot_be_recorded_as_sent_is_still_counted(self):
+        reader = self.add_reader()
+        error = OperationalError('UPDATE digest', {}, Exception('gone'))
+        with mock.patch.object(service, 'finish_digest',
+                               side_effect=error) as finish:
+            with self.assertLogs(self.app.logger, 'WARNING'):
+                result, messages = self.tick()
+        self.assertEqual((result, len(messages)), (counts(sent=1), 1))
+        self.assertEqual(finish.call_count, 2)
+        self.assertEqual(self.digest_of(reader).status, 'sending')
+        self.assertEqual(self.tick(MONDAY + timedelta(minutes=1)),
+                         (counts(), []))
+
+    def test_a_bot_is_never_sent_a_digest(self):
+        bot = self.add_reader('botty', is_bot=True)
+        self.assertEqual(self.tick(), (counts(), []))
+        self.assertIsNone(service.send_digest(bot.id, WEEK, MONDAY))
+        self.assertEqual(self.all_digests(), [])
 
     def test_an_error_outside_the_digest_does_not_stop_the_batch(self):
         self.add_reader('reader0')
@@ -452,6 +562,79 @@ class TickTest(DigestBase):
             with self.assertLogs(self.app.logger, 'WARNING'):
                 result, _ = self.tick()
         self.assertEqual(result, counts(sent=1, failed=1))
+
+
+class DueUsersTest(DigestBase):
+    def asked_about(self, now=MONDAY):
+        """(the ids of the users send_day was asked about, due_users)."""
+        with mock.patch.object(jobs, 'send_day',
+                               wraps=jobs.send_day) as spy:
+            due = jobs.due_users(now)
+        return {call.args[0].id for call in spy.call_args_list}, due
+
+    def test_only_users_who_could_be_due_are_read(self):
+        due = self.add_reader('due')
+        lost = self.add_reader('lost', timezone='Nowhere/Land')
+        tokyo = self.add_reader('tokyo', timezone='Asia/Tokyo')
+        tokyo_sunday = self.add_reader('tokyo_sunday', digest_day=7,
+                                       timezone='Asia/Tokyo')
+        for name, fields in (
+                ('wednesday', {'digest_day': 3}),
+                ('tuesday', {'digest_day': 2}),
+                ('early', {'timezone': 'America/Los_Angeles'}),
+                ('auckland', {'timezone': 'Pacific/Auckland'}),
+                ('off', {'digest_enabled': False}),
+                ('botty', {'is_bot': True})):
+            self.add_reader(name, **fields)
+        read, due_now = self.asked_about()
+        self.assertEqual(read, {due.id, lost.id, tokyo.id, tokyo_sunday.id})
+        self.assertEqual(due_now, [(due.id, WEEK), (lost.id, WEEK),
+                                   (tokyo.id, WEEK)])
+
+    def test_a_chosen_day_a_holiday_moved_is_still_read_the_day_after(self):
+        reader = self.add_reader()
+        tuesday = datetime(2026, 3, 10, 12, 0)
+        self.assertEqual(self.asked_about(tuesday), ({reader.id}, []))
+        self.holiday_on.side_effect = lambda day, country: (
+            'Holiday' if day == date(2026, 3, 9) else None)
+        self.assertEqual(self.asked_about(tuesday),
+                         ({reader.id}, [(reader.id, WEEK)]))
+        wednesday = datetime(2026, 3, 11, 12, 0)
+        self.assertEqual(self.asked_about(wednesday), (set(), []))
+
+    def test_nobody_opted_in_reads_nobody(self):
+        self.add_reader('off', digest_enabled=False)
+        self.assertEqual(self.asked_about(), (set(), []))
+
+
+class ClaimTest(DigestBase):
+    def test_a_week_that_was_claimed_is_not_claimed_again(self):
+        reader = self.add_reader()
+        first = service.claim_digest(reader.id, WEEK, MONDAY)
+        first_id, first_token = first.id, first.token
+        self.assertIsNone(service.claim_digest(reader.id, WEEK, MONDAY))
+        self.assertEqual(
+            [(digest.id, digest.token) for digest in self.all_digests()],
+            [(first_id, first_token)])
+        self.assertIsNotNone(
+            service.claim_digest(reader.id, '2026-W12', MONDAY))
+
+    def test_a_claim_that_loses_the_race_gives_up_and_leaves_no_row(self):
+        reader = self.add_reader()
+        lost = IntegrityError('INSERT INTO digest', {}, Exception('unique'))
+        with mock.patch.object(db.session, 'commit', side_effect=lost):
+            self.assertIsNone(service.claim_digest(reader.id, WEEK, MONDAY))
+        self.assertEqual(self.all_digests(), [])
+        self.assertIsNotNone(service.claim_digest(reader.id, WEEK, MONDAY))
+
+    def test_a_digest_another_run_claimed_first_is_left_to_it(self):
+        reader = self.add_reader()
+        service.claim_digest(reader.id, WEEK, MONDAY)
+        with mock.patch.object(jobs, 'due_users',
+                               return_value=[(reader.id, WEEK)]):
+            result, messages = self.tick()
+        self.assertEqual((result, messages), (counts(), []))
+        self.assertEqual(len(self.all_digests()), 1)
 
 
 class RateLimitTest(DigestBase):
@@ -482,13 +665,50 @@ class RateLimitTest(DigestBase):
         self.assertEqual(result, counts(skipped=1, sent=1))
         self.assertEqual(len(messages), 1)
 
+    def test_a_run_has_a_budget_of_three_hundred_seconds(self):
+        self.assertEqual(jobs.BUDGET_SECONDS, 300)
+        self.assertEqual(
+            inspect.signature(digest_tick).parameters['budget'].default, 300)
+
+    def test_a_run_starts_no_user_once_its_budget_is_spent(self):
+        for n in range(5):
+            self.add_reader(f'reader{n}')
+        spent = [0.0]
+        real_send = service.send_email
+
+        def slow_send(*args, **kwargs):
+            spent[0] += 100
+            return real_send(*args, **kwargs)
+
+        with mail.record_messages() as outbox:
+            with mock.patch.object(service, 'send_email', slow_send):
+                first = digest_tick(MONDAY, budget=250,
+                                    clock=lambda: spent[0])
+            self.assertEqual(first, counts(sent=3, deferred=2))
+            second = digest_tick(MONDAY, budget=250, clock=lambda: 0.0)
+        self.assertEqual(second, counts(sent=2))
+        self.assertEqual(sorted(message.recipients[0] for message in outbox),
+                         [f'reader{n}@example.com' for n in range(5)])
+
+    def test_a_spent_budget_defers_everyone(self):
+        self.add_reader('reader0')
+        self.add_reader('reader1')
+        with mail.record_messages() as outbox:
+            result = digest_tick(MONDAY, budget=0, clock=lambda: 5.0)
+        self.assertEqual((result, list(outbox)), (counts(deferred=2), []))
+        self.assertEqual(self.all_digests(), [])
+
 
 class ContentTest(DigestBase):
     def test_the_posts_are_the_top_five_of_the_stored_list_in_rank_order(self):
         reader = self.add_reader(posts=list(reversed(self.posts)))
         content = service.build_digest(reader, MONDAY)
-        self.assertEqual([post.id for post in content.posts],
+        self.assertEqual([item.post_id for item in content.items],
                          [post.id for post in reversed(self.posts[1:])])
+        self.assertEqual(
+            content.items[-1],
+            service.Item(self.posts[1].id, self.bob.id, 'bob', 'second post',
+                         f'{BASE}/user/bob#post{self.posts[1].id}'))
         self.rank_for_user.assert_not_called()
 
     def test_posts_the_reader_may_not_see_are_left_out(self):
@@ -509,9 +729,9 @@ class ContentTest(DigestBase):
         db.session.commit()
         wanted = [post.id for post in self.posts[:5]]
         content = service.build_digest(reader, MONDAY)
-        self.assertEqual([post.id for post in content.posts], wanted)
+        self.assertEqual([item.post_id for item in content.items], wanted)
         content = service.build_digest(admin, MONDAY)
-        self.assertEqual([post.id for post in content.posts], wanted)
+        self.assertEqual([item.post_id for item in content.items], wanted)
 
     def test_an_empty_list_is_replaced_by_a_fresh_ranking(self):
         reader = self.add_reader(posts=[])
@@ -519,7 +739,8 @@ class ContentTest(DigestBase):
         self.rank_for_user.return_value = [
             SimpleNamespace(post=post) for post in ranked]
         content = service.build_digest(reader, MONDAY)
-        self.assertEqual(content.posts, ranked)
+        self.assertEqual([item.post_id for item in content.items],
+                         [post.id for post in ranked])
         args, kwargs = self.rank_for_user.call_args
         self.assertIs(args[0], reader)
         self.assertEqual(args[1], MONDAY)
@@ -531,7 +752,52 @@ class ContentTest(DigestBase):
         self.rank_for_user.return_value = [
             SimpleNamespace(post=self.posts[0])]
         content = service.build_digest(reader, MONDAY)
-        self.assertEqual(content.posts, [self.posts[0]])
+        self.assertEqual([item.post_id for item in content.items],
+                         [self.posts[0].id])
+
+    def add_companion(self, status, name):
+        """The companion post of an article in `status`."""
+        companion = self.add_post(self.amy, f'companion of {name}')
+        db.session.add(Article(
+            author_id=self.amy.id, title=name, slug=name, status=status,
+            companion_post_id=companion.id))
+        db.session.commit()
+        return companion
+
+    def test_the_companion_of_an_unpublished_article_is_left_out(self):
+        for index, (status, shown) in enumerate(
+                (('draft', False), ('scheduled', False),
+                 ('published', True))):
+            with self.subTest(status):
+                companion = self.add_companion(status, f'title-{status}')
+                reader = self.add_reader(f'reader{index}',
+                                         posts=[companion] + self.posts)
+                content = service.build_digest(reader, MONDAY)
+                shown_ids = [item.post_id for item in content.items]
+                self.assertEqual(companion.id in shown_ids, shown)
+                self.assertEqual(len(shown_ids), 5)
+                self.assertEqual(
+                    any('companion of' in item.body
+                        for item in content.items), shown)
+
+    def test_a_fresh_ranking_is_held_to_what_the_reader_may_see(self):
+        draft = self.add_companion('draft', 'a-draft')
+        hidden = self.add_post(self.amy, 'hidden post', hidden=True)
+        reader = self.add_reader(posts=[])
+        self.rank_for_user.return_value = [
+            SimpleNamespace(post=post)
+            for post in (draft, hidden, self.posts[0])]
+        content = service.build_digest(reader, MONDAY)
+        self.assertEqual([item.post_id for item in content.items],
+                         [self.posts[0].id])
+
+    def test_a_nul_character_is_dropped_from_what_a_post_says(self):
+        post = SimpleNamespace(content_warning=None, body='a\x00b')
+        warned = SimpleNamespace(content_warning='x\x00y', body='body')
+        reader = SimpleNamespace(show_cw_always=False)
+        self.assertEqual(service.shown_body(post, reader), 'ab')
+        self.assertEqual(service.shown_body(warned, reader),
+                         'Content warning: xy')
 
     def test_no_posts_means_no_email(self):
         reader = self.add_reader(posts=[])
@@ -629,6 +895,7 @@ class SummaryTest(DigestBase):
         self.assertEqual(result, counts(sent=1))
         self.generate_json.assert_not_called()
         self.assertEqual(self.digest_of(reader).summary_status, 'unavailable')
+        self.assertEqual(usage.used('digest_gemini', 0, 'day'), 0)
 
     def test_a_failure_goes_out_without_a_summary(self):
         self.set_key()
@@ -656,10 +923,162 @@ class SummaryTest(DigestBase):
                        {'summary': 3, 'post_ids': []},
                        {'summary': 'Hi', 'post_ids': 1},
                        {'summary': 'Hi', 'post_ids': ['1']},
-                       {'summary': 'Hi', 'post_ids': [True]}):
+                       {'summary': 'Hi', 'post_ids': [True]},
+                       {'summary': 'Hi', 'post_ids': []},
+                       {'summary': 'a' * 301, 'post_ids': [1]}):
             with self.subTest(answer):
                 with self.assertRaises(ValueError):
                     service.validate_summary(answer)
+        self.assertEqual(
+            service.validate_summary({'summary': 'a' * 300, 'post_ids': [1]}),
+            {'summary': 'a' * 300, 'post_ids': [1]})
+
+    def test_a_summary_is_at_most_three_hundred_characters(self):
+        items = [service.Item(1, 1, 'amy', 'text', 'url')]
+        self.assertTrue(service.summary_is_sound('a' * 300, [1], items))
+        self.assertFalse(service.summary_is_sound('a' * 301, [1], items))
+
+    def test_a_summary_must_cite_a_post(self):
+        items = [service.Item(1, 1, 'amy', 'text', 'url')]
+        self.assertTrue(service.summary_is_sound('Posts by @amy.', [1], items))
+        self.assertFalse(service.summary_is_sound('Posts by @amy.', [], items))
+
+    def test_an_over_long_summary_goes_out_without_one(self):
+        reader = self.add_reader()
+        self.summary('a' * 301, [self.posts[0].id])
+        with mock.patch.object(self.app.logger, 'warning'):
+            result, messages = self.tick()
+        self.assertEqual(result, counts(sent=1))
+        self.assertEqual(self.digest_of(reader).summary_status, 'failed')
+        self.assertNotIn('a' * 301, messages[0].body)
+
+    def test_a_summary_without_post_ids_goes_out_without_one(self):
+        reader = self.add_reader()
+        self.summary('Posts by @amy.', [])
+        with mock.patch.object(self.app.logger, 'warning'):
+            result, messages = self.tick()
+        self.assertEqual(result, counts(sent=1))
+        self.assertEqual(self.digest_of(reader).summary_status, 'failed')
+        self.assertNotIn('Posts by @amy.', messages[0].body)
+
+    def test_a_link_an_address_or_a_control_character_drops_the_summary(self):
+        cases = ('Posts by @amy, read https://spam.example now.',
+                 'Posts by @amy, see HTTP://SPAM.EXAMPLE.',
+                 'Posts by @amy, see www.spam.example.',
+                 'Posts by @amy, write to spam@example.com.',
+                 'Posts by @amy.\x07',
+                 'Posts by @amy.\x00')
+        for index, text in enumerate(cases):
+            with self.subTest(text):
+                reader = self.add_reader(f'reader{index}')
+                self.summary(text, [self.posts[0].id])
+                result, messages = self.tick()
+                self.assertEqual(result, counts(sent=1))
+                self.assertEqual(self.digest_of(reader).summary_status,
+                                 'dropped')
+                self.assertNotIn(text, messages[0].body)
+                self.assertNotIn(text, messages[0].html)
+        self.assertEqual(
+            metrics.week_metrics(WEEK)['summaries_dropped'], len(cases))
+
+    def test_a_line_break_does_not_drop_a_summary(self):
+        reader = self.add_reader()
+        self.summary('Posts by @amy.\nAnd more.', [self.posts[0].id])
+        self.tick()
+        self.assertEqual(self.digest_of(reader).summary_status, 'ok')
+
+    def test_the_days_cap_ends_the_summaries_and_the_digests_still_go(self):
+        self.summary('Posts by @amy.', [self.posts[0].id])
+        readers = [self.add_reader(f'reader{n}') for n in range(3)]
+        with mock.patch.object(service, 'SUMMARY_DAILY_CAP', 2):
+            result, messages = self.tick()
+        self.assertEqual((result, len(messages)), (counts(sent=3), 3))
+        self.assertEqual(self.generate_json.call_count, 2)
+        self.assertEqual(
+            [self.digest_of(reader).summary_status for reader in readers],
+            ['ok', 'ok', 'unavailable'])
+        self.assertEqual(usage.used('digest_gemini', 0, 'day'), 2)
+
+    def test_three_gemini_errors_in_a_row_end_the_summaries_of_the_run(self):
+        self.set_key()
+        self.reply = gemini.GeminiError('timeout')
+        readers = [self.add_reader(f'reader{n}') for n in range(5)]
+        with mock.patch.object(self.app.logger, 'warning'):
+            result, messages = self.tick()
+            self.assertEqual((result, len(messages)), (counts(sent=5), 5))
+            self.assertEqual(self.generate_json.call_count, 3)
+            self.assertEqual(
+                [self.digest_of(reader).summary_status for reader in readers],
+                ['failed'] * 5)
+            self.tick(MONDAY + timedelta(days=7))
+        self.assertEqual(self.generate_json.call_count, 6)
+
+    def test_an_answer_starts_the_count_of_errors_again(self):
+        self.set_key()
+        error = gemini.GeminiError('timeout')
+        good = {'summary': 'Posts by @amy.', 'post_ids': [self.posts[0].id]}
+        self.replies = [error, error, good, error, error, error]
+        readers = [self.add_reader(f'reader{n}') for n in range(8)]
+        with mock.patch.object(self.app.logger, 'warning'):
+            result, _ = self.tick()
+        self.assertEqual(result, counts(sent=8))
+        self.assertEqual(self.generate_json.call_count, 6)
+        self.assertEqual(
+            [self.digest_of(reader).summary_status for reader in readers],
+            ['failed', 'failed', 'ok'] + ['failed'] * 5)
+
+    def hide(self, *post_ids):
+        """What another request does while Gemini is working."""
+        def hide_posts():
+            db.session.execute(sa.update(Post).where(Post.id.in_(post_ids))
+                               .values(hidden=True))
+            db.session.commit()
+        self.during_call = hide_posts
+
+    def test_a_post_hidden_during_the_call_is_not_emailed(self):
+        reader = self.add_reader()
+        ids = [post.id for post in self.posts]
+        self.summary('Posts by @amy and @bob.', ids[:2])
+        self.hide(ids[1])
+        result, messages = self.tick()
+        self.assertEqual(result, counts(sent=1))
+        for part in (messages[0].body, messages[0].html):
+            self.assertNotIn('second post', part)
+            self.assertNotIn('Posts by @amy and @bob.', part)
+            self.assertIn('first post', part)
+        digest = self.digest_of(reader)
+        self.assertEqual(digest.summary_status, 'dropped')
+        links = db.session.scalars(
+            sa.select(DigestLink).where(DigestLink.digest_id == digest.id)
+            .order_by(DigestLink.n)).all()
+        self.assertEqual([link.post_id for link in links],
+                         [ids[0]] + ids[2:5] + [None])
+
+    def test_a_post_deleted_during_the_call_is_neither_failure_nor_email(self):
+        reader = self.add_reader()
+        target = self.posts[1].id
+        self.summary('Posts by @amy.', [self.posts[0].id])
+
+        def delete_post():
+            db.session.execute(
+                sa.delete(ForYouEntry).where(ForYouEntry.post_id == target))
+            db.session.execute(sa.delete(Post).where(Post.id == target))
+            db.session.commit()
+
+        self.during_call = delete_post
+        result, messages = self.tick()
+        self.assertEqual(result, counts(sent=1))
+        self.assertNotIn('second post', messages[0].body)
+        self.assertIn('first post', messages[0].body)
+        self.assertEqual(self.digest_of(reader).summary_status, 'dropped')
+
+    def test_every_post_gone_during_the_call_means_no_email(self):
+        reader = self.add_reader()
+        self.summary('Posts by @amy.', [self.posts[0].id])
+        self.hide(*[post.id for post in self.posts])
+        result, messages = self.tick()
+        self.assertEqual((result, messages), (counts(skipped=1), []))
+        self.assertEqual(self.digest_of(reader).status, 'skipped')
 
 
 class TrackingTest(DigestBase):
