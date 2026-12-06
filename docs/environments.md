@@ -39,6 +39,19 @@ Staging allows `SEED_TEST_USER=1`, and its cookies are not forced to `Secure`.
 | `SEED_TEST_USER` | Production only: must not be truthy. |
 | `COOKIE_SECURE` | Production only, optional. See below. |
 
+## Keys of the AI moderation assistant
+
+These are optional in every environment. The assistant is off while `GEMINI_API_KEY` is empty: nothing is scored and no call is made. `docs/ai-moderation.md` describes what they control.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | unset | The Gemini key. Set it only as a secret of the deployment, never in a committed file. |
+| `GEMINI_MODEL` | `gemini-flash-latest` | The model name. |
+| `GEMINI_API_URL` | the Google models endpoint, as in `.env.example` | The base URL of the models API. QA overrides it to point at a stub. |
+| `AI_DAILY_CALL_CAP` | 300 | Most Gemini calls per UTC day, shared by scoring, repair, retries and re-scoring. |
+| `AI_SCORING_SECONDS` | 60 | Seconds between runs of the scoring job. 0 or less turns it off. |
+| `AI_SCORING_TICK_LIMIT` | 10 | Most posts one run scores. |
+
 ## Start-up errors
 
 `create_app()` validates the environment before it builds anything, and collects every problem into one `ConfigError`, so a single failed start tells you everything to fix:

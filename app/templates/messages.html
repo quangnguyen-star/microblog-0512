@@ -2,10 +2,27 @@
 
 {% block content %}
     <h1>{{ _('Messages') }}</h1>
-    {% for post in messages %}
-        {% include '_post.html' %}
-    {% endfor %}
+    {% if rows %}
+    <ul class="list-group mb-3">
+        {% for row in rows %}
+        {% set last = row.last_message %}
+        <li class="list-group-item position-relative" data-testid="conversation-row-{{ row.conversation.id }}">
+            <div class="d-flex align-items-center gap-3">
+                <div class="flex-grow-1 overflow-hidden">
+                    <a class="fw-bold stretched-link" href="{{ url_for('main.conversation', cid=row.conversation.id) }}">{{ row.other.username }}</a>
+                    <div class="text-truncate text-body-secondary" data-testid="conversation-preview-{{ row.conversation.id }}">{% if last.deleted_at %}{{ _('message deleted') }}{% elif last.body %}{{ last.body }}{% elif last.gif_url %}{{ _('GIF') }}{% else %}{{ _('Image') }}{% endif %}</div>
+                </div>
+                {% if row.unread_count %}
+                <span class="badge text-bg-danger" title="{{ _('Unread messages') }}" data-testid="conversation-unread-{{ row.conversation.id }}">{{ row.unread_count }}</span>
+                {% endif %}
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
     {% set newer_label = _('Newer messages') %}
     {% set older_label = _('Older messages') %}
     {% include '_pagination.html' %}
+    {% else %}
+    <p data-testid="conversations-empty">{{ _('No conversations yet.') }}</p>
+    {% endif %}
 {% endblock %}

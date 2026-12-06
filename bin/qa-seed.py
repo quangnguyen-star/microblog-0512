@@ -20,16 +20,24 @@ Post.gif_url it also prints the co_* and gf_* values the country and GIF scenari
 seed_country and seed_gif); a tree without those columns just leaves them out. When the app has the
 moderation workflow (User.is_moderator and app.moderation) it also prints the mo_* values the report,
 moderation, appeal, notice, audit and sweep scenarios start from (see seed_moderation), every row of it
-made by the app's own report, decision, appeal and sweep services.
-Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
+made by the app's own report, decision, appeal and sweep services. When the app has direct messages
+(app.messaging.service) it also prints the dm_* values the direct message scenarios start from (see
+DirectMessageSeed): the role users dm* of bin/qa-mint.py each get one Messages page of their own, and the
+API personas print a Basic credential (dm_<persona>_basic) made from the run, so it is the same on every call;
+the conversations, messages, images, blocks and reports are made by the app's own services, and a
+conversation a web scenario fills or starts is put back by a later seed of the same run.
+Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
+because a second call of the run finds them). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
 seed_admin_hide and the API personas of seed_moderation, whose generated passwords are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
+import base64
 import contextlib
 import csv
+import hashlib
 import json
 import os
 import re
@@ -58,6 +66,10 @@ HAS_COUNTRY = hasattr(User, 'country')
 HAS_GIF = hasattr(Post, 'gif_url')
 
 MODERATION_LOCK_KEY = 5354
+DIRECT_MESSAGE_LOCK_KEY = 5367
+DIRECT_MESSAGE_IMAGE_SIZE = (3000, 2000)
+DIRECT_MESSAGE_RATE_CONVERSATIONS = 10
+DIRECT_MESSAGE_PAGE_MESSAGES = 51
 OVERDUE_HOURS = 60
 MID_HOURS = 30
 FRESH_HOURS = 2
@@ -588,7 +600,7 @@ def moderation_services():
 
 
 @contextlib.contextmanager
-def run_lock():
+def run_lock(key=MODERATION_LOCK_KEY):
     """Make parallel seed calls of one QA run take turns on the rows only one scenario reads.
 
     A Postgres advisory lock, held on a connection of its own for as long as the block runs: the
@@ -598,12 +610,11 @@ def run_lock():
         yield
         return
     with db.engine.connect() as connection:
-        connection.execute(sa.text('SELECT pg_advisory_lock(:key)'), {'key': MODERATION_LOCK_KEY})
+        connection.execute(sa.text('SELECT pg_advisory_lock(:key)'), {'key': key})
         try:
             yield
         finally:
-            connection.execute(sa.text('SELECT pg_advisory_unlock(:key)'),
-                               {'key': MODERATION_LOCK_KEY})
+            connection.execute(sa.text('SELECT pg_advisory_unlock(:key)'), {'key': key})
             connection.commit()
 
 
@@ -1012,6 +1023,534 @@ def build_moderation(svc, run_id, login_email):
     return out
 
 
+try:
+    from app import models as app_models
+except ImportError:
+    app_models = None
+
+HAS_DM = app_models is not None and hasattr(app_models, 'DirectMessage')
+
+
+def messaging_services():
+    """The app's direct message modules, or None when the app has none."""
+    if not HAS_DM:
+        return None
+    try:
+        from app.messaging import blocks, reports, service
+    except ImportError:
+        return None
+    return SimpleNamespace(blocks=blocks, reports=reports, service=service)
+
+
+def direct_message_image():
+    """A PNG larger than the 1600 px limit, run through the app's own upload processing."""
+    from io import BytesIO
+
+    from PIL import Image
+    from werkzeug.datastructures import FileStorage
+
+    from app.messaging.images import process_upload
+
+    buffer = BytesIO()
+    Image.new('RGB', DIRECT_MESSAGE_IMAGE_SIZE, (30, 120, 200)).save(buffer, 'PNG')
+    buffer.seek(0)
+    return process_upload(FileStorage(stream=buffer, filename='qa-direct-message.png',
+                                      content_type='image/png'))
+
+
+class DirectMessageSeed:
+    """Makes the users, conversations and messages the direct message scenarios start from.
+
+    Everything another user did goes through the app's own code: start_conversation, send_message,
+    mark_seen, unsend_message and clear_conversation of the messaging service, block_user and
+    unblock_user of the block module, report_message of the report module, and process_upload for the
+    image. The only things written to the models directly are the ones no service can do: how old a
+    message is (nothing else can make time pass), the unread state a scenario put back, and the
+    conversations a scenario started or filled, which a later seed of the same run deletes again.
+
+    Every row is keyed by the QA run and never by the call, so a second call of the run (the other
+    group of scenarios, or a retry) finds the same users, conversations and messages and prints the
+    same ids. Each signed-in scenario has a role user of its own (the dm* roles of bin/qa-mint.py), and
+    the API scenarios have a persona whose password is made from the run, so it does not change between
+    calls. Users made here follow only each other: no existing user's follows or posts are touched.
+    Each part is made on its own, so one that fails leaves only its scenarios without rows.
+    """
+
+    def __init__(self, svc, run_id, login_email):
+        self.svc = svc
+        self.models = app_models
+        self.run_id = run_id
+        self.tag = f'QA RUN {run_id}'
+        self.run = slug(run_id)
+        self.local, self.domain = login_email.split('@', 1)
+        self.secret = str(current_app.config.get('SECRET_KEY') or '')
+        self.out = {}
+
+    def account(self, username, email):
+        user = find_user_by_email(email)
+        if user is None:
+            if len(username) > User.__table__.c.username.type.length:
+                raise RuntimeError(f'{username} is too long to be a username')
+            db.session.add(User(username=username, email=email,
+                                password_hash=UNUSABLE_PASSWORD_HASH))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                # QA seeds in parallel: another call (or the mint) made the user first.
+                db.session.rollback()
+            user = find_user_by_email(email)
+            if user is None:
+                raise RuntimeError(f'could not create {email}')
+        return user
+
+    def role_user(self, role):
+        email = f'{self.local}-{role}@{self.domain}'
+        return self.account(email, email)
+
+    def peer(self, label):
+        return self.account(f'qa-dm-{self.run}-{label}', f'qa+{self.run}-dm-{label}@{EMAIL_DOMAIN}')
+
+    def persona(self, label):
+        """A user the API scenarios sign in as: its Basic credential is printed, base64 encoded."""
+        user = self.peer(label)
+        password = hashlib.sha256(
+            f'{self.secret}|{self.run_id}|{label}'.encode()).hexdigest()[:24]
+        if user.password_hash is None or not user.check_password(password):
+            user.set_password(password)
+            db.session.commit()
+        credentials = f'{user.username}:{password}'.encode()
+        self.out[f'dm_{label}_basic'] = base64.b64encode(credentials).decode()
+        return user
+
+    def follow_both(self, first, second):
+        first.follow(second)
+        second.follow(first)
+        db.session.commit()
+
+    def conversation(self, creator, other):
+        conversation, _ = self.svc.service.start_conversation(creator, other)
+        db.session.commit()
+        return conversation
+
+    def find_message(self, conversation_id, key):
+        message = self.models.DirectMessage
+        return db.session.scalar(
+            sa.select(message.id).where(message.conversation_id == conversation_id,
+                                        message.body == f'{key} {self.tag}').order_by(message.id))
+
+    def message(self, conversation, sender, key, minutes_ago=0, **attachment):
+        """Send the message once; the key is the short text a scenario looks for, before the tag."""
+        found = self.find_message(conversation.id, key)
+        if found is not None:
+            return found
+        self.svc.service.send_message(sender, conversation, f'{key} {self.tag}', **attachment)
+        db.session.commit()
+        found = self.find_message(conversation.id, key)
+        if found is None:
+            raise RuntimeError(f'the message {key} was not stored')
+        if minutes_ago:
+            self.age(found, created_at=naive_utc() - timedelta(minutes=minutes_ago))
+        return found
+
+    def age(self, message_id, **columns):
+        """Move a message back in time, and the last_message_at of its conversation with it."""
+        message = db.session.get(self.models.DirectMessage, message_id)
+        for name, value in columns.items():
+            setattr(message, name, value)
+        db.session.flush()
+        conversation = db.session.get(self.models.Conversation, message.conversation_id)
+        conversation.last_message_at = db.session.scalar(
+            sa.select(sa.func.max(self.models.DirectMessage.created_at)).where(
+                self.models.DirectMessage.conversation_id == conversation.id))
+        db.session.commit()
+
+    def unsent(self, sender, message_id):
+        """Unsend the message, as its sender would inside the ten minute window."""
+        message = db.session.get(self.models.DirectMessage, message_id)
+        if message.deleted_at is None:
+            self.svc.service.unsend_message(sender, message)
+            db.session.commit()
+
+    def make_unread(self, conversation_id, viewer):
+        """Put back the unread state of a conversation a scenario opened, and the badge with it."""
+        message = self.models.DirectMessage
+        db.session.execute(
+            sa.update(message).where(message.conversation_id == conversation_id,
+                                     message.sender_id != viewer.id,
+                                     message.deleted_at.is_(None)).values(seen_at=None))
+        db.session.commit()
+        viewer = db.session.get(User, viewer.id)
+        viewer.add_notification('unread_message_count', viewer.unread_message_count())
+        db.session.commit()
+
+    def block(self, blocker, blocked, present):
+        if present:
+            self.svc.blocks.block_user(blocker, blocked)
+        else:
+            self.svc.blocks.unblock_user(blocker, blocked)
+
+    def conversation_between(self, first, second):
+        low, high = self.models.Conversation.pair_ids(first.id, second.id)
+        conversation = self.models.Conversation
+        return db.session.scalar(sa.select(conversation).where(
+            conversation.user_low_id == low, conversation.user_high_id == high))
+
+    def drop_conversation(self, first, second):
+        """Delete the conversation of two users with everything in it, so a scenario can start it again."""
+        conversation = self.conversation_between(first, second)
+        if conversation is None:
+            return
+        models = self.models
+        ids = sa.select(models.DirectMessage.id).where(
+            models.DirectMessage.conversation_id == conversation.id)
+        db.session.execute(sa.delete(models.DirectMessageImage).where(
+            models.DirectMessageImage.message_id.in_(ids)))
+        db.session.execute(sa.delete(models.DirectMessage).where(
+            models.DirectMessage.conversation_id == conversation.id))
+        db.session.execute(sa.delete(models.ConversationParticipant).where(
+            models.ConversationParticipant.conversation_id == conversation.id))
+        db.session.execute(sa.delete(models.Conversation).where(
+            models.Conversation.id == conversation.id))
+        db.session.commit()
+
+    def reset_extra(self, conversation_id, keep):
+        """Delete the messages a scenario sent in a conversation, keeping the seeded ones."""
+        message = self.models.DirectMessage
+        db.session.execute(sa.delete(message).where(message.conversation_id == conversation_id,
+                                                    message.id.not_in(list(keep) or [0])))
+        conversation = db.session.get(self.models.Conversation, conversation_id)
+        conversation.last_message_at = db.session.scalar(
+            sa.select(sa.func.max(message.created_at)).where(
+                message.conversation_id == conversation_id))
+        db.session.commit()
+
+    def uncleared(self, conversation_id, user):
+        """Put back the whole history of a conversation a scenario deleted for its user."""
+        participant = self.models.ConversationParticipant
+        db.session.execute(sa.update(participant).where(
+            participant.conversation_id == conversation_id,
+            participant.user_id == user.id).values(cleared_at=None))
+        db.session.commit()
+
+    def report(self, reporter, message_id, reason):
+        """File the report through the report module, once per reporter and message."""
+        report = self.models.MessageReport
+        found = db.session.scalar(sa.select(report.id).where(
+            report.reporter_id == reporter.id, report.message_id == message_id))
+        if found is None:
+            self.svc.reports.report_message(
+                reporter, db.session.get(self.models.DirectMessage, message_id), reason)
+            db.session.commit()
+
+    def forget_report(self, reporter, message_id):
+        report = self.models.MessageReport
+        db.session.execute(sa.delete(report).where(report.reporter_id == reporter.id,
+                                                   report.message_id == message_id))
+        db.session.commit()
+
+    def reopen(self, message_id):
+        """Put a reported message back as the admins found it: its reports open, the message not deleted."""
+        models = self.models
+        db.session.execute(sa.update(models.MessageReport).where(
+            models.MessageReport.message_id == message_id).values(
+                status='open', decided_at=None, decision_id=None))
+        db.session.execute(sa.update(models.DirectMessage).where(
+            models.DirectMessage.id == message_id).values(deleted_at=None, deleted_by_id=None))
+        db.session.commit()
+
+    def reported(self, label, reason):
+        """A message one user sent to another, which the other reported: the admins' reports start here."""
+        sender, reporter = self.peer(f'{label}s'), self.peer(f'{label}r')
+        self.follow_both(sender, reporter)
+        conversation = self.conversation(sender, reporter)
+        message_id = self.message(conversation, sender, f'dm-{label}-1', minutes_ago=10)
+        self.report(reporter, message_id, reason)
+        self.reopen(message_id)
+        return conversation.id, message_id
+
+    def part_start(self):
+        user, peer = self.role_user('dmstart'), self.peer('startpeer')
+        self.follow_both(user, peer)
+        self.drop_conversation(user, peer)
+        self.out['dm_start_peer'] = peer.username
+
+    def part_long(self):
+        user, peer = self.role_user('dmlen'), self.peer('lenwpeer')
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        first = self.message(conversation, peer, 'dm-lenw-1', minutes_ago=10)
+        self.reset_extra(conversation.id, [first])
+        self.out['dm_len_cid'] = conversation.id
+
+    def part_list(self):
+        user = self.role_user('dmlist')
+        old_peer, new_peer = self.peer('listold'), self.peer('listnew')
+        for peer in (old_peer, new_peer):
+            self.follow_both(user, peer)
+        old = self.conversation(old_peer, user)
+        self.message(old, old_peer, 'dm-listold-1', minutes_ago=180)
+        new = self.conversation(new_peer, user)
+        self.message(new, new_peer, 'dm-listnew-1', minutes_ago=30)
+        self.message(new, new_peer, 'dm-listnew-2', minutes_ago=5)
+        for conversation in (old, new):
+            self.make_unread(conversation.id, user)
+        self.out.update(dm_list_old_peer=old_peer.username, dm_list_new_peer=new_peer.username,
+                        dm_list_old_cid=old.id, dm_list_new_cid=new.id)
+
+    def part_read(self):
+        user = self.role_user('dmread')
+        peer_a, peer_b = self.peer('reada'), self.peer('readb')
+        for peer in (peer_a, peer_b):
+            self.follow_both(user, peer)
+        first = self.conversation(peer_a, user)
+        self.message(first, peer_a, 'dm-reada-1', minutes_ago=40)
+        last_a = self.message(first, peer_a, 'dm-reada-2', minutes_ago=30)
+        second = self.conversation(peer_b, user)
+        self.message(second, peer_b, 'dm-readb-1', minutes_ago=20)
+        for conversation in (first, second):
+            self.make_unread(conversation.id, user)
+        self.out.update(dm_read_a_cid=first.id, dm_read_a_peer=peer_a.username,
+                        dm_read_a_mid=last_a, dm_read_b_cid=second.id)
+
+    def part_seen(self):
+        user = self.role_user('dmseen')
+        opened_by, left_closed = self.peer('seenopen'), self.peer('seenclosed')
+        for peer in (opened_by, left_closed):
+            self.follow_both(user, peer)
+        opened = self.conversation(user, opened_by)
+        opened_mid = self.message(opened, user, 'dm-seenopen-1', minutes_ago=30)
+        self.svc.service.mark_seen(opened_by, opened)
+        db.session.commit()
+        closed = self.conversation(user, left_closed)
+        closed_mid = self.message(closed, user, 'dm-seenclosed-1', minutes_ago=30)
+        self.out.update(dm_seen_open_cid=opened.id, dm_seen_open_mid=opened_mid,
+                        dm_seen_open_peer=opened_by.username, dm_seen_closed_cid=closed.id,
+                        dm_seen_closed_mid=closed_mid, dm_seen_closed_peer=left_closed.username)
+
+    def part_deleted(self):
+        user, peer, empty_peer = self.role_user('dmdel'), self.peer('delpeer'), self.peer('delbpeer')
+        for other in (peer, empty_peer):
+            self.follow_both(user, other)
+        conversation = self.conversation(peer, user)
+        live = self.message(conversation, peer, 'dm-dellive-1', minutes_ago=30)
+        theirs = self.message(conversation, peer, 'dm-delgone-1')
+        self.unsent(peer, theirs)
+        self.age(theirs, created_at=naive_utc() - timedelta(minutes=20))
+        empty = self.conversation(empty_peer, user)
+        self.reset_extra(empty.id, [])
+        self.out.update(dm_del_cid=conversation.id, dm_del_live_mid=live, dm_del_gone_mid=theirs,
+                        dm_del_b_cid=empty.id)
+
+    def part_block(self):
+        user, peer = self.role_user('dmblock'), self.peer('blockpeer')
+        self.block(user, peer, False)
+        self.block(peer, user, False)
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        first = self.message(conversation, peer, 'dm-block-1', minutes_ago=10)
+        self.reset_extra(conversation.id, [first])
+        self.out.update(dm_block_peer=peer.username, dm_block_cid=conversation.id)
+
+    def part_unblock(self):
+        user, peer = self.role_user('dmunblock'), self.peer('unblockpeer')
+        self.block(user, peer, False)
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        self.message(conversation, peer, 'dm-unblock-1', minutes_ago=10)
+        self.block(user, peer, True)
+        self.out.update(dm_unblock_peer=peer.username, dm_unblock_cid=conversation.id)
+
+    def part_rate_web(self):
+        user = self.role_user('dmrate')
+        for number in range(DIRECT_MESSAGE_RATE_CONVERSATIONS):
+            other = self.peer(f'wr{number}')
+            self.follow_both(user, other)
+            self.conversation(user, other)
+        last = self.peer(f'wr{DIRECT_MESSAGE_RATE_CONVERSATIONS}')
+        self.follow_both(user, last)
+        self.out['dm_rate_peer'] = last.username
+
+    def part_privacy(self):
+        user = self.role_user('dmpriv')
+        user.message_privacy = 'follow_back'
+        db.session.commit()
+
+    def part_clear(self):
+        user, peer = self.role_user('dmclear'), self.peer('clearpeer')
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        first = self.message(conversation, peer, 'dm-clear-1', minutes_ago=15)
+        last = self.message(conversation, peer, 'dm-clear-2', minutes_ago=10)
+        self.uncleared(conversation.id, user)
+        self.reset_extra(conversation.id, [first, last])
+        self.out.update(dm_clear_cid=conversation.id, dm_clear_mid=last,
+                        dm_clear_peer=peer.username)
+
+    def part_report(self):
+        user, peer = self.role_user('dmreport'), self.peer('reportpeer')
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        message_id = self.message(conversation, peer, 'dm-report-1', minutes_ago=10)
+        self.forget_report(user, message_id)
+        self.out.update(dm_report_cid=conversation.id, dm_report_mid=message_id)
+
+    def part_admin_reports(self):
+        cid, mid = self.reported('repl', 'harassment')
+        self.out.update(dm_rep_cid=cid, dm_rep_mid=mid, dm_rep_key='dm-repl-1')
+        for name, label, reason in (('dis', 'decdis', 'spam'), ('rem', 'decrem', 'harassment'),
+                                    ('warn', 'decwarn', 'other')):
+            _, mid = self.reported(label, reason)
+            self.out[f'dm_{name}_mid'] = mid
+
+    def part_image(self):
+        user, peer = self.role_user('dmimg'), self.peer('imgpeer')
+        self.follow_both(user, peer)
+        conversation = self.conversation(peer, user)
+        image_id = self.message(conversation, peer, 'dm-img-1', minutes_ago=10,
+                                image=direct_message_image())
+        gif_id = self.message(conversation, peer, 'dm-gif-1', minutes_ago=5, gif_url=GIF_URL)
+        stored = db.session.get(self.models.DirectMessageImage, image_id)
+        self.out.update(dm_img_cid=conversation.id, dm_img_mid=image_id, dm_gif_mid=gif_id,
+                        dm_img_peer=peer.username, dm_img_longest=max(stored.width, stored.height))
+
+    def part_api_start(self):
+        persona = self.persona('apistart')
+        mutual, nobody = self.peer('startmut'), self.peer('startnob')
+        follows_only = self.peer('startnon')
+        self.follow_both(persona, mutual)
+        self.follow_both(persona, nobody)
+        persona.follow(follows_only)
+        nobody.message_privacy = 'nobody'
+        db.session.commit()
+        self.out.update(dm_start_target=mutual.username, dm_nonfollow_target=follows_only.username,
+                        dm_nobody_target=nobody.username)
+
+    def part_api_list(self):
+        persona = self.persona('apilist')
+        old_peer, new_peer = self.peer('lstold'), self.peer('lstnew')
+        for peer in (old_peer, new_peer):
+            self.follow_both(persona, peer)
+        old = self.conversation(old_peer, persona)
+        self.message(old, old_peer, 'dm-lstold-1', minutes_ago=240)
+        new = self.conversation(new_peer, persona)
+        self.message(new, new_peer, 'dm-lstnew-1', minutes_ago=30)
+        self.message(new, new_peer, 'dm-lstnew-2', minutes_ago=5)
+        for conversation in (old, new):
+            self.make_unread(conversation.id, persona)
+        self.out.update(dm_apilist_old_peer=old_peer.username, dm_apilist_new_peer=new_peer.username)
+
+    def part_api_page(self):
+        persona, peer = self.persona('apipage'), self.peer('pagepeer')
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        for number in range(DIRECT_MESSAGE_PAGE_MESSAGES):
+            sender = peer if number % 2 == 0 else persona
+            self.message(conversation, sender, f'dm-page-{number}', minutes_ago=200 - number)
+        self.out['dm_apipage_cid'] = conversation.id
+
+    def part_api_length(self):
+        persona, peer = self.persona('apilen'), self.peer('lenpeer')
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        self.message(conversation, peer, 'dm-len-1', minutes_ago=10)
+        self.out['dm_apilen_cid'] = conversation.id
+
+    def part_api_unsend(self):
+        persona, peer = self.persona('apiunsend'), self.peer('unspeer')
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        old = self.message(conversation, persona, 'dm-unsend-old', minutes_ago=120)
+        self.out.update(dm_apiunsend_cid=conversation.id, dm_apiunsend_old_mid=old)
+
+    def part_api_blocker(self):
+        persona, peer = self.persona('apiblocker'), self.peer('blkrpeer')
+        self.block(persona, peer, False)
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        self.message(conversation, peer, 'dm-blocker-1', minutes_ago=10)
+        self.out.update(dm_apiblocker_peer=peer.username, dm_apiblocker_cid=conversation.id)
+
+    def part_api_blocked(self):
+        persona, blocker = self.persona('apiblocked'), self.peer('blockedby')
+        self.block(blocker, persona, False)
+        self.follow_both(persona, blocker)
+        conversation = self.conversation(blocker, persona)
+        self.message(conversation, blocker, 'dm-blocked-1', minutes_ago=10)
+        self.block(blocker, persona, True)
+        self.out['dm_apiblocked_cid'] = conversation.id
+
+    def part_api_rate(self):
+        persona = self.persona('apirate')
+        first = None
+        for number in range(DIRECT_MESSAGE_RATE_CONVERSATIONS):
+            other = self.peer(f'rate{number}')
+            self.follow_both(persona, other)
+            self.conversation(persona, other)
+            first = first or other
+        last = self.peer(f'rate{DIRECT_MESSAGE_RATE_CONVERSATIONS}')
+        self.follow_both(persona, last)
+        self.out.update(dm_apirate_target=last.username, dm_apirate_existing=first.username)
+
+    def part_api_msgrate(self):
+        persona, peer = self.persona('apimsgrate'), self.peer('msgratepeer')
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        # The messages a scenario sent inside the last minute would count against the limit again.
+        self.reset_extra(conversation.id, [])
+        self.out['dm_apimsgrate_cid'] = conversation.id
+
+    def part_api_stranger(self):
+        self.persona('apistrg')
+        first, second = self.peer('strga'), self.peer('strgb')
+        self.follow_both(first, second)
+        conversation = self.conversation(first, second)
+        self.message(conversation, first, 'dm-strg-1', minutes_ago=10)
+        self.out['dm_apistrg_cid'] = conversation.id
+
+    def part_api_cleared(self):
+        persona, peer = self.persona('apiclrd'), self.peer('clrpeer')
+        self.follow_both(persona, peer)
+        conversation = self.conversation(peer, persona)
+        self.message(conversation, peer, 'dm-clrd-1', minutes_ago=20)
+        self.message(conversation, persona, 'dm-clrd-2', minutes_ago=10)
+        self.svc.service.clear_conversation(peer, conversation)
+        db.session.commit()
+        self.out['dm_apiclrd_cid'] = conversation.id
+
+    def run(self):
+        parts = [(name[len('part_'):], getattr(self, name)) for name in dir(self)
+                 if name.startswith('part_')]
+        for name, part in parts:
+            try:
+                part()
+                db.session.commit()
+            except (Exception, SystemExit) as error:
+                db.session.rollback()
+                log(f'the direct message rows of {name} were not made: {error!r}')
+        return self.out
+
+
+def seed_direct_messages(run_id, login_email):
+    """The dm_* values of DirectMessageSeed, or {} when the app has no direct messages or it fails.
+
+    The rows are made by code that follows the app's frozen contract, so a mismatch must cost only
+    the direct message scenarios their data, never the seed of every other suite.
+    """
+    svc = messaging_services()
+    if svc is None:
+        log('the app has no direct messages: no direct message rows')
+        return {}
+    try:
+        with run_lock(DIRECT_MESSAGE_LOCK_KEY):
+            out = DirectMessageSeed(svc, run_id, login_email).run()
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the direct message rows were not made: {error!r}')
+        return {}
+    log(f'seeded {len(out)} direct message values for QA RUN {run_id}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -1084,6 +1623,7 @@ def main(args):
         out = seed_rows(run_id, login_email)
         out.update(seed_legacy_import(run_id))
         out.update(seed_moderation(run_id, login_email))
+        out.update(seed_direct_messages(run_id, login_email))
     sys.stdout.write(json.dumps(out) + '\n')
 
 

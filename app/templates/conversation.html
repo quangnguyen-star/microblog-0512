@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h1 class="mb-0">{{ _('Conversation with %(username)s', username=other.username) }}</h1>
+        <form action="{{ url_for('main.delete_conversation', cid=conversation.id) }}" method="post">
+            {{ action_form.csrf_token(id=False) if action_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="delete-conversation">{{ _('Delete conversation') }}</button>
+        </form>
+    </div>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="message-error">{{ error }}</div>
+    {% endif %}
+    {% if prev_url or next_url %}
+    {% set newer_label = _('Newer messages') %}
+    {% set older_label = _('Older messages') %}
+    {% include '_pagination.html' %}
+    {% endif %}
+    {% for message in thread %}
+        {% include '_message.html' %}
+    {% else %}
+    <p class="text-body-secondary" data-testid="thread-empty">{{ _('No messages yet.') }}</p>
+    {% endfor %}
+    <form action="{{ url_for('main.send_direct_message', cid=conversation.id) }}" method="post" enctype="multipart/form-data" class="mt-4" data-testid="message-form">
+        {{ form.hidden_tag() }}
+        <div class="mb-3">
+            {{ form.body.label(class='form-label') }}
+            {{ form.body(class='form-control', **{'data-testid': 'message-compose'}) }}
+            <div class="form-text" data-testid="message-counter" data-counter-for="body">{{ (form.body.data or '')|length }} / {{ body_max }}</div>
+        </div>
+        <div class="mb-3">
+            {% include '_gif_picker.html' %}
+        </div>
+        <div class="mb-3">
+            {{ form.image.label(class='form-label') }}
+            {{ form.image(class='form-control') }}
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="message-send">{{ _('Send') }}</button>
+    </form>
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+{% endblock %}

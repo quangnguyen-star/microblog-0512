@@ -36,7 +36,29 @@
                 </p>
                 {% endif %}
                 {% if user != current_user %}
-                <p><a href="{{ url_for('main.send_message', recipient=user.username) }}">{{ _('Send private message') }}</a></p>
+                {% if mutual_follow %}
+                <p>
+                    <form action="{{ url_for('main.start_conversation', username=user.username) }}" method="post">
+                        {{ form.csrf_token(id=False) if form.csrf_token }}
+                        <button type="submit" class="btn btn-outline-primary" data-testid="message-user">{{ _('Message') }}</button>
+                    </form>
+                </p>
+                {% endif %}
+                {% if viewer_blocks %}
+                <p>
+                    <form action="{{ url_for('main.unblock_user', username=user.username) }}" method="post">
+                        {{ form.csrf_token(id=False) if form.csrf_token }}
+                        <button type="submit" class="btn btn-outline-secondary" data-testid="unblock-user">{{ _('Unblock') }}</button>
+                    </form>
+                </p>
+                {% else %}
+                <p>
+                    <form action="{{ url_for('main.block_user', username=user.username) }}" method="post">
+                        {{ form.csrf_token(id=False) if form.csrf_token }}
+                        <button type="submit" class="btn btn-outline-danger" data-testid="block-user">{{ _('Block') }}</button>
+                    </form>
+                </p>
+                {% endif %}
                 {% endif %}
                 {% if current_user.is_admin %}
                 {% if user.is_admin %}

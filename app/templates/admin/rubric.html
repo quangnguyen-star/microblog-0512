@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('AI rubric') }}</h1>
+    <p class="lead" data-testid="rubric-version">{{ _('Version %(version)d', version=rubric.id) }}</p>
+    <p class="text-body-secondary">{{ _('The rubric tells the scoring assistant what each criterion means. Publishing a change creates a new version; earlier versions are kept below.') }}</p>
+
+    <form method="post" action="{{ url_for('main.ai_rubric') }}" data-testid="rubric-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        {% for name, label, text in criteria %}
+        <div class="mb-3">
+            <label class="form-label" for="rubric-{{ name }}">{{ label }}</label>
+            <textarea class="form-control" id="rubric-{{ name }}" name="{{ name }}" rows="4" maxlength="{{ description_max }}">{{ text }}</textarea>
+        </div>
+        {% endfor %}
+        <button type="submit" class="btn btn-primary" data-testid="rubric-publish">{{ _('Publish rubric') }}</button>
+    </form>
+
+    <h2 class="h4 mt-5">{{ _('History') }}</h2>
+    <ul class="list-group mb-5" data-testid="rubric-history">
+        {% for version in history %}
+        <li class="list-group-item d-flex flex-wrap justify-content-between" data-testid="rubric-history-{{ version.id }}">
+            <span>{{ _('Version %(version)d', version=version.id) }}</span>
+            <span class="text-body-secondary">
+                {{ moment(version.created_at).format('lll') }},
+                {% if version.created_by %}{{ _('by %(username)s', username=version.created_by.username) }}{% else %}{{ _('system default') }}{% endif %}
+            </span>
+        </li>
+        {% endfor %}
+    </ul>
+
+    <h2 class="h4">{{ _('Re-score past decisions') }}</h2>
+    <p class="text-body-secondary" id="rescore-help">{{ _('Queues the posts of the most recent moderator decisions to be scored again with the current rubric. It never changes a decision, a report or a post.') }}</p>
+    <form class="mb-4" method="post" action="{{ url_for('main.ai_rescore_start') }}" data-testid="rescore-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="rescore-limit">{{ _('Number of decisions') }}</label>
+            <input class="form-control" type="number" id="rescore-limit" name="limit" min="1" max="{{ limit_max }}" step="1" aria-describedby="rescore-help">
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="rescore-start">{{ _('Start re-score') }}</button>
+    </form>
+
+    {% if batch %}
+    <section aria-labelledby="rescore-heading" data-testid="rescore-panel"
+             data-status-url="{{ url_for('main.ai_rescore_status', batch_id=batch.id) }}"
+             data-poll-seconds="{{ poll_seconds }}"
+             data-pause-label="{{ _('Pause') }}"
+             data-resume-label="{{ _('Resume') }}"
+             data-progress-template="{{ _('%(done)s of %(total)s done, %(failed)s failed', done='{done}', total='{total}', failed='{failed}') }}">
+        <h3 class="h5" id="rescore-heading">{{ _('Latest re-score') }}</h3>
+        <dl class="row">
+            <dt class="col-sm-3">{{ _('Rubric version') }}</dt>
+            <dd class="col-sm-9" data-testid="rescore-version">{{ batch.rubric_version }}</dd>
+            <dt class="col-sm-3">{{ _('Status') }}</dt>
+            <dd class="col-sm-9" data-testid="rescore-status">{{ batch.status }}</dd>
+            <dt class="col-sm-3">{{ _('Progress') }}</dt>
+            <dd class="col-sm-9" data-testid="rescore-progress">{{ _('%(done)d of %(total)d done, %(failed)d failed', done=batch.done, total=batch.total, failed=batch.failed) }}</dd>
+            <dt class="col-sm-3">{{ _('Skipped, already scored') }}</dt>
+            <dd class="col-sm-9" data-testid="rescore-skipped">{{ batch.skipped }}</dd>
+        </dl>
+        {% if batch.status == 'running' %}
+        <form method="post" action="{{ url_for('main.ai_rescore_control', batch_id=batch.id) }}" id="rescore-control-form">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" name="action" value="pause" class="btn btn-outline-secondary" data-testid="rescore-pause">{{ _('Pause') }}</button>
+        </form>
+        {% elif batch.status == 'paused' %}
+        <form method="post" action="{{ url_for('main.ai_rescore_control', batch_id=batch.id) }}" id="rescore-control-form">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" name="action" value="resume" class="btn btn-outline-primary" data-testid="rescore-resume">{{ _('Resume') }}</button>
+        </form>
+        {% endif %}
+    </section>
+    <script src="{{ url_for('static', filename='ai_rescore.js') }}" defer></script>
+    {% endif %}
+{% endblock %}

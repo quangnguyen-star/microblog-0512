@@ -6,7 +6,8 @@ import unittest
 from unittest import mock
 from flask import url_for
 from app import create_app, db
-from app.models import User, Post, Message, Bookmark
+from app.models import (
+    Bookmark, Conversation, ConversationParticipant, DirectMessage, Post, User)
 from config import Config
 
 
@@ -30,6 +31,15 @@ LISTS = [
 def rendered_post_ids(body):
     return [int(post_id) for post_id in
             re.findall(r'<span id="post(\d+)">', body)]
+
+
+def rendered_ids(name, body):
+    """The ids of the rows a list shows: conversations on the Messages page,
+    posts on every other list."""
+    if name == 'messages':
+        return [int(row_id) for row_id in re.findall(
+            r'data-testid="conversation-row-(\d+)"', body)]
+    return rendered_post_ids(body)
 
 
 def pager_labels(name):
@@ -85,13 +95,30 @@ class PagingSearchCase(unittest.TestCase):
             return [post.id for post in posts]
 
     def make_messages(self, count):
+        """`count` conversations with alice, each holding one message from
+        its own sender, newest last."""
         started = datetime(2026, 1, 1)
         with self.app.app_context():
-            db.session.add_all([
-                Message(sender_id=self.bob, recipient_id=self.alice,
-                        body='message %02d' % n,
-                        timestamp=started + timedelta(minutes=n))
-                for n in range(count)])
+            for n in range(count):
+                moment = started + timedelta(minutes=n)
+                sender = User(username='sender%02d' % n,
+                              email='sender%02d@example.com' % n)
+                db.session.add(sender)
+                db.session.flush()
+                low, high = Conversation.pair_ids(self.alice, sender.id)
+                conversation = Conversation(
+                    user_low_id=low, user_high_id=high,
+                    created_by_id=sender.id, created_at=moment,
+                    last_message_at=moment)
+                conversation.participants.append(
+                    ConversationParticipant(user_id=low))
+                conversation.participants.append(
+                    ConversationParticipant(user_id=high))
+                db.session.add(conversation)
+                db.session.flush()
+                db.session.add(DirectMessage(
+                    conversation_id=conversation.id, sender_id=sender.id,
+                    body='message %02d' % n, created_at=moment))
             db.session.commit()
 
     def make_bookmarks(self, user_id, post_ids):
@@ -145,16 +172,16 @@ class PastTheLastPageCase(PagingSearchCase):
                 self.assertEqual(response.headers['Location'], last_url)
 
                 last = self.get_html(last_url)
-                self.assertEqual(len(rendered_post_ids(last)), 5)
+                self.assertEqual(len(rendered_ids(name, last)), 5)
                 newer_url = pager_href(last, newer)
                 self.assertEqual(newer_url,
                                  self.url(endpoint, page=1, **values))
                 self.assertIsNone(pager_href(last, older))
 
                 first = self.get_html(newer_url)
-                self.assertEqual(len(rendered_post_ids(first)), 25)
-                self.assertTrue(set(rendered_post_ids(first)).isdisjoint(
-                    rendered_post_ids(last)))
+                self.assertEqual(len(rendered_ids(name, first)), 25)
+                self.assertTrue(set(rendered_ids(name, first)).isdisjoint(
+                    rendered_ids(name, last)))
                 self.assertEqual(pager_href(first, older), last_url)
                 self.assertIsNone(pager_href(first, newer))
 
@@ -180,7 +207,7 @@ class PastTheLastPageCase(PagingSearchCase):
                 self.assertEqual(response.headers['Location'], first_url)
 
                 first = self.get_html(first_url)
-                self.assertEqual(len(rendered_post_ids(first)), 25)
+                self.assertEqual(len(rendered_ids(name, first)), 25)
                 self.assertIsNone(pager_href(first, pager_labels(name)[1]))
 
     def test_empty_list_past_page_one_redirects_to_page_one(self):
@@ -189,8 +216,8 @@ class PastTheLastPageCase(PagingSearchCase):
                 response = self.get(self.url(endpoint, page=3, **values), 302)
                 first_url = self.url(endpoint, page=1, **values)
                 self.assertEqual(response.headers['Location'], first_url)
-                self.assertEqual(rendered_post_ids(self.get_html(first_url)),
-                                 [])
+                self.assertEqual(
+                    rendered_ids(name, self.get_html(first_url)), [])
 
     def test_bookmarks_empty_state_is_the_landing_page(self):
         self.get(self.url('main.bookmarks', page=4), 302)
@@ -204,7 +231,7 @@ class PastTheLastPageCase(PagingSearchCase):
                 with self.subTest(page=page, list=name):
                     url = self.url(endpoint, **values) + '?page=' + page
                     body = self.get_html(url)
-                    self.assertEqual(len(rendered_post_ids(body)), 25)
+                    self.assertEqual(len(rendered_ids(name, body)), 25)
 
     def test_huge_page_number_redirects_instead_of_failing(self):
         self.seed_lists(30)

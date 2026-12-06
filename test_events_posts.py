@@ -8,7 +8,8 @@ import sqlalchemy as sa
 from app import create_app, db
 from app.events import service
 from app.models import (
-    Bookmark, Event, EventRsvp, Message, Post, User, event_cohost)
+    Bookmark, Conversation, ConversationParticipant, DirectMessage, Event,
+    EventRsvp, Post, User, event_cohost)
 from app.moderation import utcnow
 from config import Config
 
@@ -547,9 +548,20 @@ class EventCardCase(EventPostsCase):
 
     def test_the_messages_page_still_renders(self):
         with self.app.app_context():
-            db.session.add(Message(
-                sender_id=self.user_id('alice'),
-                recipient_id=self.user_id('bob'), body='a private note'))
+            alice_id, bob_id = self.user_id('alice'), self.user_id('bob')
+            low, high = Conversation.pair_ids(alice_id, bob_id)
+            conversation = Conversation(
+                user_low_id=low, user_high_id=high, created_by_id=alice_id,
+                last_message_at=utcnow())
+            conversation.participants.append(
+                ConversationParticipant(user_id=low))
+            conversation.participants.append(
+                ConversationParticipant(user_id=high))
+            db.session.add(conversation)
+            db.session.flush()
+            db.session.add(DirectMessage(
+                conversation_id=conversation.id, sender_id=alice_id,
+                body='a private note'))
             db.session.commit()
         html = self.get_html(self.bob_client, '/messages')
         self.assertIn('a private note', html)
