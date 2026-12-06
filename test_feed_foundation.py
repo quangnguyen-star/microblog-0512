@@ -926,7 +926,6 @@ class SeamTests(unittest.TestCase):
 
     def test_stub_functions_raise_not_implemented(self):
         from app.agents.drafting import agents_tick
-        from app.articles.publish import articles_job
         from app.digest.jobs import digest_tick
         from app.feed.for_you import for_you_job
         from app.feed.tags import backfill_tags
@@ -935,7 +934,7 @@ class SeamTests(unittest.TestCase):
         from app.practice.rooms import sweep_idle
         from app.practice.scoring import score_pending
         calls = [
-            trending_job, for_you_job, digest_tick, articles_job,
+            trending_job, for_you_job, digest_tick,
             agents_tick, practice_job, sweep_idle, score_pending,
             backfill_tags]
         for call in calls:
