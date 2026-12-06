@@ -244,6 +244,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     def follow(self, user):
         if not self.is_following(user):
             self.following.add(user)
+            from app.feed.signals import record_signal
+            record_signal(self.id, 'follow_author', author_id=user.id)
             from app.analytics import events
             events.record_event('follow', user.id, actor_id=self.id)
 
@@ -295,6 +297,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         if bookmark is None:
             bookmark = Bookmark(user=self, post=post)
             db.session.add(bookmark)
+            from app.feed.signals import record_signal
+            record_signal(self.id, 'bookmark', post=post)
         return bookmark
 
     def remove_bookmark(self, post):

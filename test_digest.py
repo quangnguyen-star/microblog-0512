@@ -74,10 +74,9 @@ class DigestBase(unittest.TestCase):
         self.generate_json = self.patch(gemini, 'generate_json',
                                         autospec=True,
                                         side_effect=self.ask_gemini)
-        # rank_for_user is the ranking card's and is not in
-        # app/feed/ranking.py yet, so there is nothing to autospec.
+        self.real_rank_for_user = ranking.rank_for_user
         self.rank_for_user = self.patch(ranking, 'rank_for_user',
-                                        create=True, return_value=[])
+                                        autospec=True, return_value=[])
 
     def tearDown(self):
         db.session.remove()
@@ -745,6 +744,13 @@ class ContentTest(DigestBase):
         self.assertIs(args[0], reader)
         self.assertEqual(args[1], MONDAY)
         self.assertEqual(kwargs, {'limit': 5})
+
+    def test_the_real_ranking_fills_a_digest_with_no_stored_list(self):
+        reader = self.add_reader(posts=[])
+        self.rank_for_user.side_effect = self.real_rank_for_user
+        content = service.build_digest(reader, MONDAY)
+        self.assertEqual([item.post_id for item in content.items],
+                         [post.id for post in reversed(self.posts[1:])])
 
     def test_a_list_with_nothing_the_reader_may_see_is_ranked_afresh(self):
         hidden = self.add_post(self.amy, 'hidden post', hidden=True)
