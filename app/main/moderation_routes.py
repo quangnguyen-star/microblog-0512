@@ -7,6 +7,8 @@ import sqlalchemy as sa
 from app import db
 from app.main import bp
 from app.main.forms import EmptyForm
+from app.messaging.reports import can_handle_message_reports, \
+    message_queue_rows
 from app.models import Appeal, Post, Report
 from app.moderation import ModerationError
 from app.moderation.appeals import can_review, decide_appeal, \
@@ -61,9 +63,12 @@ def require_decider(post, reports):
 @bp.route('/moderation')
 @moderator_required
 def moderation_queue():
+    message_rows = message_queue_rows(current_user) \
+        if can_handle_message_reports(current_user) else None
     return render_template('moderation/queue.html', title=_('Moderation'),
                            rows=queue_rows(current_user),
                            appeals=reviewable_appeals(current_user),
+                           message_rows=message_rows,
                            reason_labels=REASON_LABELS)
 
 

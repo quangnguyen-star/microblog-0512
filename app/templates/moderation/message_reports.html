@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Message reports') }}</h1>
+    {% include 'moderation/_message_queue.html' %}
+{% endblock %}

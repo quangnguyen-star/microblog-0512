@@ -556,6 +556,7 @@ class NavCase(ModerationWebCase):
                 'audit': url_for('main.audit_log'),
                 'notifications': url_for('main.notices'),
                 'events': url_for('main.events'),
+                'message_reports': url_for('main.message_reports'),
             }
 
     def testids(self, html):
@@ -592,11 +593,14 @@ class NavCase(ModerationWebCase):
     def test_an_admin_sees_every_link(self):
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-audit', 'nav-events', 'nav-moderation',
-            'nav-notifications', 'nav-transparency', 'nav-users'])
+            'nav-audit', 'nav-events', 'nav-message-reports',
+            'nav-moderation', 'nav-notifications', 'nav-transparency',
+            'nav-users'])
         urls = self.urls()
         self.assertEqual(found['nav-users'], ('Users', urls['users']))
         self.assertEqual(found['nav-audit'], ('Audit log', urls['audit']))
+        self.assertEqual(found['nav-message-reports'],
+                         ('Message reports', urls['message_reports']))
 
     def test_the_badge_counts_unread_notices_and_hides_at_zero(self):
         html = self.get_html('pat', '/index')

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Reported message') }}</h1>
+    <p><a href="{{ url_for('main.message_reports') }}">{{ _('Back to message reports') }}</a></p>
+    <div class="card mb-4">
+        <div class="card-body">
+            <p class="text-body-secondary mb-2">{{ _('Sent by') }} <a href="{{ url_for('main.user', username=message.sender.username) }}">{{ message.sender.username }}</a></p>
+            <p class="mb-0 text-break" data-testid="reported-message-body">{{ message.body }}</p>
+            {% if message.gif_url %}
+            <img src="{{ message.gif_url }}" alt="{{ _('GIF') }}" loading="lazy" class="img-fluid rounded mt-2">
+            {% endif %}
+            {% if image_url %}
+            <p class="mb-0 mt-2"><a href="{{ image_url }}" data-testid="reported-message-image">{{ _('View image') }}</a></p>
+            {% endif %}
+        </div>
+    </div>
+
+    <h2 class="h4">{{ _('Open reports') }}</h2>
+    <ul class="list-group mb-4">
+        {% for report in reports %}
+        <li class="list-group-item" data-testid="message-report-{{ report.id }}">
+            <strong>{{ reason_labels.get(report.reason, report.reason) }}</strong>
+            {% if report.note %}
+            <div class="text-break">{{ report.note }}</div>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+
+    <h2 class="h4">{{ _('Record a decision') }}</h2>
+    <form method="post" action="{{ url_for('main.moderation_message', message_id=message.id) }}" data-testid="decision-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="decision-action">{{ _('Decision') }}</label>
+            <select class="form-select" id="decision-action" name="action">
+                {% for action, label in decisions %}
+                <option value="{{ action }}">{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="decision-reason">{{ _('Removal reason') }}</label>
+            <select class="form-select" id="decision-reason" name="reason" aria-describedby="decision-reason-help">
+                <option value=""></option>
+                {% for reason in reasons %}
+                <option value="{{ reason }}">{{ reason_labels[reason] }}</option>
+                {% endfor %}
+            </select>
+            <div class="form-text" id="decision-reason-help">{{ _('Only used when you remove the message.') }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="decision-note">{{ _('Removal note (optional)') }}</label>
+            <textarea class="form-control" id="decision-note" name="note" rows="3" maxlength="{{ note_max }}"></textarea>
+            <div class="form-text" data-testid="decision-note-counter" data-counter-for="decision-note">0 / {{ note_max }}</div>
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="decision-submit">{{ _('Record decision') }}</button>
+    </form>
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+{% endblock %}

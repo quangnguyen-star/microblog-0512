@@ -45,6 +45,24 @@ A post goes from `visible` to `hidden_pending` when the threshold is reached. A 
 
 A decision closes the post's open reports as `dismissed` (for `dismiss`) or `actioned` (for `remove` and `warn`), and stamps `decided_at` and `decision_id` on them. Two moderators deciding at once cannot both win: the second finds no open report and is refused with 409. An appeal is decided the same way, once. The sweep sets `overdue_flagged_at` and `escalated_at` on open reports.
 
+## Reported direct messages
+
+A direct message is reported and decided separately from a post, in `app/messaging/reports.py`. The post flow above is not changed by it.
+
+Only the other person in a conversation can report a message: the sender gets 403, so does anyone outside the conversation, and a deleted message is 404. The reason is one of `MESSAGE_REPORT_REASONS` (`spam`, `harassment`, `other`) and the note is at most `REPORT_NOTE_MAX` characters. A user reports a message once, and a second report is 409. Reports never hide a message and there is no overdue sweep or escalation for them.
+
+Only an admin handles message reports. `can_handle_message_reports(user)` is the one place that decides it, and a moderator who is not an admin gets 403 on both message pages and sees no message section in `/moderation`. An admin never sees a report about a message they wrote.
+
+The admin sees a list with one row per reported message: the sender, the reasons, the number of open reports and the age of the oldest. The list never shows message text or who reported. The admin reads the message itself on its own page, and only while it has an open report. The page shows that one message and never the conversation around it.
+
+The admin decides with the same three actions as for a post, and the decision closes every open report on the message at once. A second decision is refused with 409.
+
+- `dismiss` takes no action. The reporters get `message_report_dismissed`.
+- `remove` takes a reason from `MESSAGE_REPORT_REASONS` and an optional note. It marks the message deleted (`deleted_at`, `deleted_by_id` set to the admin) but leaves its content in place until the retention purge. The sender gets `message_removed` and the reporters `message_report_actioned`.
+- `warn` records a `Warning` for the sender, with no decision attached. The sender gets `message_warned` and the reporters `message_report_actioned`. A warning counts toward the same `WARN_LIMIT` in `WARN_WINDOW_DAYS` days as a post warning does, and reaching it sets the existing posting block. The block does not stop the user from sending messages.
+
+A decision writes `message_decision_dismiss`, `message_decision_remove` or `message_decision_warn`, and a warning also writes `warning_issued`. No notice, flash or page names a reporter. The audit log does show the actor of `message_report_filed`, as it does for `report_filed`.
+
 ## Notices and audit
 
 A notice (`Notice`) is a row for one user with a `kind`, an optional post and a small JSON `data` object. The notice kinds are in `NOTICE_KINDS`.
@@ -60,6 +78,10 @@ A notice (`Notice`) is a row for one user with a `kind`, an optional post and a 
 | `post_restored` | The author, when an appeal is restored | none |
 | `appeal_upheld` | The author, when an appeal is upheld | none |
 | `report_overdue` | Every admin, once per overdue episode, from the sweep | none |
+| `message_removed` | The sender, on a `remove` decision about a message | `reason`, `note` |
+| `message_warned` | The sender, on a `warn` decision about a message | none |
+| `message_report_actioned` | Each reporter, after a `remove` or `warn` decision about a message | none |
+| `message_report_dismissed` | Each reporter, after a `dismiss` decision about a message | none |
 
 Most steps write an `AuditLog` row through `AuditLog.record(actor, action, post, target, **detail)`. A system step has no actor. The audit actions are in `AUDIT_ACTIONS`. The overdue flag sends `report_overdue` notices and writes no audit row. A report filed, an auto-hide, an appeal filed, an escalation and a moderator grant or revoke write an audit row and send no notice.
 
@@ -75,6 +97,8 @@ Most steps write an `AuditLog` row through `AuditLog.record(actor, action, post,
 | `appeal_restored`, `appeal_upheld` | A moderator decides an appeal | The moderator |
 | `report_escalated` | The sweep escalates a post's reports | System |
 | `moderator_granted`, `moderator_revoked` | An admin changes the role | The admin |
+| `message_report_filed` | A direct message is reported | The reporter |
+| `message_decision_dismiss`, `message_decision_remove`, `message_decision_warn` | An admin decides on a reported message | The admin |
 
 Audit immutability is enforced by ORM flush listeners and by having no edit or delete route, and nowhere else. `app/models.py` listens for `before_update` and `before_delete` on `AuditLog` and raises `ValueError`. There is no Postgres trigger, so a bulk SQL statement run through the session, or SQL run directly against the database, can still change a row.
 
@@ -84,9 +108,12 @@ Audit immutability is enforced by ORM flush listeners and by having no edit or d
 | --- | --- | --- |
 | `main.report_post` | GET and POST `/post/<id>/report` | The report form for a signed-in user. |
 | `main.appeal_post` | POST `/post/<id>/appeal` | Files an appeal for the author of a removed post. |
-| `main.moderation_queue` | GET `/moderation` | The queue, for moderators. It also lists the appeals the viewer may review, and is the only web entry to appeals. |
+| `main.moderation_queue` | GET `/moderation` | The queue, for moderators. It also lists the appeals the viewer may review, and is the only web entry to appeals. For admins it ends with a "Message reports" section. |
 | `main.moderation_post` | GET and POST `/moderation/post/<id>` | One reported post and the decision form. |
 | `main.moderation_appeal` | GET and POST `/moderation/appeal/<id>` | One appeal and the outcome form. |
+| `main.report_message` | GET and POST `/messages/message/<id>/report` | The report form for the recipient of a direct message. |
+| `main.message_reports` | GET `/moderation/messages` | The reported messages, for admins only. |
+| `main.moderation_message` | GET and POST `/moderation/message/<id>` | One reported message and the decision form, for admins only. |
 | `main.notices` | GET `/inbox` | The signed-in user's notices, newest first. Opening it marks them read. |
 | `main.user_list` | GET `/users` | All users, for admins, with the moderator buttons. |
 | `main.grant_moderator`, `main.revoke_moderator` | POST `/user/<username>/make_moderator` and `/remove_moderator` | Change the role. Admin only. |

@@ -113,6 +113,21 @@ def notice_text(notice):
         return _('No action was taken on a post you reported.')
     elif kind == 'report_overdue':
         return _('A reported post is past the 48-hour review target.')
+    elif kind == 'message_removed':
+        reason = data.get('reason')
+        if isinstance(reason, str) and reason in REASON_LABELS:
+            text = _('A message you sent was removed. Reason: %(reason)s.',
+                     reason=str(REASON_LABELS[reason]))
+            note = data.get('note')
+            if isinstance(note, str) and note.strip():
+                text += ' ' + _('Note: %(note)s', note=note)
+            return text
+    elif kind == 'message_warned':
+        return _('You received a warning about a message you sent.')
+    elif kind == 'message_report_actioned':
+        return _('Action was taken on a message you reported.')
+    elif kind == 'message_report_dismissed':
+        return _('No action was taken on a message you reported.')
     elif kind in EVENT_KINDS:
         text = event_notice_text(kind, data)
         if text is not None:

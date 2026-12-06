@@ -50,6 +50,11 @@
               <a class="nav-link" href="{{ url_for('main.audit_log') }}" data-testid="nav-audit">{{ _('Audit log') }}</a>
             </li>
             {% endif %}
+            {% if current_user.is_authenticated and can_handle_message_reports(current_user) %}
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.message_reports') }}" data-testid="nav-message-reports">{{ _('Message reports') }}</a>
+            </li>
+            {% endif %}
             {% if g.search_form %}
             <form class="navbar-form navbar-left" method="get" action="{{ url_for('main.search') }}">
                 <div class="form-group">
