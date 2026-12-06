@@ -1,0 +1,4669 @@
+{
+  "_about": "QA suite for the AI feed and creators epic (M0N-93), written from the frozen contract before its code was on main. Card keys follow the plan order after this QA card (M0N-96): T1 M0N-97 ... T22 M0N-118; re-check them on the board. Starting data comes from bin/qa-seed (af_* keys, section build_ai_feed), made by the app's own services where the plan froze their signature and by INSERTs into the tables the plan names otherwise; what a model would write (tag summary, translation, report) is seeded the way the app stores it. Signed-in scenarios run as the login user or as a QA role user (bin/qa-mint.py: aftagf, afmute, afy, afcw, aftr, aflang, afpr, afbot, plus admin and moderator); API scenarios sign in with the generated password of a persona that bin/qa-seed prints. Names the contract does not freeze are assumptions to check when the code lands: routes /trending, /settings, /admin/tags, /practice and the For you tab; button names Follow, Show post, Translate, Show original, Save, and a button containing \"warning\"; labels Language and Content warning on the post box and settings; the label Tag on /admin/tags; the JSON keys of the digest, activity, stats and practice summary answers (read with a tolerant jq lookup); a 400 for an off-list call to action, a 429 for the fourth room; \"Show less like this\" is clicked by position because the contract names no per-post test id. Not observable in QA: the page head of an article (title and description tags, Open Graph, canonical, JSON-LD), the sitemap and RSS bodies (checked only for a 200), the timer of the background jobs.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-93-ai-feed-and-creators",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 4,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-93-ai-feed-and-creators",
+    "email": "qa+m0n-93-ai-feed-and-creators@example.com",
+    "tag": "QA RUN m0n-93-ai-feed-and-creators"
+  },
+  "_untested": {
+    "AC-1.5": "Needs the Gemini key to be unset, a call to fail or a call to run past 60 seconds, and the \"Summary unavailable right now\" text is the fallback of that call (qa/SUITES.md section 9).",
+    "AC-2.4": "The 2 to 3 sentence summary is written by Gemini and the digest is an email: QA sees neither the model answer nor the mail (qa/SUITES.md section 9).",
+    "AC-3.6": "A scheduled article publishes in the background job on its own timer, the date shifts on a third-party public-holiday lookup, and the blocked-posting return needs that moment to pass: none of it can be driven or waited for through a screen or the API.",
+    "AC-3.9": "Depends on the Gemini key being unset when the suite runs, which the suite cannot know (qa/SUITES.md section 9).",
+    "AC-4.2": "The drafts are written by Gemini at a scheduled slot of a background job, and the checks and the repair call run on the model answer (qa/SUITES.md section 9).",
+    "AC-4.9": "Depends on the Gemini key being unset when the suite runs, which the suite cannot know (qa/SUITES.md section 9).",
+    "AC-6.2": "The interviewer questions and follow-ups are written by Gemini (qa/SUITES.md section 9); the room state moves and refusals are covered by the room-flow scenario.",
+    "AC-6.7": "Depends on the Gemini key being unset when the suite runs, which the suite cannot know (qa/SUITES.md section 9)."
+  },
+  "scenarios": [
+    {
+      "name": "A user writes a post with a mixed-case hashtag, it becomes a lower-case link, and the link opens the tag page that lists the post",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.1",
+        "tag-link"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, which has the post box",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a post whose hashtag is typed in mixed case",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA {{run_id}} tag post #{{secret:QA_SEED_AF_NEW_TAG_TYPED}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new post is on Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} tag post",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the tag link of the post to its tag page",
+          "target": {
+            "by": "text",
+            "name": "#{{secret:QA_SEED_AF_NEW_TAG}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page is the lower-case tag",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_NEW_TAG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page lists the post just written",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} tag post"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the lower-case tag page",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_NEW_TAG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A tag page lists the visible posts newest first, 25 to a page, and never a hidden post",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.1",
+        "tag-paging"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the tag page of a tag with 26 visible posts and one hidden",
+          "url": "/tag/{{secret:QA_SEED_AF_PG_TAG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest visible post is on the first page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PG_NEWEST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PG_HIDDEN_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest post is not on the first page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PG_OLDEST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "go to the older posts",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Older posts",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest post is on the second page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PG_OLDEST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest post is not on the second page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PG_NEWEST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the second page",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_PG_TAG}}?page=2",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user follows a tag from its tag page and the posts of that tag appear in their Home",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.3",
+        "tag-follow"
+      ],
+      "session": "aftagf",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home before following the tag",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a post of the not yet followed tag is not on Home",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FL_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the tag page",
+          "url": "/tag/{{secret:QA_SEED_AF_FL_TAG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page lists the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FL_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the tag",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": false
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home again",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post of the followed tag is on Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FL_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/index"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the tag page of the followed tag",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_FL_TAG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user with a muted word and a muted tag sees their settings list both and no muted post in Home or on the tag page",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.3",
+        "tag-mutes"
+      ],
+      "session": "afmute",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the settings page",
+          "url": "/settings"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the muted word is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_WORD}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the muted tag is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_MTAG}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with no muted term is on Home",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_PLAIN_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with the muted word is not on Home",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_WORD_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with the muted tag is not on Home",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_TAGGED_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the tag page from the link of the plain post",
+          "target": {
+            "by": "text",
+            "name": "#{{secret:QA_SEED_AF_MT_TAG}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_MT_TAG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with the muted word is not on the tag page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_WORD_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the plain post is on the tag page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MT_PLAIN_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the tag page",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_MT_TAG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The Trending page and the sidebar box list a tag with many recent posts and leave out a tag whose posts are all hidden",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.2",
+        "AC-1.7",
+        "trending-page"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Trending page",
+          "url": "/trending"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Trending page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/trending"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag with many recent posts is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_HOT_TAG}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag whose posts are all hidden is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_HID_TAG}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, which has the sidebar box",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the sidebar box lists the same tag",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_HOT_TAG}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the tag from the sidebar box",
+          "target": {
+            "by": "text",
+            "name": "{{secret:QA_SEED_AF_HOT_TAG}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_HOT_TAG}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Trending page",
+          "method": "GET",
+          "api_path": "/trending",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin blocks a tag from trending on the admin tags page and the tag is listed as blocked",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.2",
+        "tag-block"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the admin tags page",
+          "url": "/admin/tags"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin tags page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/admin/tags"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the tag to block",
+          "target": {
+            "by": "label",
+            "name": "Tag",
+            "exact": false
+          },
+          "value": "{{secret:QA_SEED_AF_BLK_TAG}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "block the tag",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Block",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the blocked tag is listed on the page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_BLK_TAG}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is still the admin tags page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/admin/tags"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the admin tags page",
+          "method": "GET",
+          "api_path": "/admin/tags",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A tag page shows the \"What's going on?\" summary the app saved, with the posts below it",
+      "tags": [
+        "M0N-112",
+        "M0N-101",
+        "AC-1",
+        "AC-1.4",
+        "tag-summary"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the tag page that has a saved summary",
+          "url": "/tag/{{secret:QA_SEED_AF_SM_TAG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_SM_TAG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the summary box has its heading",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "What's going on?",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the saved summary text is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_SM_TEXT}}",
+              "exact": false,
+              "nth": 0
+            }
+          },
+          "timeout_ms": 30000
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the tag from a post of the page",
+          "target": {
+            "by": "text",
+            "name": "#{{secret:QA_SEED_AF_SM_TAG}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page is still open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_SM_TAG}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the tag page",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_SM_TAG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reads a tag's posts newest first and paged, with no hidden post and the content_warning key",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "M0N-97",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.6",
+        "AC-5",
+        "AC-5.7",
+        "tag-api-posts"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APT_USERNAME}}:{{secret:QA_SEED_AF_APT_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the first page of the tag",
+          "method": "GET",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_PG_TAG}}/posts",
+          "capture": {
+            "first_id": "$.items[0].id",
+            "total": "$._meta.total_items",
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest post is first",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_id",
+            "value": "{{secret:QA_SEED_AF_PG_NEWEST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is not counted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total",
+            "value": "{{secret:QA_SEED_AF_PG_TOTAL}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read whether the post object has the content_warning key",
+          "expr": ".items[0] | {has: (has(\"content_warning\") | tostring)}",
+          "capture": {
+            "has_cw": "$.has"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post object has content_warning",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "has_cw",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the second page",
+          "method": "GET",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_PG_TAG}}/posts?page=2",
+          "capture": {
+            "second_id": "$.items[0].id"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the oldest post is on the second page",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second_id",
+            "value": "{{secret:QA_SEED_AF_PG_OLDEST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the tag in upper case: the same tag",
+          "method": "GET",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_PG_TAG_UPPER}}/posts",
+          "capture": {
+            "upper_total": "$._meta.total_items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, follows and unfollows a tag, and a muted word keeps its post out of the tag's posts",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.3",
+        "AC-1.6",
+        "tag-api-follow"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APM_USERNAME}}:{{secret:QA_SEED_AF_APM_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "follow the tag",
+          "method": "POST",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_AP_TAG}}/follow",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the posts of the tag",
+          "method": "GET",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_AP_TAG}}/posts",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "look for the plain post and the post with the muted word",
+          "expr": "((. | (.items // .)) | map(.id // .post.id | tostring)) as $ids | {plain: ($ids | index(\"{{secret:QA_SEED_AF_AP_PLAIN_ID}}\") != null | tostring), muted: ($ids | index(\"{{secret:QA_SEED_AF_AP_WORD_ID}}\") != null | tostring)}",
+          "capture": {
+            "plain": "$.plain",
+            "muted": "$.muted"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the plain post is listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "plain",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with the muted word is not listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "muted",
+            "value": "false"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unfollow the tag",
+          "method": "DELETE",
+          "api_path": "/api/tags/{{secret:QA_SEED_AF_AP_TAG}}/follow",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reads the trending list: the tag with many posts is in, the all-hidden tag is out, at most 10 tags, with the time it was computed",
+      "tags": [
+        "M0N-112",
+        "M0N-100",
+        "AC-1",
+        "AC-1.2",
+        "AC-1.6",
+        "AC-1.7",
+        "trending-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APR_USERNAME}}:{{secret:QA_SEED_AF_APR_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the trending list",
+          "method": "GET",
+          "api_path": "/api/trending",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "look for the two tags, the size and the computed time",
+          "expr": "((.items // .) | map(.tag // .name // . | if type == \"object\" then (.name // .tag) else . end | tostring | ltrimstr(\"#\"))) as $names | {hot: ($names | index(\"{{secret:QA_SEED_AF_HOT_TAG}}\") != null | tostring), hidden: ($names | index(\"{{secret:QA_SEED_AF_HID_TAG}}\") != null | tostring), small: (($names | length) <= 10 | tostring), computed: (([.. | objects | .computed_at? // empty] | length) > 0 | tostring)}",
+          "capture": {
+            "hot": "$.hot",
+            "hidden": "$.hidden",
+            "small": "$.small",
+            "computed": "$.computed"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag with many recent posts is listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hot",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag whose posts are all hidden is not listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hidden",
+            "value": "false"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list has at most 10 tags",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "small",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list carries the time it was computed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "computed",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A new user opens the For you tab and sees the most-liked posts of the week with a reason, and never a hidden, muted-user or blocked-user post",
+      "tags": [
+        "M0N-113",
+        "M0N-102",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.2",
+        "for-you-tab"
+      ],
+      "session": "afy",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the For you tab",
+          "target": {
+            "by": "text",
+            "name": "For you",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the For you tab opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "you"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the most-liked post is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FY_TOP_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FY_HIDDEN_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post of a muted user is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FY_MUTED_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post of a blocked user is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_FY_BLOCKED_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "each post says why it is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Why am I seeing this?",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a user with no signals is shown the popular posts",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Popular this week",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "ask for less of this kind",
+          "target": {
+            "by": "text",
+            "name": "Show less like this",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers 404 for the hidden post",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_AF_FY_HIDDEN_ID}}",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reads the For-you feed without a hidden or muted-user post, then asks for less of an author",
+      "tags": [
+        "M0N-113",
+        "M0N-102",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.2",
+        "AC-2.7",
+        "for-you-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APFY_USERNAME}}:{{secret:QA_SEED_AF_APFY_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the For-you feed",
+          "method": "GET",
+          "api_path": "/api/feed/for-you",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "look for the top post, the hidden post and the post of the muted user",
+          "expr": "((. | (.items // .)) | map(.id // .post.id | tostring)) as $ids | {top: ($ids | index(\"{{secret:QA_SEED_AF_FY_TOP_ID}}\") != null | tostring), hidden: ($ids | index(\"{{secret:QA_SEED_AF_FY_HIDDEN_ID}}\") != null | tostring), muted: ($ids | index(\"{{secret:QA_SEED_AF_FY_MUTED_ID}}\") != null | tostring)}",
+          "capture": {
+            "top": "$.top",
+            "hidden": "$.hidden",
+            "muted": "$.muted"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the most-liked post is listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "top",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hidden post is not listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hidden",
+            "value": "false"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post of the muted user is not listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "muted",
+            "value": "false"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "show less like the top post",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_FY_TOP_ID}}/show-less",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, opts in to the weekly digest with a day and a time zone, and a time zone that does not exist is refused",
+      "tags": [
+        "M0N-113",
+        "M0N-103",
+        "AC-2",
+        "AC-2.3",
+        "AC-2.7",
+        "digest-settings"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APDG_USERNAME}}:{{secret:QA_SEED_AF_APDG_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "opt in with a day of the week and a time zone",
+          "method": "PUT",
+          "api_path": "/api/me/digest",
+          "body": {
+            "enabled": true,
+            "day": 3,
+            "timezone": "Europe/Paris"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the settings back",
+          "method": "GET",
+          "api_path": "/api/me/digest",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the three settings as text",
+          "expr": "{enabled: (.enabled | tostring), day: (.day | tostring), timezone: .timezone}",
+          "capture": {
+            "enabled": "$.enabled",
+            "day": "$.day",
+            "timezone": "$.timezone"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the digest is on",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "enabled",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the day is Wednesday",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "day",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the time zone is kept",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "timezone",
+            "value": "Europe/Paris"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a time zone that does not exist is refused",
+          "method": "PUT",
+          "api_path": "/api/me/digest",
+          "status": 400,
+          "body": {
+            "enabled": true,
+            "day": 3,
+            "timezone": "Nowhere/Land"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A digest reader opens the tracked pixel and links, then unsubscribes with one click without signing in, and the digest setting is off",
+      "tags": [
+        "M0N-113",
+        "M0N-103",
+        "AC-2",
+        "AC-2.5",
+        "digest-tracking"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APTRK_USERNAME}}:{{secret:QA_SEED_AF_APTRK_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "load the pixel of the digest",
+          "method": "GET",
+          "api_path": "/d/{{secret:QA_SEED_AF_DG_TOKEN}}/open.gif"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "load the pixel a second time",
+          "method": "GET",
+          "api_path": "/d/{{secret:QA_SEED_AF_DG_TOKEN}}/open.gif"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "click the first tracked link: it redirects",
+          "method": "GET",
+          "api_path": "/d/{{secret:QA_SEED_AF_DG_TOKEN}}/1",
+          "status": 302
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the unsubscribe link without signing in",
+          "url": "/d/{{secret:QA_SEED_AF_DG_TOKEN}}/unsubscribe"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the digest setting of the user",
+          "method": "GET",
+          "api_path": "/api/me/digest",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read whether the digest is on",
+          "expr": "{enabled: (.enabled | tostring)}",
+          "capture": {
+            "enabled": "$.enabled"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the digest is off after one click",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "enabled",
+            "value": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and reads the digest numbers of a week: sent, opened once, clicked, unsubscribed, summaries dropped and failed",
+      "tags": [
+        "M0N-113",
+        "M0N-103",
+        "AC-2",
+        "AC-2.6",
+        "AC-2.7",
+        "digest-admin"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APADM_USERNAME}}:{{secret:QA_SEED_AF_APADM_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the digest numbers of the seeded week",
+          "method": "GET",
+          "api_path": "/api/admin/digest?week={{secret:QA_SEED_AF_DG_WEEK}}",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the numbers as text",
+          "expr": "{sent: (([.. | objects | (.sent?) // empty] | first) | tostring), opened: (([.. | objects | (.opened?) // empty] | first) | tostring), clicked: (([.. | objects | (.clicked?) // empty] | first) | tostring), unsubscribes: (([.. | objects | (.unsubscribes? // .unsubscribed?) // empty] | first) | tostring), dropped: (([.. | objects | (.summaries_dropped? // .dropped?) // empty] | first) | tostring), failed: (([.. | objects | (.failed? // .failed_sends?) // empty] | first) | tostring)}",
+          "capture": {
+            "sent": "$.sent",
+            "opened": "$.opened",
+            "clicked": "$.clicked",
+            "unsubscribes": "$.unsubscribes",
+            "dropped": "$.dropped",
+            "failed": "$.failed"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "four digests were sent",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sent",
+            "value": "4"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "two digests were opened, one of them twice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "opened",
+            "value": "2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "two digests had a click",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "clicked",
+            "value": "2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one reader unsubscribed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unsubscribes",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one summary was dropped",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "dropped",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one send failed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "failed",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An author signs in to the API and writes an article with a call to action on an allowed domain; an off-list domain and an illegal move are refused",
+      "tags": [
+        "M0N-114",
+        "M0N-104",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.2",
+        "AC-3.10",
+        "article-create"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APART_USERNAME}}:{{secret:QA_SEED_AF_APART_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a draft with a call to action on the allowed domain",
+          "method": "POST",
+          "api_path": "/api/articles",
+          "status": 201,
+          "body": {
+            "title": "QA {{run_id}} article",
+            "body_md": "## Heading\n\nBody of QA {{run_id}}",
+            "tags": [
+              "{{secret:QA_SEED_AF_ART_TAG}}"
+            ],
+            "cta": {
+              "heading": "Try it",
+              "text": "QA {{run_id}} offer",
+              "label": "Go",
+              "url": "{{secret:QA_SEED_AF_CTA_URL}}"
+            }
+          },
+          "capture": {
+            "article_id": "$.id",
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new article is a draft",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "draft"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a call to action on a domain that is not on the list is refused",
+          "method": "POST",
+          "api_path": "/api/articles",
+          "status": 400,
+          "body": {
+            "title": "QA {{run_id}} off-list",
+            "body_md": "Body of QA {{run_id}}",
+            "cta": {
+              "heading": "Try it",
+              "text": "QA {{run_id}} offer",
+              "label": "Go",
+              "url": "https://not-on-the-list.example.net/offer"
+            }
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unpublishing a draft is an illegal move",
+          "method": "POST",
+          "api_path": "/api/articles/{{article_id}}/unpublish",
+          "status": 409,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "schedule the draft for a later date",
+          "method": "POST",
+          "api_path": "/api/articles/{{article_id}}/schedule",
+          "body": {
+            "publish_at": "2099-01-05T09:00:00Z"
+          },
+          "capture": {
+            "scheduled": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the article is scheduled",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "scheduled",
+            "value": "scheduled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An author signs in to the API, edits a published article and sees its revision history, then unpublishes it; unpublishing twice is refused",
+      "tags": [
+        "M0N-114",
+        "M0N-104",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.10",
+        "article-revisions"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APAR2_USERNAME}}:{{secret:QA_SEED_AF_APAR2_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "edit the published article",
+          "method": "PUT",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_AR2_ID}}",
+          "body": {
+            "title": "QA {{run_id}} edited title",
+            "body_md": "Edited body of QA {{run_id}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the revisions",
+          "method": "GET",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_AR2_ID}}/revisions",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the revisions",
+          "expr": "{kept: (((.items // .) | length) >= 1 | tostring)}",
+          "capture": {
+            "kept": "$.kept"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the edit kept a revision",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "kept",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unpublish the article",
+          "method": "POST",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_AR2_ID}}/unpublish",
+          "capture": {
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the article is unpublished",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "unpublished"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unpublishing it again is an illegal move",
+          "method": "POST",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_AR2_ID}}/unpublish",
+          "status": 409,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Anyone opens a published article at its public address, and the old address of a renamed article redirects with a 301 to the new one",
+      "tags": [
+        "M0N-114",
+        "M0N-104",
+        "AC-3",
+        "AC-3.3",
+        "article-public"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the published article without signing in",
+          "url": "/a/{{secret:QA_SEED_AF_ART_PUB_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the public address of the article opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/a/{{secret:QA_SEED_AF_ART_PUB_SLUG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the article title",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ART_PUB_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the old address answers a 301",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_OLD_SLUG}}",
+          "status": 301
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the new address answers",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_NEW_SLUG}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the sitemap answers",
+          "method": "GET",
+          "api_path": "/sitemap.xml",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the author RSS feed answers",
+          "method": "GET",
+          "api_path": "/authors/{{secret:QA_SEED_AF_ART_AUTHOR}}/rss.xml",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the old address in the browser",
+          "url": "/a/{{secret:QA_SEED_AF_ART_OLD_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the browser ends on the new address",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/a/{{secret:QA_SEED_AF_ART_NEW_SLUG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the renamed article is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ART_RENAMED_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Anyone who is not the author gets a 404 for a draft, a scheduled and an unpublished article, and 200 for a published one",
+      "tags": [
+        "M0N-114",
+        "M0N-104",
+        "AC-3",
+        "AC-3.4",
+        "article-404"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a draft answers 404",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_DRAFT_SLUG}}",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a scheduled article answers 404",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_SCHED_SLUG}}",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an unpublished article answers 404",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_UNPUB_SLUG}}",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a published article answers 200",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_PUB_SLUG}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the draft in the browser",
+          "url": "/a/{{secret:QA_SEED_AF_ART_DRAFT_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft title is not shown",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ART_DRAFT_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the published article in the browser",
+          "url": "/a/{{secret:QA_SEED_AF_ART_PUB_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the published title is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ART_PUB_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the published article is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/a/{{secret:QA_SEED_AF_ART_PUB_SLUG}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator removes the companion post of a published article and the article page answers 404",
+      "tags": [
+        "M0N-114",
+        "M0N-104",
+        "AC-3",
+        "AC-3.4",
+        "AC-3.8",
+        "article-moderation"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the moderation page of the article's companion post",
+          "url": "/moderation/post/{{secret:QA_SEED_AF_MOD_POST_ID}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the decision remove",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "remove"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the removal reason spam",
+          "target": {
+            "by": "label",
+            "name": "Removal reason",
+            "exact": true
+          },
+          "value": "spam"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "add a removal note",
+          "target": {
+            "by": "label",
+            "name": "Removal note (optional)",
+            "exact": true
+          },
+          "value": "QA {{run_id}} article removal note"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision is recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderation page is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the article page answers 404",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_MOD_SLUG}}",
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the article in the browser",
+          "url": "/a/{{secret:QA_SEED_AF_MOD_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the article title is not shown",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_MOD_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An author signs in to the API and keeps an idea of a content plan: it becomes a draft with the outline as headings, a second keep is refused and a brief over 500 characters is refused",
+      "tags": [
+        "M0N-115",
+        "M0N-105",
+        "AC-3",
+        "AC-3.5",
+        "AC-3.10",
+        "plan-keep"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APCP_USERNAME}}:{{secret:QA_SEED_AF_APCP_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "keep the second idea of the plan",
+          "method": "POST",
+          "api_path": "/api/content-plans/{{secret:QA_SEED_AF_CP_ID}}/ideas/1/keep",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the status and whether the body has the outline as headings",
+          "expr": "(.article // .) | {status: .status, headings: ((.body_md // \"\") | contains(\"## {{secret:QA_SEED_AF_CP_OUTLINE}}\") | tostring)}",
+          "capture": {
+            "status": "$.status",
+            "headings": "$.headings"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the kept idea is a draft",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "draft"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the outline is in the body as headings",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "headings",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "keeping the same idea twice is refused",
+          "method": "POST",
+          "api_path": "/api/content-plans/{{secret:QA_SEED_AF_CP_ID}}/ideas/1/keep",
+          "status": 409,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a brief of 501 characters",
+          "expr": "{brief: ([range(501) | \"x\"] | join(\"\"))}",
+          "capture": {
+            "long_brief": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a brief over 500 characters is refused",
+          "method": "POST",
+          "api_path": "/api/content-plans",
+          "status": 400,
+          "body_capture": "long_brief",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A reader opens an article, then its author signs in to the API and reads the views, reads and call-to-action clicks",
+      "tags": [
+        "M0N-115",
+        "M0N-106",
+        "AC-3",
+        "AC-3.7",
+        "AC-3.10",
+        "article-stats"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the article as an anonymous reader",
+          "url": "/a/{{secret:QA_SEED_AF_ST_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the article is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ST_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APST_USERNAME}}:{{secret:QA_SEED_AF_APST_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the stats of the article",
+          "method": "GET",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_ST_ID}}/stats",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the three counts as text",
+          "expr": "{views: (([.. | objects | (.views?) // empty] | first) | tostring), reads: (([.. | objects | (.reads?) // empty] | first) | tostring), clicks: (([.. | objects | (.cta_clicks? // .clicks?) // empty] | first) | tostring)}",
+          "capture": {
+            "views": "$.views",
+            "reads": "$.reads",
+            "clicks": "$.clicks"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "two seeded views and the reader's own make three",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "views",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one read",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reads",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one call-to-action click",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "clicks",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator agent's profile and its post both show \"Bot · run by @owner\"",
+      "tags": [
+        "M0N-116",
+        "M0N-107",
+        "AC-4",
+        "AC-4.1",
+        "agent-label"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the agent",
+          "url": "/user/{{secret:QA_SEED_AF_AG_BOT}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agent profile opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_AF_AG_BOT}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile shows the bot label",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Bot · run by @{{secret:QA_SEED_AF_AG_OWNER}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile lists the agent post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_AG_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the permalink page of the agent post",
+          "url": "/post/{{secret:QA_SEED_AF_AG_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows the bot label",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Bot · run by @{{secret:QA_SEED_AF_AG_OWNER}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post text is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_AG_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the agent profile",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_SEED_AF_AG_BOT}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An owner signs in to the API, reads the agent inbox and approves a draft as it is: the draft is approved and its post exists",
+      "tags": [
+        "M0N-116",
+        "M0N-108",
+        "M0N-107",
+        "AC-4",
+        "AC-4.3",
+        "AC-4.10",
+        "agent-approve"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APAG1_USERNAME}}:{{secret:QA_SEED_AF_APAG1_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the inbox of the agent",
+          "method": "GET",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG1_ID}}/inbox",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the drafts waiting",
+          "expr": "{waiting: (((.items // .) | length) >= 2 | tostring)}",
+          "capture": {
+            "waiting": "$.waiting"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "both drafts wait for the owner",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "waiting",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "approve the first draft as it is",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG1_ID}}/drafts/{{secret:QA_SEED_AF_AG1_APPROVE}}/approve",
+          "body": {},
+          "capture": {
+            "status": "$.status",
+            "post_id": "$.post_id"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft is approved",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "approved"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the approved draft is a post",
+          "method": "GET",
+          "api_path": "/post/{{post_id}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An owner signs in to the API and rejects a draft, then reads the activity counts of the agent",
+      "tags": [
+        "M0N-116",
+        "M0N-108",
+        "M0N-107",
+        "AC-4",
+        "AC-4.3",
+        "AC-4.7",
+        "AC-4.10",
+        "agent-activity"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APAG1B_USERNAME}}:{{secret:QA_SEED_AF_APAG1B_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "reject the waiting draft",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG1B_ID}}/drafts/{{secret:QA_SEED_AF_AG1B_REJECT}}/reject",
+          "body": {},
+          "capture": {
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft is rejected",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "rejected"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the activity of the agent",
+          "method": "GET",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG1B_ID}}/activity",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the counts as text",
+          "expr": "{approved: (([.. | objects | (.approved?) // empty] | first) | tostring), rejected: (([.. | objects | (.rejected?) // empty] | first) | tostring), skipped: (([.. | objects | (.skipped?) // empty] | first) | tostring)}",
+          "capture": {
+            "approved": "$.approved",
+            "rejected": "$.rejected",
+            "skipped": "$.skipped"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one draft approved",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "approved",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one draft rejected",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "rejected",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "two slots skipped",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "skipped",
+            "value": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An owner signs in to the API, switches an agent to Auto, stops it and resumes it, and resumes an agent a moderator already cleared",
+      "tags": [
+        "M0N-116",
+        "M0N-107",
+        "M0N-108",
+        "AC-4",
+        "AC-4.4",
+        "AC-4.5",
+        "AC-4.6",
+        "AC-4.10",
+        "agent-modes"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APAG2_USERNAME}}:{{secret:QA_SEED_AF_APAG2_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "switch the agent to Auto mode",
+          "method": "PUT",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG2_ID}}/mode",
+          "body": {
+            "mode": "auto"
+          },
+          "capture": {
+            "mode": "$.mode"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agent is in Auto mode",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "mode",
+            "value": "auto"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "stop the agent",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG2_ID}}/stop",
+          "body": {},
+          "capture": {
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agent is paused at once",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "paused_owner"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "resume the agent",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG2_ID}}/resume",
+          "body": {},
+          "capture": {
+            "resumed": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agent is active again",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "resumed",
+            "value": "active"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "resume the agent a moderator cleared after an automatic pause",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG5_ID}}/resume",
+          "body": {},
+          "capture": {
+            "cleared": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the cleared agent is active again",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "cleared",
+            "value": "active"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An owner signs in to the API: an agent paused automatically cannot be resumed before a moderator clears it, and an auto-posted post is deleted within 30 minutes",
+      "tags": [
+        "M0N-116",
+        "M0N-107",
+        "M0N-108",
+        "AC-4",
+        "AC-4.4",
+        "AC-4.6",
+        "AC-4.10",
+        "agent-paused"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APAG3_USERNAME}}:{{secret:QA_SEED_AF_APAG3_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "resuming an agent a moderator has not cleared is refused",
+          "method": "POST",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG3_ID}}/resume",
+          "status": 409,
+          "body": {},
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the agent",
+          "method": "GET",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG3_ID}}",
+          "capture": {
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agent is still paused by the system",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "paused_auto"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete the auto-posted post of the agent",
+          "method": "DELETE",
+          "api_path": "/api/agents/{{secret:QA_SEED_AF_AG4_ID}}/drafts/{{secret:QA_SEED_AF_AG4_DRAFT}}/post",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the deleted post answers 404",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_AF_AG4_POST_ID}}",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "A bot account is refused with 403 when it follows, bookmarks or reports",
+      "tags": [
+        "M0N-116",
+        "M0N-107",
+        "AC-4",
+        "AC-4.8",
+        "agent-403"
+      ],
+      "session": "afbot",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user as the bot",
+          "url": "/user/{{secret:QA_SEED_AF_BOT_TARGET}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_BOT_TARGET}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "try to follow the user",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Follow",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the follow request is the page the bot ends on",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/follow/{{secret:QA_SEED_AF_BOT_TARGET}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "following answers 403",
+          "method": "POST",
+          "api_path": "/follow/{{secret:QA_SEED_AF_BOT_TARGET}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmarking answers 403",
+          "method": "POST",
+          "api_path": "/bookmark/{{secret:QA_SEED_AF_BOT_TARGET_POST_ID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "reporting answers 403",
+          "method": "POST",
+          "api_path": "/post/{{secret:QA_SEED_AF_BOT_TARGET_POST_ID}}/report",
+          "status": 403
+        }
+      ]
+    },
+    {
+      "name": "A user writes a post with a content warning and sees only the warning in Home and on the tag page until \"Show post\"",
+      "tags": [
+        "M0N-117",
+        "M0N-97",
+        "AC-5",
+        "AC-5.4",
+        "cw-write"
+      ],
+      "session": "afcw",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write the post with a tag",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA {{run_id}} cw body #{{secret:QA_SEED_AF_CW_TAG}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "add the content warning",
+          "target": {
+            "by": "label",
+            "name": "Content warning",
+            "exact": false
+          },
+          "value": "QA {{run_id}} cw warning"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home shows the warning",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} cw warning",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "Home hides the text of the post",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} cw body",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "reveal the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Show post",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the text is shown after Show post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} cw body",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the tag page of the post",
+          "url": "/tag/{{secret:QA_SEED_AF_CW_TAG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page shows the warning",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} cw warning"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page hides the text",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} cw body",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the tag page",
+          "method": "GET",
+          "api_path": "/tag/{{secret:QA_SEED_AF_CW_TAG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A tag page shows only the warning of a post with a content warning and hides its text and GIF until \"Show post\"",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.4",
+        "cw-gate"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the tag page of a warned post",
+          "url": "/tag/{{secret:QA_SEED_AF_CW2_TAG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the warning is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_CW2_WARNING}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the text of the post is hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_CW2_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the GIF of the post is hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "post-gif-{{secret:QA_SEED_AF_CW2_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "reveal the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Show post",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the text is shown after Show post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_CW2_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the reveal route answers",
+          "method": "GET",
+          "api_path": "/posts/{{secret:QA_SEED_AF_CW2_POST_ID}}/reveal",
+          "status": 200
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tag page is still open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/tag/{{secret:QA_SEED_AF_CW2_TAG}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user translates a post that has a saved translation, reads it labelled \"Translated by AI\" and goes back with \"Show original\"",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.2",
+        "translate-ui"
+      ],
+      "session": "aftr",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the post of another user",
+          "url": "/post/{{secret:QA_SEED_AF_TR_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the original text is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_TR_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "ask for the translation",
+          "target": {
+            "by": "text",
+            "name": "Translate",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the translation is labelled",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Translated by AI",
+              "exact": false,
+              "nth": 0
+            }
+          },
+          "timeout_ms": 30000
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the saved translation is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_TR_TEXT}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "go back to the original",
+          "target": {
+            "by": "text",
+            "name": "Show original",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the original text is shown again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_TR_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the label is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Translated by AI",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post page is still open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/post/{{secret:QA_SEED_AF_TR_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the post page",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_AF_TR_POST_ID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reads a saved translation; an unsupported language and their own post are refused",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.2",
+        "AC-5.7",
+        "translate-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APTR2_USERNAME}}:{{secret:QA_SEED_AF_APTR2_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the translation to English",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_TR_POST_ID}}/translation?lang=en",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the translated text",
+          "expr": "{text: ([.. | objects | (.text?) // empty] | first)}",
+          "capture": {
+            "text": "$.text"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the saved translation is served",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "text",
+            "value": "{{secret:QA_SEED_AF_TR_TEXT}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an unsupported language is refused",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_TR_POST_ID}}/translation?lang=xx",
+          "status": 400,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a translation of the user's own post is refused",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_TR_OWN_POST_ID}}/translation?lang=en",
+          "status": 400,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who already made 30 translation requests this hour signs in to the API and gets \"Slow down\" with a 429",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.3",
+        "translate-limit"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APRATE_USERNAME}}:{{secret:QA_SEED_AF_APRATE_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the 31st request of the hour is refused",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_TR_POST_ID}}/translation?lang=en",
+          "status": 429,
+          "capture": {
+            "error": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "look for the Slow down message",
+          "expr": "{slow: (. | tostring | contains(\"Slow down\") | tostring)}",
+          "capture": {
+            "slow": "$.slow"
+          },
+          "from_capture": "error"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal says Slow down",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "slow",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and edits a post within 30 minutes, reads its history and sees the \"edited\" label; a post older than 30 minutes is refused with 409",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.6",
+        "AC-5.7",
+        "post-edit"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APED_USERNAME}}:{{secret:QA_SEED_AF_APED_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "edit the fresh post",
+          "method": "PUT",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_ED_POST_ID}}",
+          "body": {
+            "body": "QA {{run_id}} revised text"
+          },
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read whether the post carries an edit time",
+          "expr": "{edited: (.edited_at != null | tostring)}",
+          "capture": {
+            "edited": "$.edited"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has an edit time",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "edited",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the history of the post",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_ED_POST_ID}}/history",
+          "capture": {
+            "history": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the versions",
+          "expr": "{two: (((.items // .versions // .) | length) >= 2 | tostring)}",
+          "capture": {
+            "two": "$.two"
+          },
+          "from_capture": "history"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the history keeps the earlier version",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "two",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a post older than 30 minutes cannot be edited",
+          "method": "PUT",
+          "api_path": "/api/posts/{{secret:QA_SEED_AF_ED_OLD_POST_ID}}",
+          "status": 409,
+          "body": {
+            "body": "QA {{run_id}} too late"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the edited post",
+          "url": "/post/{{secret:QA_SEED_AF_ED_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows the edited label",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "edited",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user picks Vietnamese as the preferred language on the settings page and it is kept",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.1",
+        "language-setting"
+      ],
+      "session": "aflang",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the settings page",
+          "url": "/settings"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "pick the language",
+          "target": {
+            "by": "label",
+            "name": "Language",
+            "exact": false
+          },
+          "value": "vi"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the settings",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Save",
+            "exact": false
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the settings page again",
+          "url": "/settings"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the language is kept",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Language",
+              "exact": false
+            },
+            "value": "vi"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the settings page",
+          "method": "GET",
+          "api_path": "/settings",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin adds a content warning to a post and the post shows only the warning",
+      "tags": [
+        "M0N-117",
+        "M0N-109",
+        "AC-5",
+        "AC-5.5",
+        "cw-admin"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the post",
+          "url": "/post/{{secret:QA_SEED_AF_ACW_POST_ID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write the warning",
+          "target": {
+            "by": "label",
+            "name": "Content warning",
+            "exact": false
+          },
+          "value": "QA {{run_id}} admin warning"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "add the warning",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "warning",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows the warning",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} admin warning"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the text of the post is hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_ACW_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the post page",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_AF_ACW_POST_ID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, creates a practice room, reads it, and finishing a room that has no answer yet and answering an abandoned room are refused with 409",
+      "tags": [
+        "M0N-118",
+        "M0N-110",
+        "AC-6",
+        "AC-6.1",
+        "AC-6.2",
+        "AC-6.8",
+        "room-flow"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APRM_USERNAME}}:{{secret:QA_SEED_AF_APRM_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the room to create",
+          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: {{secret:QA_SEED_AF_SKILLS}}, language: \"en\", length: 5}",
+          "capture": {
+            "room_body": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create the room",
+          "method": "POST",
+          "api_path": "/api/rooms",
+          "body_capture": "room_body",
+          "capture": {
+            "room_id": "$.id",
+            "status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new room is created",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "status",
+            "value": "created"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the room",
+          "method": "GET",
+          "api_path": "/api/rooms/{{room_id}}",
+          "capture": {
+            "read_status": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room reads back as created",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_status",
+            "value": "created"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "finishing a room with no answer is an illegal move",
+          "method": "POST",
+          "api_path": "/api/rooms/{{room_id}}/finish",
+          "status": 409,
+          "body": {},
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answering an abandoned room is refused",
+          "method": "POST",
+          "api_path": "/api/rooms/{{secret:QA_SEED_AF_RM_ABANDONED_ID}}/answer",
+          "status": 409,
+          "body": {
+            "text": "QA {{run_id}} late answer"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user with three completed rooms this month signs in to the API, reads zero rooms left and the fourth room is refused",
+      "tags": [
+        "M0N-118",
+        "M0N-111",
+        "AC-6",
+        "AC-6.5",
+        "AC-6.8",
+        "room-quota"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APRQ_USERNAME}}:{{secret:QA_SEED_AF_APRQ_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the practice summary",
+          "method": "GET",
+          "api_path": "/api/me/practice",
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the rooms left",
+          "expr": "{left: (([.. | objects | (.remaining? // .quota_remaining? // .left?) // empty] | first) | tostring)}",
+          "capture": {
+            "left": "$.left"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no room is left this month",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "left",
+            "value": "0"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the room to create",
+          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: {{secret:QA_SEED_AF_SKILLS}}, language: \"en\", length: 5}",
+          "capture": {
+            "room_body": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the fourth room is refused with the quota message",
+          "method": "POST",
+          "api_path": "/api/rooms",
+          "status": 429,
+          "body_capture": "room_body",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, reads the report of a finished room, shares it, opens the public page without answers, then revokes it and the page answers 404",
+      "tags": [
+        "M0N-118",
+        "M0N-111",
+        "AC-6",
+        "AC-6.3",
+        "AC-6.4",
+        "AC-6.6",
+        "AC-6.8",
+        "room-share"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APRP_USERNAME}}:{{secret:QA_SEED_AF_APRP_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "share the report",
+          "method": "POST",
+          "api_path": "/api/rooms/{{secret:QA_SEED_AF_RP_ROOM_ID}}/share",
+          "body": {},
+          "capture": {
+            "share": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the token of the public page",
+          "expr": "{token: (.token // (.url // \"\" | split(\"/\") | last))}",
+          "capture": {
+            "token": "$.token"
+          },
+          "from_capture": "share"
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the public page without signing in",
+          "url": "/r/{{token}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the role",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_RP_ROLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page never shows the answers",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_RP_ANSWER}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the report",
+          "method": "GET",
+          "api_path": "/api/rooms/{{secret:QA_SEED_AF_RP_ROOM_ID}}/report",
+          "capture": {
+            "overall": "$.overall"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report has the overall score",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "overall",
+            "value": "3.5"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "revoke the share",
+          "method": "DELETE",
+          "api_path": "/api/rooms/{{secret:QA_SEED_AF_RP_ROOM_ID}}/share",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the public page answers 404",
+          "method": "GET",
+          "api_path": "/r/{{token}}",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and raises the practice quota of a user",
+      "tags": [
+        "M0N-118",
+        "M0N-111",
+        "AC-6",
+        "AC-6.5",
+        "AC-6.8",
+        "room-quota-admin"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the notifications with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the persona",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AF_APADM_USERNAME}}:{{secret:QA_SEED_AF_APADM_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the persona gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "raise the quota of the user to 5 a month",
+          "method": "PUT",
+          "api_path": "/api/admin/users/{{secret:QA_SEED_AF_APRQT_ID}}/practice-quota",
+          "body": {
+            "limit": 5,
+            "quota": 5
+          },
+          "capture": {
+            "body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the quota the answer echoes",
+          "expr": "{quota: (([.. | objects | (.practice_quota? // .quota? // .limit?) // empty] | first) | tostring)}",
+          "capture": {
+            "quota": "$.quota"
+          },
+          "from_capture": "body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the quota is 5",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "quota",
+            "value": "5"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user opens the Practice page, finds a room and opens it",
+      "tags": [
+        "M0N-118",
+        "AC-6",
+        "AC-6.5",
+        "practice-page"
+      ],
+      "session": "afpr",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Practice page",
+          "url": "/practice"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Practice page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/practice"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room of the user is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PR_ROLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the room",
+          "target": {
+            "by": "text",
+            "name": "{{secret:QA_SEED_AF_PR_ROLE}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room page is the one of the seeded room",
+          "expected": {
+            "kind": "url_contains",
+            "url": "{{secret:QA_SEED_AF_PR_ROOM_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room page shows its role",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AF_PR_ROLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Practice page",
+          "method": "GET",
+          "api_path": "/practice",
+          "status": 200
+        }
+      ]
+    }
+  ]
+}

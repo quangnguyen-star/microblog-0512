@@ -30,9 +30,11 @@ from app.models import User
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
-PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified')
+PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified',
+               'aftagf', 'afmute', 'afy', 'afcw', 'aftr', 'aflang', 'afpr')
+BOT_ROLES = ('afbot',)
 MODERATOR_ROLES = ('moderator', 'mod2')
-ROLES = ('', 'user', 'admin') + MODERATOR_ROLES + PLAIN_ROLES
+ROLES = ('', 'user', 'admin') + MODERATOR_ROLES + PLAIN_ROLES + BOT_ROLES
 
 
 def fail(message):
@@ -67,6 +69,12 @@ def grant_role(user, role):
             fail('the app has no moderator role in this tree')
         if not user.is_moderator:
             user.is_moderator = True
+            db.session.commit()
+    elif role in BOT_ROLES:
+        if not hasattr(User, 'is_bot'):
+            fail('the app has no creator agents in this tree')
+        if not user.is_bot:
+            user.is_bot = True
             db.session.commit()
 
 
