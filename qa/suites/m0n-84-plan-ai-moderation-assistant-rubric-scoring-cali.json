@@ -1,0 +1,2167 @@
+{
+  "_about": "Epic M0N-84, the AI moderation assistant. Written against the frozen contract and the UI names of cards M0N-86 to M0N-90. Epic QA runs no stubs and the Gemini key may be set or unset, so no scenario asserts what the model answered or whether it did: a stored score row (written by the seed as the engine leaves it) is checked as 'not scored when scores are off, exactly the stored values when they are on'. The calibration, rubric and re-score screens do not depend on the key. Scenarios run one at a time (parallelism 1) because only one re-score batch can be active: 'finished re-score' scenarios come before the one that starts a batch, and the page scenario after it reads that batch.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-84-ai-moderation",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-84-ai-moderation",
+    "email": "qa+m0n-84-ai-moderation@example.com",
+    "tag": "QA RUN m0n-84-ai-moderation"
+  },
+  "scenarios": [
+    {
+      "name": "An admin edits one criterion on the rubric page and publishes it, and saving the same text again publishes nothing",
+      "tags": [
+        "M0N-89",
+        "M0N-86",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.2",
+        "rubric-page"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home as the admin",
+          "url": "/index"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the rubric page from the navigation",
+          "target": {
+            "by": "testid",
+            "name": "nav-ai-rubric",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the current version",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rubric-version",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the history lists an earlier version the seed published",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rubric-history-{{secret:QA_SEED_AI_VER_BIG}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "edit the description of the spam criterion",
+          "target": {
+            "by": "label",
+            "name": "Spam",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} spam: unsolicited promotion and repeated links"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the rubric",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Publish rubric",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says a new version was published",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Rubric published as version",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the rubric page again, a fresh load",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the spam description is the stored one",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Spam",
+              "exact": true
+            },
+            "value": "QA RUN {{run_id}} spam: unsolicited promotion and repeated links"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish again with the text unchanged",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Publish rubric",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "unchanged text publishes nothing",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "No changes to publish.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the rubric page for the admin",
+          "method": "GET",
+          "api_path": "/admin/rubric",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API, publishes a rubric change as the next version and gets the same version back for identical text",
+      "tags": [
+        "M0N-89",
+        "M0N-86",
+        "AC-1",
+        "AC-1.2",
+        "AC-11",
+        "AC-11.3",
+        "rubric-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_ADMIN_USERNAME}}:{{secret:QA_SEED_AI_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the rubric and its version",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 200,
+          "capture": {
+            "before_version": "$.version"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "publish a changed adult content description",
+          "method": "PUT",
+          "api_path": "/api/admin/rubric",
+          "status": 201,
+          "body": {
+            "criteria": {
+              "adult_content": "QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}"
+            }
+          },
+          "capture": {
+            "new_version": "$.version"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "is the new version the next number",
+          "expr": "(($new | tonumber) == (($old | tonumber) + 1)) | tostring",
+          "capture": {
+            "is_next": "$"
+          },
+          "vars": {
+            "old": "before_version",
+            "new": "new_version"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the change created the next version number",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "is_next",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "publish the same text again: no new version",
+          "method": "PUT",
+          "api_path": "/api/admin/rubric",
+          "status": 200,
+          "body": {
+            "criteria": {
+              "adult_content": "QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}"
+            }
+          },
+          "capture": {
+            "same_version": "$.version"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "is it still the same version",
+          "expr": "(($a | tonumber) == ($b | tonumber)) | tostring",
+          "capture": {
+            "unchanged": "$"
+          },
+          "vars": {
+            "a": "new_version",
+            "b": "same_version"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "identical text created no version",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unchanged",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the rubric back",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 200,
+          "capture": {
+            "stored_text": "$.criteria.adult_content"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server stored the published description",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_text",
+            "value": "QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator who is not an admin is refused the rubric, calibration and re-score pages and is not offered their links",
+      "tags": [
+        "M0N-86",
+        "M0N-89",
+        "M0N-90",
+        "AC-1",
+        "AC-1.3",
+        "AC-6",
+        "admin-pages-refused"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Moderation page as a moderator",
+          "url": "/moderation"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the moderator reached the Moderation page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation does not offer the rubric",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "nav-ai-rubric",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation does not offer the calibration page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "nav-ai-calibration",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator asks for the rubric page: refused",
+          "method": "GET",
+          "api_path": "/admin/rubric",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator asks for the calibration page: refused",
+          "method": "GET",
+          "api_path": "/admin/calibration",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator asks for the progress of a re-score: refused",
+          "method": "GET",
+          "api_path": "/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 403
+        }
+      ]
+    },
+    {
+      "name": "A moderator signs in to the API and is refused the rubric, the re-score and the calibration report",
+      "tags": [
+        "M0N-89",
+        "M0N-90",
+        "AC-1",
+        "AC-1.3",
+        "AC-11",
+        "AC-11.3",
+        "AC-11.4",
+        "AC-11.5",
+        "admin-api-refused"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the moderator",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_MOD_USERNAME}}:{{secret:QA_SEED_AI_MOD_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the moderator gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator reads the rubric: refused",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 403,
+          "capture": {
+            "denied": "$.error"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator publishes a rubric change: refused",
+          "method": "PUT",
+          "api_path": "/api/admin/rubric",
+          "status": 403,
+          "body": {
+            "criteria": {
+              "spam": "QA RUN {{run_id}} refused"
+            }
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator starts a re-score: refused",
+          "method": "POST",
+          "api_path": "/api/admin/rescore",
+          "status": 403,
+          "body": {
+            "limit": 1
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator pauses a re-score: refused",
+          "method": "POST",
+          "api_path": "/api/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 403,
+          "body": {
+            "action": "pause"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a moderator reads the calibration report: refused",
+          "method": "GET",
+          "api_path": "/api/admin/calibration",
+          "status": 403,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal is a 403 Forbidden",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "denied",
+            "value": "Forbidden"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator signs in to the API and reads the queue with the AI scores of each post, sorted by highest score with unscored posts last",
+      "tags": [
+        "M0N-88",
+        "M0N-86",
+        "AC-2",
+        "AC-2.1",
+        "AC-4",
+        "AC-11",
+        "AC-11.1",
+        "queue-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/moderation/queue",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the moderator",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_MOD_USERNAME}}:{{secret:QA_SEED_AI_MOD_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the moderator gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the queue in age order",
+          "method": "GET",
+          "api_path": "/api/moderation/queue?per_page=100",
+          "status": 200,
+          "capture": {
+            "age_queue": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the queue sorted by score",
+          "method": "GET",
+          "api_path": "/api/moderation/queue?per_page=100&sort=score",
+          "status": 200,
+          "capture": {
+            "score_queue": "$.items"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "four seeded posts, each with an ai object holding the four criteria, oldest report first",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $hi | (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber) as $warn | (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber) as $ok | (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) as $none | [ .[] | select(.post_id == $hi or .post_id == $warn or .post_id == $ok or .post_id == $none) ] as $mine | ($mine | map(if .post_id == $hi then \"hi\" elif .post_id == $warn then \"warn\" elif .post_id == $ok then \"ok\" else \"none\" end) | join(\" \")) as $order | \"\\($mine | length) \\($mine | map(.ai.criteria | keys | sort | join(\",\")) | unique | join(\";\")) \\($order)\"",
+          "capture": {
+            "age_view": "$"
+          },
+          "from_capture": "age_queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "every row has the four criteria and the age order is unchanged by scores",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "age_view",
+            "value": "4 adult_content,false_information,harassment,spam none ok warn hi"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "by score the highest comes first and the unscored post last, when scores are shown",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $hi | (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber) as $warn | (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber) as $ok | (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) as $none | [ .[] | select(.post_id == $hi or .post_id == $warn or .post_id == $ok or .post_id == $none) ] as $mine | ($mine | map(if .post_id == $hi then \"hi\" elif .post_id == $warn then \"warn\" elif .post_id == $ok then \"ok\" else \"none\" end) | join(\" \")) as $order | ($mine | map(select(.post_id == $hi)) | .[0].ai.status) as $on | (if $on == \"scored\" then $order == \"hi warn ok none\" else $order == \"none ok warn hi\" end) | tostring",
+          "capture": {
+            "score_order": "$"
+          },
+          "from_capture": "score_queue"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the score sort puts the highest score first and unscored posts last",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "score_order",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator signs in to the API and reads one post's scores: a criterion dropped for bad evidence is never shown as a score",
+      "tags": [
+        "M0N-88",
+        "M0N-86",
+        "AC-2",
+        "AC-3",
+        "AC-11",
+        "AC-11.2",
+        "scores-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_Q_HI_ID}}",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the moderator",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_MOD_USERNAME}}:{{secret:QA_SEED_AI_MOD_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the moderator gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the scores of the post the AI scored 3 for spam",
+          "method": "GET",
+          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_Q_HI_ID}}",
+          "status": 200,
+          "capture": {
+            "hi_view": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the scores of the post whose false information 3 had no evidence",
+          "method": "GET",
+          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_Q_DROP_ID}}",
+          "status": 200,
+          "capture": {
+            "drop_view": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the post, its four criteria and, when scores are shown, the stored spam score with its evidence",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $id | (.post_id == $id) and ((.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and (.status == \"not_scored\" or (.status == \"scored\" and .suggestion == \"remove\" and .max_score == 3 and .criteria.spam.status == \"scored\" and .criteria.spam.score == 3 and .criteria.spam.rationale == \"QA rationale spam 3\" and .criteria.spam.evidence == [{\"start\": 0, \"end\": 7}])) | tostring",
+          "capture": {
+            "hi_ok": "$"
+          },
+          "from_capture": "hi_view"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the endpoint answers for the post with its criteria and stored score",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hi_ok",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the dropped criterion is not scored, has no score and no rationale",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber) as $id | (.post_id == $id) and (.criteria.false_information | (.status == \"not_scored\" and .score == null and .rationale == null and .evidence == [])) and (if .status == \"scored\" then (.criteria.false_information.reason == \"bad_evidence\" and .criteria.spam.status == \"scored\" and .criteria.spam.score == 0 and .suggestion == null) else true end) | tostring",
+          "capture": {
+            "drop_ok": "$"
+          },
+          "from_capture": "drop_view"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a criterion scored 3 without evidence is never shown as a score",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "drop_ok",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an unknown post has no scores",
+          "method": "GET",
+          "api_path": "/api/moderation/scores/99999999",
+          "status": 404,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator sorts the queue by highest score and every reported post shows its AI status line",
+      "tags": [
+        "M0N-88",
+        "AC-2",
+        "AC-2.1",
+        "AC-4",
+        "queue-sort"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Moderation page",
+          "url": "/moderation"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the moderator reached the queue",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post the AI scored 3 is in the queue",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_AI_Q_HI_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post the AI gave up on shows its status line",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "ai-status-{{secret:QA_SEED_AI_Q_NONE_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "sort by highest score",
+          "target": {
+            "by": "testid",
+            "name": "queue-sort-score",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the queue is sorted by score",
+          "expected": {
+            "kind": "url_contains",
+            "url": "sort=score"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is still in the sorted queue",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_AI_Q_HI_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the sorted queue shows the AI status line of the post",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "ai-status-{{secret:QA_SEED_AI_Q_HI_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the sorted queue for the moderator",
+          "method": "GET",
+          "api_path": "/moderation?sort=score",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator decides on a post the AI scored 3: it stays visible until the decision, and the decision is the moderator's",
+      "tags": [
+        "M0N-88",
+        "M0N-87",
+        "AC-5",
+        "AC-5.1",
+        "decide-high-score"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile before any decision",
+          "url": "/user/{{secret:QA_SEED_AI_DEC_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the post with the score of 3 is visible",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AI_DEC_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page of the post",
+          "url": "/moderation/post/{{secret:QA_SEED_AI_DEC_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator reached the decision page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/post/{{secret:QA_SEED_AI_DEC_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the AI status line",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "ai-status-{{secret:QA_SEED_AI_DEC_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Dismiss reports, against what a score of 3 would suggest",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "dismiss"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision was recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the author's profile again",
+          "url": "/user/{{secret:QA_SEED_AI_DEC_AUTHOR}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is still shown: only the moderator's decision acts",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_AI_DEC_POST_BODY}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server finds the post visible: 200",
+          "method": "GET",
+          "api_path": "/post/{{secret:QA_SEED_AI_DEC_POST_ID}}/report",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A moderator decides on a post the AI could not score and the decision goes through as usual",
+      "tags": [
+        "M0N-88",
+        "M0N-87",
+        "AC-9",
+        "decide-not-scored"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page of the post",
+          "url": "/moderation/post/{{secret:QA_SEED_AI_UN_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the moderator reached the decision page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/post/{{secret:QA_SEED_AI_UN_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the AI status line",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "ai-status-{{secret:QA_SEED_AI_UN_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Dismiss reports",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "dismiss"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the decision was recorded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has left the queue: its reports are closed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_AI_UN_POST_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the decision page again",
+          "url": "/moderation/post/{{secret:QA_SEED_AI_UN_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has no open reports left",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "no-open-reports",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the decision page",
+          "method": "GET",
+          "api_path": "/moderation/post/{{secret:QA_SEED_AI_UN_POST_ID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and reads the calibration report of a day: counts, agreement, the grid and the disagreements",
+      "tags": [
+        "M0N-90",
+        "AC-6",
+        "AC-6.1",
+        "AC-6.3",
+        "AC-11",
+        "AC-11.5",
+        "calibration-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/calibration",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_ADMIN_USERNAME}}:{{secret:QA_SEED_AI_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the report of the seeded day and rubric version",
+          "method": "GET",
+          "api_path": "/api/admin/calibration?from={{secret:QA_SEED_AI_CAL_DAY}}&to={{secret:QA_SEED_AI_CAL_DAY}}&version={{secret:QA_SEED_AI_VER_CAL}}",
+          "status": 200,
+          "capture": {
+            "report": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the version, the range and the counts of decisions, scored, not scored and dropped criteria",
+          "expr": "\"\\(.version) \\(.from) \\(.to) \\(.decisions) \\(.scored) \\(.not_scored) \\(.criteria_dropped.total) \\(.criteria_dropped.false_information)\"",
+          "capture": {
+            "counts": "$"
+          },
+          "from_capture": "report"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "seven decisions, six scored, one not scored, one criterion dropped for bad evidence",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "counts",
+            "value": "{{secret:QA_SEED_AI_VER_CAL}} {{secret:QA_SEED_AI_CAL_DAY}} {{secret:QA_SEED_AI_CAL_DAY}} 7 6 1 1 1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the agreement overall and per criterion",
+          "expr": ".agreement as $a | \"\\($a.overall.agreed)/\\($a.overall.total) \\(($a.overall.rate * 100) | round) \" + ([\"spam\",\"harassment\",\"false_information\",\"adult_content\"] | map($a.per_criterion[.] | \"\\(.agreed)/\\(.total)\") | join(\" \"))",
+          "capture": {
+            "agreement": "$"
+          },
+          "from_capture": "report"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "agreement equals the decisions recorded for the day and version",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "agreement",
+            "value": "3/5 60 2/6 2/6 1/5 1/6"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the grid of suggested against decided and the disagreements with their links",
+          "expr": "[\"remove\",\"warn\",\"dismiss\"] as $k | .confusion as $c | ([ $k[] as $s | $k[] as $d | $c[$s][$d] ] | map(tostring) | join(\" \")) + \" | \" + (.recent_disagreements | map(\"\\(.decision_id):\\(.post_id):\\(.suggested)>\\(.decided):\\(.url)\") | join(\",\"))",
+          "capture": {
+            "grid": "$"
+          },
+          "from_capture": "report"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the grid sums to the five suggestions and the two disagreements are listed newest first with links",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "grid",
+            "value": "1 1 0 0 1 0 1 0 1 | {{secret:QA_SEED_AI_CAL_D5_ID}}:{{secret:QA_SEED_AI_CAL_D5_POST}}:dismiss>remove:/moderation/post/{{secret:QA_SEED_AI_CAL_D5_POST}},{{secret:QA_SEED_AI_CAL_D2_ID}}:{{secret:QA_SEED_AI_CAL_D2_POST}}:remove>warn:/moderation/post/{{secret:QA_SEED_AI_CAL_D2_POST}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and reads a day with more disagreements than the report lists: only the 20 newest, newest first",
+      "tags": [
+        "M0N-90",
+        "AC-6",
+        "AC-6.2",
+        "calibration-cap"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/calibration",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_ADMIN_USERNAME}}:{{secret:QA_SEED_AI_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the report of the day with twenty-two disagreements",
+          "method": "GET",
+          "api_path": "/api/admin/calibration?from={{secret:QA_SEED_AI_BIG_DAY}}&to={{secret:QA_SEED_AI_BIG_DAY}}&version={{secret:QA_SEED_AI_VER_BIG}}",
+          "status": 200,
+          "capture": {
+            "report": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "twenty listed, while the agreement counts all twenty-two decisions",
+          "expr": "\"\\(.recent_disagreements | length) \\(.agreement.overall.total) \\(.agreement.overall.agreed) \\(.decisions)\"",
+          "capture": {
+            "sizes": "$"
+          },
+          "from_capture": "report"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "only the list is capped at 20; the counts are not",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sizes",
+            "value": "20 22 0 22"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the newest is first, the oldest is cut and the list runs newest to oldest",
+          "expr": "(\"{{secret:QA_SEED_AI_BIG_NEWEST_ID}}\" | tonumber) as $newest | (\"{{secret:QA_SEED_AI_BIG_OLDEST_ID}}\" | tonumber) as $oldest | (.recent_disagreements | map(.decision_id)) as $ids | [$ids[0] == $newest, ($ids | index($oldest)) == null, $ids == ($ids | sort | reverse)] | map(tostring) | join(\" \")",
+          "capture": {
+            "newest_first": "$"
+          },
+          "from_capture": "report"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the 20 newest disagreements, newest first",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "newest_first",
+            "value": "true true true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin chooses a date range and rubric version on the calibration page and sees the agreement, the grid and the disagreements",
+      "tags": [
+        "M0N-90",
+        "AC-6",
+        "AC-6.2",
+        "AC-6.3",
+        "calibration-page"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the calibration page",
+          "url": "/admin/calibration"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the range form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "calibration-apply",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "start the range on the seeded day",
+          "target": {
+            "by": "label",
+            "name": "From",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_CAL_DAY}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "end the range on the seeded day",
+          "target": {
+            "by": "label",
+            "name": "To",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_CAL_DAY}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the seeded rubric version",
+          "target": {
+            "by": "label",
+            "name": "Rubric version",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_VER_CAL}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "show the report",
+          "target": {
+            "by": "testid",
+            "name": "calibration-apply",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report is for the chosen version",
+          "expected": {
+            "kind": "url_contains",
+            "url": "version={{secret:QA_SEED_AI_VER_CAL}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the agreement overall is three of five",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "3 of 5",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a disagreement is listed with its link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "disagreement-{{secret:QA_SEED_AI_CAL_D2_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the other disagreement is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "disagreement-{{secret:QA_SEED_AI_CAL_D5_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a decision that agreed with the AI is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "disagreement-{{secret:QA_SEED_AI_CAL_D1_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the report for the moderators' day",
+          "method": "GET",
+          "api_path": "/admin/calibration?from={{secret:QA_SEED_AI_CAL_DAY}}&to={{secret:QA_SEED_AI_CAL_DAY}}&version={{secret:QA_SEED_AI_VER_CAL}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin compares two rubric versions side by side on the calibration page",
+      "tags": [
+        "M0N-90",
+        "AC-6",
+        "AC-6.4",
+        "calibration-compare"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the calibration page",
+          "url": "/admin/calibration"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "start the range on the seeded day",
+          "target": {
+            "by": "label",
+            "name": "From",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_CAL_DAY}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "end the range on the seeded day",
+          "target": {
+            "by": "label",
+            "name": "To",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_CAL_DAY}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the first rubric version",
+          "target": {
+            "by": "label",
+            "name": "Rubric version",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_VER_CAL}}"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the version to compare with",
+          "target": {
+            "by": "label",
+            "name": "Compare with",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_AI_VER_CMP}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "show the report",
+          "target": {
+            "by": "testid",
+            "name": "calibration-apply",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the comparison version is kept in the form",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Compare with",
+              "exact": true
+            },
+            "value": "{{secret:QA_SEED_AI_VER_CMP}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first version's agreement is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "3 of 5",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second version's agreement is shown beside it, from the same decisions",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "1 of 2",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the comparison for the day",
+          "method": "GET",
+          "api_path": "/admin/calibration?from={{secret:QA_SEED_AI_CAL_DAY}}&to={{secret:QA_SEED_AI_CAL_DAY}}&version={{secret:QA_SEED_AI_VER_CAL}}&compare={{secret:QA_SEED_AI_VER_CMP}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and reads the progress of a finished re-score; a limit above 500 or below 1 is refused",
+      "tags": [
+        "M0N-89",
+        "AC-7",
+        "AC-7.1",
+        "AC-7.2",
+        "rescore-progress-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_ADMIN_USERNAME}}:{{secret:QA_SEED_AI_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the finished re-score batch",
+          "method": "GET",
+          "api_path": "/api/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 200,
+          "capture": {
+            "batch": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "its id, status, done, failed, total, skipped, limit and version",
+          "expr": "\"\\(.id) \\(.status) \\(.done) \\(.failed) \\(.total) \\(.skipped) \\(.requested_limit) \\(.rubric_version)\"",
+          "capture": {
+            "progress": "$"
+          },
+          "from_capture": "batch"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "three done and one failed of four, counted from the rows",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "progress",
+            "value": "{{secret:QA_SEED_AI_BATCH_ID}} done 3 1 4 3 7 {{secret:QA_SEED_AI_VER_CMP}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a re-score of 501 decisions: refused",
+          "method": "POST",
+          "api_path": "/api/admin/rescore",
+          "status": 400,
+          "body": {
+            "limit": 501
+          },
+          "capture": {
+            "refusal": "$.message"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the refusal carries a message",
+          "expr": "(length > 0) | tostring",
+          "capture": {
+            "has_message": "$"
+          },
+          "from_capture": "refusal"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a limit above 500 is refused with a clear message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "has_message",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a re-score of 0 decisions: refused",
+          "method": "POST",
+          "api_path": "/api/admin/rescore",
+          "status": 400,
+          "body": {
+            "limit": 0
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "pause a batch that is done: refused",
+          "method": "POST",
+          "api_path": "/api/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 409,
+          "body": {
+            "action": "pause"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin sees the progress of the latest re-score on the rubric page as done of total and failed",
+      "tags": [
+        "M0N-89",
+        "AC-7",
+        "AC-7.2",
+        "rescore-progress-page"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the rubric page",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the admin reached the rubric page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/admin/rubric"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the latest batch shows its status",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-status",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the progress reads done of total and failed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "3 of 4 done, 1 failed",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the skipped count is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-skipped",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the batch through the page's own status route",
+          "method": "GET",
+          "api_path": "/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
+          "status": 200,
+          "capture": {
+            "done": "$.done",
+            "failed": "$.failed"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the status route counts the rows that were scored",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "done",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the status route counts the rows that failed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "failed",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API, starts a re-score, pauses and resumes it, and no decision changes",
+      "tags": [
+        "M0N-89",
+        "M0N-87",
+        "AC-7",
+        "AC-7.3",
+        "AC-7.4",
+        "AC-11",
+        "AC-11.4",
+        "rescore-control-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/admin/rubric",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the admin",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_AI_ADMIN_USERNAME}}:{{secret:QA_SEED_AI_ADMIN_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the admin gets a token with basic auth",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          },
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the calibration report of the seeded day before the re-score",
+          "method": "GET",
+          "api_path": "/api/admin/calibration?from={{secret:QA_SEED_AI_CAL_DAY}}&to={{secret:QA_SEED_AI_CAL_DAY}}&version={{secret:QA_SEED_AI_VER_CAL}}",
+          "status": 200,
+          "capture": {
+            "before": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a re-score of the last 3 decisions",
+          "method": "POST",
+          "api_path": "/api/admin/rescore",
+          "status": 201,
+          "body": {
+            "limit": 3
+          },
+          "capture": {
+            "batch_id": "$.id",
+            "started": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "pause the batch",
+          "method": "POST",
+          "api_path": "/api/admin/rescore/{{batch_id}}",
+          "status": 200,
+          "body": {
+            "action": "pause"
+          },
+          "capture": {
+            "paused": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "resume the batch",
+          "method": "POST",
+          "api_path": "/api/admin/rescore/{{batch_id}}",
+          "status": 200,
+          "body": {
+            "action": "resume"
+          },
+          "capture": {
+            "resumed": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "pause it again so that it holds still for the next scenario",
+          "method": "POST",
+          "api_path": "/api/admin/rescore/{{batch_id}}",
+          "status": 200,
+          "body": {
+            "action": "pause"
+          },
+          "capture": {
+            "left": "$.status"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the calibration report of the seeded day after the re-score",
+          "method": "GET",
+          "api_path": "/api/admin/calibration?from={{secret:QA_SEED_AI_CAL_DAY}}&to={{secret:QA_SEED_AI_CAL_DAY}}&version={{secret:QA_SEED_AI_VER_CAL}}",
+          "status": 200,
+          "capture": {
+            "after": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "the batch states in order, and whether every decision figure is identical",
+          "expr": "\"\\($started) \\($paused) \\($resumed) \\($left) \\($before == $after)\"",
+          "capture": {
+            "control": "$"
+          },
+          "vars": {
+            "started": "started",
+            "paused": "paused",
+            "resumed": "resumed",
+            "left": "left",
+            "before": "before",
+            "after": "after"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch runs, pauses, resumes and pauses, and the decisions read the same before and after",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "control",
+            "value": "running paused running paused true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin resumes and pauses the re-score on the rubric page",
+      "tags": [
+        "M0N-89",
+        "AC-7",
+        "AC-7.3",
+        "rescore-control-page"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the rubric page",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the latest batch shows its status",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-status",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch is paused, so it offers Resume",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-resume",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "resume the batch",
+          "target": {
+            "by": "testid",
+            "name": "rescore-resume",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch runs again, so it offers Pause",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-pause",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "pause the batch",
+          "target": {
+            "by": "testid",
+            "name": "rescore-pause",
+            "exact": false
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the rubric page again, a fresh load",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored state is paused",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-resume",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin is on the rubric page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/admin/rubric"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the rubric page for the admin",
+          "method": "GET",
+          "api_path": "/admin/rubric",
+          "status": 200
+        }
+      ]
+    }
+  ],
+  "_untested": {
+    "AC-2.2": "The score chips, the evidence highlight and the rationale are drawn only for an item whose score is shown, and whether scores are shown is set by the app's own environment, which a suite can neither set nor read. The highlight is rendered from code-point offsets by the app's unit tests (test_ai_queue.py).",
+    "AC-2.3": "The suggestion is derived by the scoring engine from the model's live answer; a seeded row only echoes what the seed wrote, so a scenario would check the seed, not the rule. The rule is covered by the unit tests of overall_suggestion (test_ai_foundation.py).",
+    "AC-5.2": "The agreement flag is stored on the decision and no page or API returns it: the calibration report recomputes agreement from the score rows. It is read by the unit tests (test_ai_queue.py).",
+    "AC-8": "The daily cap of 300 is reached only by the app's own calls to Gemini, and that a post's text is sent once per rubric version is a fact about the app's traffic to the service, which QA cannot see (SUITES.md section 9). Covered by the engine's mocked unit tests (test_ai_scoring.py).",
+    "AC-10": "Whether every item shows 'Not scored' depends on whether the Gemini key is set in the app's environment, which the suite cannot know (SUITES.md section 9). The 'moderation works exactly as before' half is exercised by the scenario for AC-9 and by the moderation suite of M0N-53."
+  }
+}
