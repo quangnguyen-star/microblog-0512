@@ -1,0 +1,3636 @@
+{
+  "_about": "QA suite for the direct messages epic (M0N-67). Starting data comes from bin/qa-seed (rows and ids keyed dm_*), made through the app's own messaging, block and report services and its image code: each signed-in web scenario has a plain role user of its own (dmstart, dmlen, dmlist, dmread, dmseen, dmdel, dmblock, dmunblock, dmrate, dmpriv, dmclear, dmreport, dmimg, plus admin and moderator) that follows only the users seeded for it, and each API scenario signs in with the Basic credential of a persona that bin/qa-seed prints; the 31-message scenario sends its messages from qa/scripts/dm_message_burst.sh, which signs that persona in the same way, because 31 sends do not fit the 12 steps of a scenario. The /api routes take a token only, so API scenarios run signed out and read through a token; web scenarios read back through the pages and GET /notifications. Card keys: M0N-76 foundation, M0N-77 core service, M0N-94 message reports, M0N-79 retention, M0N-95 images, M0N-81 blocks and privacy, M0N-82 web, M0N-83 JSON API. Scenarios run one at a time because the role users are shared. A GIF is checked from a saved GIF message, and the picker's search is not driven or asserted, because it depends on the GIPHY key and service (qa/SUITES.md section 9); AC-3.3 is covered by sending a text message with no GIF. A real image cannot be uploaded in the browser (fixtures are text only): the image shown is one the seed made with the app's own upload code, and the upload scenario sends a text file named like a picture.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-67-direct-messages",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-67-direct-messages",
+    "email": "qa+m0n-67-direct-messages@example.com",
+    "tag": "QA RUN m0n-67-direct-messages"
+  },
+  "_untested": {
+    "AC-13.2": "The purge is a nightly timer job on messages deleted more than 30 days ago; no screen or API step starts it, and a QA run cannot wait 30 days, so a user sees a deleted message the same way before and after it.",
+    "AC-15": "The migration that turns private messages into conversations runs on the empty QA database before the seed, so there are no old private messages to carry over, and no screen or API step can run it again.",
+    "AC-15.1": "Needs private messages that existed before the migration; the QA database is migrated from empty and then seeded, and the backfill is a migration step that no screen or API step can run again."
+  },
+  "scenarios": [
+    {
+      "name": "A user opens a mutual follower's profile, clicks Message and sends the first message; the conversation is then listed",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-1",
+        "AC-1.1",
+        "start-conversation"
+      ],
+      "session": "dmstart",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of a user who follows the session user back",
+          "url": "/user/{{secret:QA_SEED_DM_START_PEER}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the profile offers a Message button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-user",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Message to start the conversation",
+          "target": {
+            "by": "testid",
+            "name": "message-user",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the conversation with that user",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Conversation with {{secret:QA_SEED_DM_START_PEER}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write the first message, tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA {{run_id}} first hello"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the sent message is shown in the thread",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} first hello"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page lists the conversation with the message as its preview",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} first hello"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Messages page",
+          "method": "GET",
+          "api_path": "/messages",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user sends a text message of exactly 1000 characters with no GIF and it is stored",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.3",
+        "message-1000"
+      ],
+      "session": "dmlen",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the session user's notifications, the capture the body builder starts from",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notes": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a body of exactly 1000 characters that carries our run id",
+          "expr": "(\"QA {{run_id}} long message \") as $p | $p + ([range(1000 - ($p | length)) | \"x\"] | join(\"\"))",
+          "capture": {
+            "long_body": "$"
+          },
+          "from_capture": "notes"
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation",
+          "url": "/messages/{{secret:QA_SEED_DM_LEN_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the 1000-character message",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "{{long_body}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it without choosing a GIF",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message is shown in the thread",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} long message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no error was shown for the 1000-character message",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-error",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored message is the conversation's preview after a reload",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} long message"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_LEN_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The Messages page lists my conversations with the last message and an unread count, the navigation shows the total, and a conversation opens from it",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-2",
+        "AC-2.1",
+        "AC-2.2",
+        "messages-page"
+      ],
+      "session": "dmlist",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the older conversation shows a preview",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-preview-{{secret:QA_SEED_DM_LIST_OLD_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newer conversation shows a preview",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-preview-{{secret:QA_SEED_DM_LIST_NEW_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newer conversation shows an unread count",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_DM_LIST_NEW_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the older conversation shows an unread count",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_DM_LIST_OLD_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation shows 3 unread in total",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Messages 3",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "before opening: read the unread count the server keeps",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notes": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the unread_message_count number",
+          "expr": "[.[] | select(.name == \"unread_message_count\")] | (.[0].data // 0)",
+          "capture": {
+            "unread_total": "$"
+          },
+          "from_capture": "notes"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server counts 3 unread messages in total",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unread_total",
+            "value": "3"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the newer conversation from its row",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_LIST_NEW_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_LIST_NEW_CID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_LIST_NEW_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "Opening a conversation marks its messages read and lowers the unread total",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-2",
+        "AC-2.3",
+        "open-marks-read"
+      ],
+      "session": "dmread",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation shows 3 unread in total",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Messages 3",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation that holds 2 of them",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_READ_A_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_READ_A_CID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its last message is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-{{secret:QA_SEED_DM_READ_A_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "go back to the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the opened conversation has no unread count",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_DM_READ_A_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the other conversation is still unread",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_DM_READ_B_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation shows 1 unread in total",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Messages 1",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "after opening: read the unread count the server keeps",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notes": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the unread_message_count number",
+          "expr": "[.[] | select(.name == \"unread_message_count\")] | (.[0].data // 0)",
+          "capture": {
+            "unread_total": "$"
+          },
+          "from_capture": "notes"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server counts 1 unread message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unread_total",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A sender sees the sent time on each message and Seen only on the message the other user opened",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-4",
+        "AC-4.1",
+        "AC-4.2",
+        "seen"
+      ],
+      "session": "dmseen",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation the other user has opened",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_SEEN_OPEN_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_SEEN_OPEN_CID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message shows when it was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-time-{{secret:QA_SEED_DM_SEEN_OPEN_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message shows Seen",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-seen-{{secret:QA_SEED_DM_SEEN_OPEN_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page again",
+          "url": "/messages"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation the other user has not opened",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_SEEN_CLOSED_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_SEEN_CLOSED_CID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message shows when it was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-time-{{secret:QA_SEED_DM_SEEN_CLOSED_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message does not show Seen",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-seen-{{secret:QA_SEED_DM_SEEN_CLOSED_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation to its participant",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_SEEN_CLOSED_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A sender deletes their own message within 10 minutes and it shows message deleted, as the recipient's copy of an unsent message does",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-5",
+        "AC-5.1",
+        "delete-message"
+      ],
+      "session": "dmdel",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a conversation with no messages",
+          "url": "/messages/{{secret:QA_SEED_DM_DEL_B_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA {{run_id}} delete me"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message is shown in the thread",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} delete me"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "delete our own new message",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Delete",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the thread shows message deleted in its place",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "message deleted",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the text of the message is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "QA {{run_id}} delete me",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation where the other user unsent a message",
+          "url": "/messages/{{secret:QA_SEED_DM_DEL_CID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the recipient sees message deleted for it too",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-deleted-{{secret:QA_SEED_DM_DEL_GONE_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its text is not shown to the recipient",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-body-{{secret:QA_SEED_DM_DEL_GONE_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the other message of the thread is unchanged",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-body-{{secret:QA_SEED_DM_DEL_LIVE_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_DEL_B_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user blocks someone from their profile and the conversation with them leaves the Messages page",
+      "tags": [
+        "M0N-81",
+        "M0N-82",
+        "AC-6",
+        "AC-6.2",
+        "block"
+      ],
+      "session": "dmblock",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation",
+          "url": "/messages/{{secret:QA_SEED_DM_BLOCK_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA {{run_id}} before block"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message is shown in the thread",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} before block"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the other user",
+          "url": "/user/{{secret:QA_SEED_DM_BLOCK_PEER}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Block",
+          "target": {
+            "by": "testid",
+            "name": "block-user",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the block",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "User blocked.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message we sent is no longer a preview: the conversation is hidden from the blocker",
+          "expected": {
+            "kind": "owned_count",
+            "owned_tag": "QA {{run_id}} before block",
+            "count": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation is no longer listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_DM_BLOCK_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server hides the conversation from the blocker: 404",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_BLOCK_CID}}",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "A user unblocks someone and the conversation returns to the Messages page",
+      "tags": [
+        "M0N-81",
+        "M0N-82",
+        "AC-6",
+        "AC-6.4",
+        "unblock"
+      ],
+      "session": "dmunblock",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Messages",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the conversation with the blocked user is hidden",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_DM_UNBLOCK_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of the blocked user",
+          "url": "/user/{{secret:QA_SEED_DM_UNBLOCK_PEER}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Unblock",
+          "target": {
+            "by": "testid",
+            "name": "unblock-user",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the unblock",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "User unblocked.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page again",
+          "url": "/messages"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation from its row, which is listed again",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_UNBLOCK_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_UNBLOCK_CID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server opens the conversation again",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_UNBLOCK_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "Starting an eleventh new conversation in a day shows Slow down and creates nothing",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-8",
+        "AC-8.2",
+        "slow-down-web"
+      ],
+      "session": "dmrate",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the profile of an eleventh mutual follower",
+          "url": "/user/{{secret:QA_SEED_DM_RATE_PEER}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the Message button is offered",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-user",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Message",
+          "target": {
+            "by": "testid",
+            "name": "message-user",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the refusal of the start, not a conversation",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/with/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says Slow down",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Slow down",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Messages page loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Messages",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no conversation with that user was created",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "{{secret:QA_SEED_DM_RATE_PEER}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Messages page",
+          "method": "GET",
+          "api_path": "/messages",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "The edit-profile page offers who can message me, set to everyone I follow back by default, and saves Nobody",
+      "tags": [
+        "M0N-81",
+        "AC-9",
+        "AC-9.1",
+        "privacy-setting"
+      ],
+      "session": "dmpriv",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the edit-profile page",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the setting defaults to everyone I follow back",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Who can message me",
+              "exact": true
+            },
+            "value": "follow_back"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose Nobody",
+          "target": {
+            "by": "label",
+            "name": "Who can message me",
+            "exact": true
+          },
+          "value": "nobody"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the profile",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the edit-profile page again",
+          "url": "/edit_profile"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the saved setting is Nobody",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Who can message me",
+              "exact": true
+            },
+            "value": "nobody"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the edit-profile page",
+          "method": "GET",
+          "api_path": "/edit_profile",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user deletes a whole conversation for themselves and its history is gone from their side",
+      "tags": [
+        "M0N-82",
+        "M0N-77",
+        "AC-13",
+        "AC-13.1",
+        "delete-conversation"
+      ],
+      "session": "dmclear",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation",
+          "url": "/messages/{{secret:QA_SEED_DM_CLEAR_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA {{run_id}} before delete"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message is shown in the thread",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} before delete"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Delete conversation",
+          "target": {
+            "by": "testid",
+            "name": "delete-conversation",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the deletion",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Conversation deleted.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation is no longer listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_DM_CLEAR_CID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation by its address",
+          "url": "/messages/{{secret:QA_SEED_DM_CLEAR_CID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation page loaded",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Conversation with {{secret:QA_SEED_DM_CLEAR_PEER}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message we sent before deleting is not shown to the user who deleted the conversation",
+          "expected": {
+            "kind": "owned_count",
+            "owned_tag": "QA {{run_id}} before delete",
+            "count": 0
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server still answers the conversation",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_CLEAR_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A participant reports a message as harassment and a second report of it is refused",
+      "tags": [
+        "M0N-94",
+        "M0N-82",
+        "AC-7",
+        "AC-7.1",
+        "report-message"
+      ],
+      "session": "dmreport",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation",
+          "url": "/messages/{{secret:QA_SEED_DM_REPORT_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click Report on the other user's message",
+          "target": {
+            "by": "testid",
+            "name": "report-message-{{secret:QA_SEED_DM_REPORT_MID}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the reason harassment",
+          "target": {
+            "by": "label",
+            "name": "Reason",
+            "exact": true
+          },
+          "value": "harassment"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "add a note tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Note (optional)",
+            "exact": true
+          },
+          "value": "QA {{run_id}} report note"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the report",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Send report",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report was accepted and the conversation is shown",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_REPORT_CID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the report was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Your report was sent",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the report page of the same message again",
+          "url": "/messages/message/{{secret:QA_SEED_DM_REPORT_MID}}/report"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send a second report",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Send report",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second report is not accepted",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Your report was sent",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows a refusal instead",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "alert",
+              "name": "",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the report page",
+          "method": "GET",
+          "api_path": "/messages/message/{{secret:QA_SEED_DM_REPORT_MID}}/report",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A participant sees an attached image and a GIF in the thread, no larger than 1600 px, and the image loads for them",
+      "tags": [
+        "M0N-95",
+        "M0N-82",
+        "AC-3",
+        "AC-3.2",
+        "AC-4",
+        "AC-4.1",
+        "AC-11",
+        "AC-11.1",
+        "media-in-thread"
+      ],
+      "session": "dmimg",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation with an image and a GIF",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_DM_IMG_PEER}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_DM_IMG_CID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the image message shows its image",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-image-{{secret:QA_SEED_DM_IMG_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the image message shows when it was sent",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-time-{{secret:QA_SEED_DM_IMG_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the GIF message shows its GIF",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-gif-{{secret:QA_SEED_DM_GIF_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server serves the image to its participant",
+          "method": "GET",
+          "api_path": "/messages/image/{{secret:QA_SEED_DM_IMG_MID}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the session user's notifications, the capture the size check starts from",
+          "method": "GET",
+          "api_path": "/notifications",
+          "status": 200,
+          "capture": {
+            "notes": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "check the stored image's longest side, made by the app's upload code, is at most 1600 px",
+          "expr": "((\"{{secret:QA_SEED_DM_IMG_LONGEST}}\" | tonumber) as $side | $side > 0 and $side <= 1600)",
+          "capture": {
+            "image_ok": "$"
+          },
+          "from_capture": "notes"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored image is resized to 1600 px or less on its longest side",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "image_ok",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A file that is not a JPEG or PNG is refused when attached to a message and the typed text is kept",
+      "tags": [
+        "M0N-95",
+        "M0N-82",
+        "AC-11",
+        "AC-11.2",
+        "upload-refused"
+      ],
+      "session": "dmimg",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the conversation",
+          "url": "/messages/{{secret:QA_SEED_DM_IMG_CID}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a message tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Message",
+            "exact": true
+          },
+          "value": "QA {{run_id}} not a picture"
+        },
+        {
+          "kind": "action",
+          "op": "upload",
+          "intent": "attach a text file named like a picture",
+          "target": {
+            "by": "label",
+            "name": "Image (JPEG or PNG)",
+            "exact": true
+          },
+          "file": "fixtures/not-an-image.png"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send it",
+          "target": {
+            "by": "testid",
+            "name": "message-send",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page answered the send itself and did not redirect to the thread",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/send"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the refusal",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-error",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the typed text is still in the compose box",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "testid",
+              "name": "message-compose",
+              "exact": false
+            },
+            "value": "QA {{run_id}} not a picture"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_IMG_CID}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "An admin finds a reported message on the Message reports page and in the moderation queue, opens it, and gets 403 on the conversation and its image",
+      "tags": [
+        "M0N-94",
+        "M0N-95",
+        "AC-7",
+        "AC-7.2",
+        "AC-11",
+        "AC-11.3",
+        "AC-12",
+        "AC-12.1",
+        "AC-12.2",
+        "admin-queue"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Message reports page",
+          "url": "/moderation/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reported message is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-row-{{secret:QA_SEED_DM_REP_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "review the reported message",
+          "target": {
+            "by": "testid",
+            "name": "message-review-{{secret:QA_SEED_DM_REP_MID}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reported message page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/message/{{secret:QA_SEED_DM_REP_MID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reported message's text is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_DM_REP_KEY}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the conversation itself with 403 for the admin",
+          "method": "GET",
+          "api_path": "/messages/{{secret:QA_SEED_DM_REP_CID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers an image with no open report with 403 for the admin",
+          "method": "GET",
+          "api_path": "/messages/image/{{secret:QA_SEED_DM_IMG_MID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the moderation queue",
+          "url": "/moderation"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the queue has a message section",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-queue",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reported message is a message item in the queue",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-row-{{secret:QA_SEED_DM_REP_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation links to Message reports",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "nav-message-reports",
+              "exact": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin dismisses the reports on a message and the decision is audit-logged",
+      "tags": [
+        "M0N-94",
+        "AC-7",
+        "AC-7.3",
+        "decide-dismiss-message"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the reported message",
+          "url": "/moderation/message/{{secret:QA_SEED_DM_DIS_MID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Record decision",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose dismiss",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "dismiss"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin is back on the Message reports page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message left the Message reports page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-row-{{secret:QA_SEED_DM_DIS_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server no longer opens the message to the admin: its reports are closed",
+          "method": "GET",
+          "api_path": "/moderation/message/{{secret:QA_SEED_DM_DIS_MID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log filtered to this decision",
+          "url": "/audit?action=message_decision_dismiss"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the audit log holds the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "cell",
+              "name": "message_decision_dismiss",
+              "exact": true,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin removes a reported message with a reason and the decision is audit-logged",
+      "tags": [
+        "M0N-94",
+        "AC-7",
+        "AC-7.3",
+        "decide-remove-message"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the reported message",
+          "url": "/moderation/message/{{secret:QA_SEED_DM_REM_MID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Record decision",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose remove",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "remove"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the removal reason",
+          "target": {
+            "by": "label",
+            "name": "Removal reason",
+            "exact": true
+          },
+          "value": "harassment"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin is back on the Message reports page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message left the Message reports page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-row-{{secret:QA_SEED_DM_REM_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server no longer opens the message to the admin: its reports are closed",
+          "method": "GET",
+          "api_path": "/moderation/message/{{secret:QA_SEED_DM_REM_MID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log filtered to this decision",
+          "url": "/audit?action=message_decision_remove"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the audit log holds the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "cell",
+              "name": "message_decision_remove",
+              "exact": true,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin warns the sender of a reported message and the decision is audit-logged",
+      "tags": [
+        "M0N-94",
+        "AC-7",
+        "AC-7.3",
+        "decide-warn-message"
+      ],
+      "session": "admin",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the reported message",
+          "url": "/moderation/message/{{secret:QA_SEED_DM_WARN_MID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the decision form is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Record decision",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose warn",
+          "target": {
+            "by": "label",
+            "name": "Decision",
+            "exact": true
+          },
+          "value": "warn"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "record the decision",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Record decision",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the admin is back on the Message reports page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation/messages"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page confirms the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Decision recorded.",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message left the Message reports page",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-row-{{secret:QA_SEED_DM_WARN_MID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server no longer opens the message to the admin: its reports are closed",
+          "method": "GET",
+          "api_path": "/moderation/message/{{secret:QA_SEED_DM_WARN_MID}}",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the audit log filtered to this decision",
+          "url": "/audit?action=message_decision_warn"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the audit log holds the decision",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "cell",
+              "name": "message_decision_warn",
+              "exact": true,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A moderator who is not an admin gets 403 on the message report pages and is not offered them",
+      "tags": [
+        "M0N-94",
+        "AC-7",
+        "AC-7.4",
+        "moderator-refused"
+      ],
+      "session": "moderator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home",
+          "url": "/index"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation offers the Moderation page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "nav-moderation",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the moderation queue",
+          "target": {
+            "by": "testid",
+            "name": "nav-moderation",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the queue opened for the moderator",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/moderation"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the navigation does not offer Message reports",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "nav-message-reports",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the queue has no message section",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-queue",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Message reports page with 403",
+          "method": "GET",
+          "api_path": "/moderation/messages",
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers a reported message with 403",
+          "method": "GET",
+          "api_path": "/moderation/message/{{secret:QA_SEED_DM_REP_MID}}",
+          "status": 403
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and is refused a conversation with someone who does not follow back or set nobody, with the same 403, and opens one with a mutual follower",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "M0N-81",
+        "AC-1",
+        "AC-1.2",
+        "AC-9",
+        "AC-9.2",
+        "AC-10",
+        "AC-10.3",
+        "api-start"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apistart persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APISTART_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apistart persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a conversation with a user who does not follow back: refused",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "status": 403,
+          "body": {
+            "username": "{{secret:QA_SEED_DM_NONFOLLOW_TARGET}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "refusal": "$.message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal is the generic text",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refusal",
+            "value": "You can't message this user."
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a conversation with a user whose setting is nobody: refused",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "status": 403,
+          "body": {
+            "username": "{{secret:QA_SEED_DM_NOBODY_TARGET}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "nobody_refusal": "$.message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal is the same generic text",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "nobody_refusal",
+            "value": "You can't message this user."
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a conversation with a mutual follower",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "body": {
+            "username": "{{secret:QA_SEED_DM_START_TARGET}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "with_name": "$.with.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation is with that user",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "with_name",
+            "value": "{{secret:QA_SEED_DM_START_TARGET}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and lists their conversations newest first with the other user, the last message and the unread count",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "AC-2",
+        "AC-2.1",
+        "AC-10",
+        "AC-10.1",
+        "api-list"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apilist persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APILIST_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apilist persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list my conversations",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "items": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the order, the unread counts and the first preview",
+          "expr": "{count: length, first: .[0].with.username, second: .[1].with.username, first_unread: .[0].unread_count, second_unread: .[1].unread_count, first_preview: (.[0].last_message.preview | startswith(\"dm-lstnew-2\"))}",
+          "capture": {
+            "count": "$.count",
+            "first": "$.first",
+            "second": "$.second",
+            "first_unread": "$.first_unread",
+            "second_unread": "$.second_unread",
+            "first_preview": "$.first_preview"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "two conversations are listed",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "count",
+            "value": "2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest conversation is first",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first",
+            "value": "{{secret:QA_SEED_DM_APILIST_NEW_PEER}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the older conversation is second",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second",
+            "value": "{{secret:QA_SEED_DM_APILIST_OLD_PEER}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest conversation has 2 unread messages",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_unread",
+            "value": "2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the older conversation has 1 unread message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second_unread",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the newest conversation previews its last message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_preview",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and reads a conversation's messages 50 per page",
+      "tags": [
+        "M0N-83",
+        "AC-10",
+        "AC-10.2",
+        "api-pages"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apipage persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIPAGE_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apipage persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the first page",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIPAGE_CID}}/messages",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "items": "$.items",
+            "total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the items of the first page",
+          "expr": "length",
+          "capture": {
+            "first_count": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first page holds 50 messages",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_count",
+            "value": "50"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the thread holds 51 messages",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total",
+            "value": "51"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the second page",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIPAGE_CID}}/messages?page=2",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "items2": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the items of the second page",
+          "expr": "length",
+          "capture": {
+            "second_count": "$"
+          },
+          "from_capture": "items2"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second page holds the last message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second_count",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and sends a message of 1000 characters; one of 1001 is refused",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "AC-3",
+        "AC-3.1",
+        "AC-10",
+        "AC-10.3",
+        "api-length"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apilen persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APILEN_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apilen persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a message body of 1000 characters",
+          "expr": "{body: ([range(1000) | \"x\"] | join(\"\"))}",
+          "capture": {
+            "body_1000": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the 1000-character message",
+          "method": "POST",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APILEN_CID}}/messages",
+          "status": 201,
+          "body_capture": "body_1000",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "sent_body": "$.body"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "measure the stored body",
+          "expr": "length",
+          "capture": {
+            "sent_length": "$"
+          },
+          "from_capture": "sent_body"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the whole 1000 characters were stored",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sent_length",
+            "value": "1000"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a message body of 1001 characters",
+          "expr": "{body: ([range(1001) | \"x\"] | join(\"\"))}",
+          "capture": {
+            "body_1001": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the 1001-character message: refused",
+          "method": "POST",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APILEN_CID}}/messages",
+          "status": 400,
+          "body_capture": "body_1001",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and deletes a fresh message of theirs as a tombstone; one older than 10 minutes is refused with 409",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "AC-5",
+        "AC-5.1",
+        "AC-5.2",
+        "AC-10",
+        "api-unsend"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apiunsend persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIUNSEND_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apiunsend persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete a message sent 2 hours ago: refused",
+          "method": "DELETE",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIUNSEND_CID}}/messages/{{secret:QA_SEED_DM_APIUNSEND_OLD_MID}}",
+          "status": 409,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send a new message tagged with our run",
+          "method": "POST",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIUNSEND_CID}}/messages",
+          "status": 201,
+          "body": {
+            "body": "QA {{run_id}} unsend me"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "new_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete the new message",
+          "method": "DELETE",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIUNSEND_CID}}/messages/{{new_id}}",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "deleted": "$.deleted",
+            "gone_body": "$.body"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the message is deleted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "deleted",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its text is no longer returned",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "gone_body",
+            "value": "null"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the thread",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIUNSEND_CID}}/messages",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "items": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "find the new message in the thread",
+          "expr": "[.[] | select(.id == (\"{{new_id}}\" | tonumber)) | .deleted] | .[0]",
+          "capture": {
+            "stored_deleted": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the thread holds it as deleted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_deleted",
+            "value": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and blocks a user by username: a send is refused with 403, the thread is hidden, and unblocking brings it back",
+      "tags": [
+        "M0N-83",
+        "M0N-81",
+        "AC-6",
+        "AC-6.1",
+        "AC-6.2",
+        "AC-6.4",
+        "AC-10",
+        "AC-10.4",
+        "api-block"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apiblocker persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIBLOCKER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apiblocker persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "block the other user by username",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_DM_APIBLOCKER_PEER}}/block",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "blocked": "$.blocked"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API says the user is blocked",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "blocked",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a conversation with the blocked user: refused with the generic 403, as a send to them is",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "body": {
+            "username": "{{secret:QA_SEED_DM_APIBLOCKER_PEER}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 403,
+          "capture": {
+            "refusal": "$.message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal is the generic text",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refusal",
+            "value": "You can't message this user."
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the thread of a blocked user: hidden",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIBLOCKER_CID}}/messages",
+          "status": 404,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unblock the user",
+          "method": "DELETE",
+          "api_path": "/api/users/{{secret:QA_SEED_DM_APIBLOCKER_PEER}}/block",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "unblocked": "$.blocked"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API says the user is no longer blocked",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "unblocked",
+            "value": "false"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the thread is back",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIBLOCKER_CID}}/messages",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who was blocked signs in to the API, still reads the thread, is refused a send with the generic 403, and gets no notice",
+      "tags": [
+        "M0N-83",
+        "M0N-81",
+        "AC-6",
+        "AC-6.1",
+        "AC-6.3",
+        "AC-10",
+        "AC-10.3",
+        "api-blocked"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apiblocked persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIBLOCKED_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apiblocked persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send a message to the user who blocked us: refused",
+          "method": "POST",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIBLOCKED_CID}}/messages",
+          "status": 403,
+          "body": {
+            "body": "QA {{run_id}} to a blocker"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "refusal": "$.message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal does not mention a block",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refusal",
+            "value": "You can't message this user."
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the blocked user still reads the thread",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIBLOCKED_CID}}/messages",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the thread still holds its message",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notices of the blocked user",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "notices": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the blocked user received no notice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "notices",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and starts an eleventh new conversation within a day: 429 with Slow down, while an existing one still opens",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "AC-8",
+        "AC-8.2",
+        "AC-10",
+        "AC-10.3",
+        "api-rate"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apirate persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIRATE_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apirate persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start an eleventh new conversation: refused",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "status": 429,
+          "body": {
+            "username": "{{secret:QA_SEED_DM_APIRATE_TARGET}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "refusal": "$.message",
+            "reason": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal says Slow down",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refusal",
+            "value": "Slow down"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the status is 429",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reason",
+            "value": "Too Many Requests"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "open an existing conversation: it does not count",
+          "method": "POST",
+          "api_path": "/api/conversations",
+          "status": 200,
+          "body": {
+            "username": "{{secret:QA_SEED_DM_APIRATE_EXISTING}}"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "with_name": "$.with.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the existing conversation opened",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "with_name",
+            "value": "{{secret:QA_SEED_DM_APIRATE_EXISTING}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and sends 31 messages inside a minute: the 31st is refused with 429 and Slow down",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "AC-8",
+        "AC-8.1",
+        "AC-10",
+        "AC-10.3",
+        "api-message-rate"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apimsgrate persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APIMSGRATE_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apimsgrate persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "send 31 messages one after the other and take what the API answered",
+          "script": "dm_message_burst.sh",
+          "timeout_ms": 60000,
+          "capture": {
+            "accepted": "$.accepted",
+            "refused_status": "$.refused_status",
+            "refused_message": "$.refused_message"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first 30 messages were accepted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "accepted",
+            "value": "30"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the 31st message answered 429",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refused_status",
+            "value": "429"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the 31st message was refused with Slow down",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refused_message",
+            "value": "Slow down"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the thread back: the refused message was not stored",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APIMSGRATE_CID}}/messages",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the thread holds the 30 accepted messages",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total",
+            "value": "30"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who is not in a conversation signs in to the API and gets 403 on its messages and on an image in someone else's conversation",
+      "tags": [
+        "M0N-83",
+        "M0N-77",
+        "M0N-95",
+        "AC-11",
+        "AC-11.3",
+        "AC-12",
+        "AC-12.1",
+        "api-stranger"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apistrg persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APISTRG_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apistrg persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the messages of someone else's conversation: refused",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APISTRG_CID}}/messages",
+          "status": 403,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send into someone else's conversation: refused",
+          "method": "POST",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APISTRG_CID}}/messages",
+          "status": 403,
+          "body": {
+            "body": "QA {{run_id}} stranger"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "load the image of someone else's message: refused",
+          "method": "GET",
+          "api_path": "/api/messages/{{secret:QA_SEED_DM_IMG_MID}}/image",
+          "status": 403,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list my own conversations",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "mine": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation of two other users is not in my list",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "mine",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API after the other user deleted the conversation for themselves and still sees it and all its messages",
+      "tags": [
+        "M0N-77",
+        "M0N-83",
+        "AC-13",
+        "AC-13.1",
+        "api-other-side"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for conversations with no token: refused",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 401,
+          "capture": {
+            "refused_without_token": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the Basic header of the apiclrd persona",
+          "expr": "\"Basic {{secret:QA_SEED_DM_APICLRD_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused_without_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the apiclrd persona gets an API token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list my conversations",
+          "method": "GET",
+          "api_path": "/api/conversations",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "listed": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation is still in my list",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "listed",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the thread",
+          "method": "GET",
+          "api_path": "/api/conversations/{{secret:QA_SEED_DM_APICLRD_CID}}/messages",
+          "status": 200,
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "both messages are still shown to me",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "total",
+            "value": "2"
+          }
+        }
+      ]
+    }
+  ]
+}

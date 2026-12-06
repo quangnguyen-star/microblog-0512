@@ -12,8 +12,9 @@ so nobody can sign in to it. The username is the email itself, which puts the em
 user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The role "admin"
 makes the user an admin through the model (User.is_admin), and the roles "moderator" and "mod2" make
 the user a moderator (User.is_moderator). Every other role name that QA gives out (reporter, authrev,
-authrem, authout, blocked, notified) is a normal user of its own: a signed-in scenario that needs a
-profile or an inbox that no other scenario writes to takes one of them. bin/qa-seed.py makes the same
+authrem, authout, blocked, notified, and the dm* roles of the direct message scenarios) is a normal user
+of its own: a signed-in scenario that needs a profile, an inbox or a Messages page that no other scenario
+writes to takes one of them. bin/qa-seed.py makes the same
 users, from the same address, and the rows each of them starts from. The role "user" (or none) leaves
 the user as it is.
 
@@ -30,7 +31,9 @@ from app.models import User
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
-PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified')
+DIRECT_MESSAGE_ROLES = ('dmstart', 'dmlen', 'dmlist', 'dmread', 'dmseen', 'dmdel', 'dmblock', 'dmunblock',
+                        'dmrate', 'dmpriv', 'dmclear', 'dmreport', 'dmimg')
+PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified') + DIRECT_MESSAGE_ROLES
 MODERATOR_ROLES = ('moderator', 'mod2')
 ROLES = ('', 'user', 'admin') + MODERATOR_ROLES + PLAIN_ROLES
 
