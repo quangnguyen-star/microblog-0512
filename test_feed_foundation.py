@@ -925,7 +925,6 @@ class SeamTests(unittest.TestCase):
         from app import gemini, jobs, usage
         from app.agents.drafting import agents_tick
         from app.articles.publish import articles_job
-        from app.digest.jobs import digest_tick
         from app.feed.for_you import for_you_job
         from app.feed.tags import backfill_tags
         from app.feed.trending import trending_job
@@ -940,7 +939,7 @@ class SeamTests(unittest.TestCase):
             lambda: usage.used('translate', 1, 'hour'),
             lambda: jobs.register_job('trending', trending_job, 300),
             lambda: jobs.run_job('trending'),
-            jobs.list_jobs, trending_job, for_you_job, digest_tick,
+            jobs.list_jobs, trending_job, for_you_job,
             articles_job, agents_tick, practice_job, sweep_idle,
             score_pending, backfill_tags]
         for call in calls:
