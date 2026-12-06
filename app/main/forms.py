@@ -3,7 +3,8 @@ from flask_login import current_user
 from flask_wtf import FlaskForm
 from flask_wtf.file import FileField
 from wtforms import HiddenField, StringField, SubmitField, TextAreaField
-from wtforms.validators import ValidationError, DataRequired, Length
+from wtforms.validators import (
+    ValidationError, DataRequired, Length, Optional)
 from wtforms.fields import SelectField
 import sqlalchemy as sa
 from flask_babel import _, lazy_gettext as _l
@@ -87,6 +88,9 @@ def event_choice(value):
 class PostForm(FlaskForm):
     post = TextAreaField(_l('Say something'), validators=[
         DataRequired(), Length(min=1, max=140)])
+    content_warning = StringField(
+        _l('Content warning (optional)'),
+        validators=[Optional(), Length(max=60)], filters=[strip_whitespace])
     gif_url = HiddenField()
     event_id = SelectField(_l('Link an event (optional)'), coerce=event_choice,
                            validate_choice=False)

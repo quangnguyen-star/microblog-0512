@@ -70,11 +70,9 @@ db.event.listen(db.session, 'after_commit', SearchableMixin.after_commit)
 
 class PaginatedAPIMixin(object):
     @staticmethod
-    def to_collection_dict(query, page, per_page, endpoint, **kwargs):
-        resources = db.paginate(query, page=page, per_page=per_page,
-                                error_out=False)
-        data = {
-            'items': [item.to_dict() for item in resources.items],
+    def collection_dict(resources, items, page, per_page, endpoint, **kwargs):
+        return {
+            'items': items,
             '_meta': {
                 'page': page,
                 'per_page': per_page,
@@ -90,7 +88,14 @@ class PaginatedAPIMixin(object):
                                 **kwargs) if resources.has_prev else None
             }
         }
-        return data
+
+    @staticmethod
+    def to_collection_dict(query, page, per_page, endpoint, **kwargs):
+        resources = db.paginate(query, page=page, per_page=per_page,
+                                error_out=False)
+        return PaginatedAPIMixin.collection_dict(
+            resources, [item.to_dict() for item in resources.items], page,
+            per_page, endpoint, **kwargs)
 
 
 followers = sa.Table(
@@ -134,6 +139,24 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     posting_blocked_until: so.Mapped[Optional[datetime]]
     message_privacy: so.Mapped[str] = so.mapped_column(
         sa.String(16), default='follow_back', server_default='follow_back')
+    timezone: so.Mapped[str] = so.mapped_column(
+        sa.String(64), default='UTC', server_default='UTC')
+    preferred_language: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(8))
+    show_cw_always: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    digest_enabled: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    digest_day: so.Mapped[int] = so.mapped_column(
+        default=1, server_default='1')
+    practice_quota: so.Mapped[Optional[int]]
+    is_bot: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    owner_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('user.id', name='fk_user_owner_id_user',
+                      ondelete='SET NULL'))
+    avatar_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(512))
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -162,6 +185,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
+        if not self.password_hash:
+            return False
         return check_password_hash(self.password_hash, password)
 
     def claim_first_admin(self):
@@ -184,6 +209,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         return db.session.scalar(query)
 
     def avatar(self, size):
+        if self.avatar_gif_url:
+            return self.avatar_gif_url
         digest = md5(self.email.lower().encode('utf-8')).hexdigest()
         return f'https://www.gravatar.com/avatar/{digest}?d=identicon&s={size}'
 
@@ -411,6 +438,13 @@ class Post(SearchableMixin, db.Model):
     event_id: so.Mapped[Optional[int]] = so.mapped_column(
         sa.ForeignKey('event.id', name='fk_post_event_id_event',
                       ondelete='SET NULL'))
+    content_warning: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(60))
+    edited_at: so.Mapped[Optional[datetime]]
+    article_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('article.id', use_alter=True,
+                      name='fk_post_article_id_article',
+                      ondelete='SET NULL'), index=True)
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
     removal_decision: so.Mapped[Optional['Decision']] = so.relationship(
@@ -973,6 +1007,595 @@ class EventRsvp(db.Model):
 
     event: so.Mapped[Event] = so.relationship(back_populates='rsvps')
     user: so.Mapped[User] = so.relationship()
+
+
+class GeminiCall(db.Model):
+    # One row per Gemini call of the feed and creator features. It holds
+    # counts and codes only: never the prompt or the reply.
+    __table_args__ = (
+        sa.Index('ix_gemini_call_created_at', 'created_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    feature: so.Mapped[str] = so.mapped_column(sa.String(32))
+    user_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_gemini_call_user_id_user',
+                      ondelete='SET NULL'))
+    prompt_version: so.Mapped[Optional[str]] = so.mapped_column(sa.String(16))
+    duration_ms: so.Mapped[int]
+    prompt_tokens: so.Mapped[Optional[int]]
+    output_tokens: so.Mapped[Optional[int]]
+    http_status: so.Mapped[Optional[int]]
+    outcome: so.Mapped[str] = so.mapped_column(sa.String(24))
+
+
+class UsageCounter(db.Model):
+    scope: so.Mapped[str] = so.mapped_column(sa.String(32), primary_key=True)
+    subject_id: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                                  autoincrement=False)
+    bucket: so.Mapped[str] = so.mapped_column(sa.String(32),
+                                              primary_key=True)
+    count: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+
+
+class JobRun(db.Model):
+    name: so.Mapped[str] = so.mapped_column(sa.String(32), primary_key=True)
+    locked_until: so.Mapped[Optional[datetime]]
+    last_started_at: so.Mapped[Optional[datetime]]
+    last_finished_at: so.Mapped[Optional[datetime]]
+    last_error: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+
+
+class PostLike(db.Model):
+    __table_args__ = (
+        sa.Index('ix_post_like_post_id', 'post_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_post_like_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_post_like_post_id_post',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class UserMute(db.Model):
+    __table_args__ = (
+        sa.Index('ix_user_mute_muted_user_id', 'muted_user_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_mute_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    muted_user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_mute_muted_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Tag(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('name', name='uq_tag_name'),
+        sa.Index('ix_tag_trend_blocked_by_id', 'trend_blocked_by_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    name: so.Mapped[str] = so.mapped_column(sa.String(30))
+    trend_blocked_at: so.Mapped[Optional[datetime]]
+    trend_blocked_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_tag_trend_blocked_by_id_user',
+                      ondelete='SET NULL'))
+
+
+class PostTag(db.Model):
+    __table_args__ = (
+        sa.Index('ix_post_tag_tag_id', 'tag_id'),
+    )
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_post_tag_post_id_post',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    tag_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tag.id, name='fk_post_tag_tag_id_tag',
+                      ondelete='CASCADE'),
+        primary_key=True)
+
+
+class TagFollow(db.Model):
+    __table_args__ = (
+        sa.Index('ix_tag_follow_tag_id', 'tag_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_tag_follow_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    tag_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tag.id, name='fk_tag_follow_tag_id_tag',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class MutedTerm(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('user_id', 'kind', 'value',
+                            name='uq_muted_term_user_id_kind_value'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_muted_term_user_id_user',
+                      ondelete='CASCADE'))
+    kind: so.Mapped[str] = so.mapped_column(sa.String(8))
+    value: so.Mapped[str] = so.mapped_column(sa.String(50))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class TrendingEntry(db.Model):
+    __table_args__ = (
+        sa.Index('ix_trending_entry_tag_id', 'tag_id'),
+    )
+    rank: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                            autoincrement=False)
+    tag_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tag.id, name='fk_trending_entry_tag_id_tag',
+                      ondelete='CASCADE'))
+    score: so.Mapped[float]
+    post_count: so.Mapped[int]
+    computed_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class TagSummary(db.Model):
+    tag_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tag.id, name='fk_tag_summary_tag_id_tag',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    text: so.Mapped[str] = so.mapped_column(sa.Text)
+    generated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Affinity(db.Model):
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_affinity_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    kind: so.Mapped[str] = so.mapped_column(sa.String(8), primary_key=True)
+    ref_id: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                              autoincrement=False)
+    score: so.Mapped[float] = so.mapped_column(default=0.0,
+                                               server_default='0')
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class ForYouEntry(db.Model):
+    __table_args__ = (
+        sa.Index('ix_for_you_entry_post_id', 'post_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_for_you_entry_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    rank: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                            autoincrement=False)
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_for_you_entry_post_id_post',
+                      ondelete='CASCADE'))
+    score: so.Mapped[float]
+    factor: so.Mapped[str] = so.mapped_column(sa.String(8))
+    factor_ref: so.Mapped[Optional[int]]
+
+
+class ForYouRun(db.Model):
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_for_you_run_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    computed_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Digest(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('user_id', 'week_key',
+                            name='uq_digest_user_id_week_key'),
+        sa.UniqueConstraint('token', name='uq_digest_token'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_digest_user_id_user',
+                      ondelete='CASCADE'))
+    week_key: so.Mapped[str] = so.mapped_column(sa.String(8))
+    token: so.Mapped[str] = so.mapped_column(sa.String(64))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(10), default='sending', server_default='sending')
+    summary_status: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(16))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    sent_at: so.Mapped[Optional[datetime]]
+    unsubscribed_at: so.Mapped[Optional[datetime]]
+    error: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+
+
+class DigestLink(db.Model):
+    __table_args__ = (
+        sa.Index('ix_digest_link_post_id', 'post_id'),
+    )
+    digest_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Digest.id, name='fk_digest_link_digest_id_digest',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    n: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                         autoincrement=False)
+    url: so.Mapped[str] = so.mapped_column(sa.String(1024))
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_digest_link_post_id_post',
+                      ondelete='SET NULL'))
+
+
+class DigestOpen(db.Model):
+    digest_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Digest.id, name='fk_digest_open_digest_id_digest',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    opened_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class DigestClick(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    digest_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Digest.id, name='fk_digest_click_digest_id_digest',
+                      ondelete='CASCADE'),
+        index=True)
+    link_n: so.Mapped[int]
+    at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    counted: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+
+
+class Article(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('slug', name='uq_article_slug'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    author_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_article_author_id_user',
+                      ondelete='CASCADE'), index=True)
+    # The companion post's body is the title, and a post body holds at most
+    # Post.body characters, so the article service caps a title at 120 (T8);
+    # the column keeps room for 200 so a longer stored title never errors.
+    title: so.Mapped[str] = so.mapped_column(
+        sa.String(200), default='', server_default='')
+    slug: so.Mapped[str] = so.mapped_column(sa.String(120))
+    body_md: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='', server_default='')
+    cover_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(512))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='draft', server_default='draft')
+    scheduled_for: so.Mapped[Optional[datetime]]
+    published_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+    cta_heading: so.Mapped[Optional[str]] = so.mapped_column(sa.String(80))
+    cta_text: so.Mapped[Optional[str]] = so.mapped_column(sa.String(300))
+    cta_label: so.Mapped[Optional[str]] = so.mapped_column(sa.String(40))
+    cta_url: so.Mapped[Optional[str]] = so.mapped_column(sa.String(512))
+    cta_token: so.Mapped[Optional[str]] = so.mapped_column(sa.String(64))
+    companion_post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_article_companion_post_id_post',
+                      ondelete='SET NULL'), index=True)
+    companion_held: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+
+
+class ArticleSlug(db.Model):
+    slug: so.Mapped[str] = so.mapped_column(sa.String(120),
+                                            primary_key=True)
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id, name='fk_article_slug_article_id_article',
+                      ondelete='CASCADE'),
+        index=True)
+
+
+class ArticleRevision(db.Model):
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id,
+                      name='fk_article_revision_article_id_article',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    number: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                              autoincrement=False)
+    title: so.Mapped[str] = so.mapped_column(
+        sa.String(200), default='', server_default='')
+    body_md: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='', server_default='')
+    cover_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(512))
+    cta_json: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class ArticleTag(db.Model):
+    __table_args__ = (
+        sa.Index('ix_article_tag_tag_id', 'tag_id'),
+    )
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id, name='fk_article_tag_article_id_article',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    tag_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tag.id, name='fk_article_tag_tag_id_tag',
+                      ondelete='CASCADE'),
+        primary_key=True)
+
+
+class CtaDomain(db.Model):
+    __table_args__ = (
+        sa.Index('ix_cta_domain_added_by_id', 'added_by_id'),
+    )
+    domain: so.Mapped[str] = so.mapped_column(sa.String(255),
+                                              primary_key=True)
+    added_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_cta_domain_added_by_id_user',
+                      ondelete='SET NULL'))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class ContentPlan(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_content_plan_user_id_user',
+                      ondelete='CASCADE'),
+        index=True)
+    brief: so.Mapped[str] = so.mapped_column(sa.Text)
+    status: so.Mapped[str] = so.mapped_column(sa.String(16))
+    ideas_json: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    prompt_version: so.Mapped[Optional[str]] = so.mapped_column(sa.String(16))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class AuthorCadence(db.Model):
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_author_cadence_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    per_week: so.Mapped[int]
+    weekdays_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+
+
+class ArticleView(db.Model):
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id, name='fk_article_view_article_id_article',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    day: so.Mapped[date] = so.mapped_column(sa.Date, primary_key=True)
+    visitor_hash: so.Mapped[str] = so.mapped_column(sa.String(64),
+                                                    primary_key=True)
+
+
+class ArticleRead(db.Model):
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id, name='fk_article_read_article_id_article',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    day: so.Mapped[date] = so.mapped_column(sa.Date, primary_key=True)
+    visitor_hash: so.Mapped[str] = so.mapped_column(sa.String(64),
+                                                    primary_key=True)
+
+
+class ArticleCtaClick(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    article_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Article.id,
+                      name='fk_article_cta_click_article_id_article',
+                      ondelete='CASCADE'),
+        index=True)
+    at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Agent(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('user_id', name='uq_agent_user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    owner_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_agent_owner_id_user',
+                      ondelete='CASCADE'), index=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_agent_user_id_user',
+                      ondelete='CASCADE'))
+    name: so.Mapped[str] = so.mapped_column(sa.String(64))
+    persona: so.Mapped[str] = so.mapped_column(
+        sa.String(500), default='', server_default='')
+    avoid_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    hashtags_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    schedule_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='{}', server_default='{}')
+    mode: so.Mapped[str] = so.mapped_column(
+        sa.String(8), default='human', server_default='human')
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='active', server_default='active')
+    paused_reason: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    cleared_at: so.Mapped[Optional[datetime]]
+    approved_count: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class AgentDraft(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('agent_id', 'slot_key',
+                            name='uq_agent_draft_agent_id_slot_key'),
+        sa.Index('ix_agent_draft_post_id', 'post_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    agent_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Agent.id, name='fk_agent_draft_agent_id_agent',
+                      ondelete='CASCADE'))
+    slot_key: so.Mapped[str] = so.mapped_column(sa.String(32))
+    text: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='', server_default='')
+    tags_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    based_on_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    mode_at_draft: so.Mapped[str] = so.mapped_column(
+        sa.String(8), default='human', server_default='human')
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='drafting', server_default='drafting')
+    edited: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_agent_draft_post_id_post',
+                      ondelete='SET NULL'))
+    failures_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    expires_at: so.Mapped[Optional[datetime]]
+    decided_at: so.Mapped[Optional[datetime]]
+    deleted_at: so.Mapped[Optional[datetime]]
+
+
+class PostTranslation(db.Model):
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_post_translation_post_id_post',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    lang: so.Mapped[str] = so.mapped_column(sa.String(8), primary_key=True)
+    text: so.Mapped[str] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class PostEdit(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('post_id', 'version',
+                            name='uq_post_edit_post_id_version'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_post_edit_post_id_post',
+                      ondelete='CASCADE'))
+    version: so.Mapped[int]
+    body: so.Mapped[str] = so.mapped_column(sa.Text)
+    content_warning: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(60))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class PracticeRoom(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_practice_room_user_id_user',
+                      ondelete='CASCADE'),
+        index=True)
+    role: so.Mapped[str] = so.mapped_column(sa.String(64))
+    level: so.Mapped[str] = so.mapped_column(sa.String(16))
+    skills_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    language: so.Mapped[str] = so.mapped_column(sa.String(8))
+    length: so.Mapped[str] = so.mapped_column(sa.String(8))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='open', server_default='open')
+    plan_json: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    plan_version: so.Mapped[Optional[str]] = so.mapped_column(sa.String(16))
+    prompt_version: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(16))
+    source: so.Mapped[str] = so.mapped_column(
+        sa.String(4), default='ai', server_default='ai')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    last_activity_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    completed_at: so.Mapped[Optional[datetime]]
+
+
+class PracticeTurn(db.Model):
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(PracticeRoom.id,
+                      name='fk_practice_turn_room_id_practice_room',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    number: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                              autoincrement=False)
+    speaker: so.Mapped[str] = so.mapped_column(sa.String(12))
+    text: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='', server_default='')
+    skill: so.Mapped[Optional[str]] = so.mapped_column(sa.String(32))
+    question_index: so.Mapped[Optional[int]]
+    follow_up: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    quick: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    asked_at: so.Mapped[Optional[datetime]] = so.mapped_column(
+        default=utcnow)
+
+
+class PracticeReport(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('room_id', name='uq_practice_report_room_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(PracticeRoom.id,
+                      name='fk_practice_report_room_id_practice_room',
+                      ondelete='CASCADE'))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='pending', server_default='pending')
+    attempts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    overall: so.Mapped[Optional[int]]
+    skills_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    strengths_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    improvements_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    prompt_version: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(16))
+    plan_version: so.Mapped[Optional[str]] = so.mapped_column(sa.String(16))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class PracticeShare(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('token', name='uq_practice_share_token'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(PracticeRoom.id,
+                      name='fk_practice_share_room_id_practice_room',
+                      ondelete='CASCADE'),
+        index=True)
+    token: so.Mapped[str] = so.mapped_column(sa.String(64))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    revoked_at: so.Mapped[Optional[datetime]]
 
 
 def refuse_audit_log_change(mapper, connection, target):

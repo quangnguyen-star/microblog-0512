@@ -25,6 +25,8 @@ This section describes how this copy of Microblog is built, started and configur
 | `GIPHY_API_KEY` | Giphy key for the GIF picker. The feature is off without it. |
 | `GEMINI_API_URL`, `GIPHY_API_URL`, `NAGER_API_URL`, `NAGER_HOLIDAYS_URL` | Optional overrides of the upstream base URLs, so a test or stub can stand in. `NAGER_HOLIDAYS_URL` defaults to `https://date.nager.at/api/v3/PublicHolidays`, and the app appends `/<year>/<country code>`. |
 | `EVENTS_JOB_SECONDS` | Seconds between runs of the events background job. Defaults to 300. |
+| `PUBLIC_BASE_URL` | Origin that links in digests are built from outside a request. Defaults to `http://localhost:5000`. |
+| `TRENDING_JOB_SECONDS`, `FOR_YOU_JOB_SECONDS`, `DIGEST_JOB_SECONDS`, `ARTICLES_JOB_SECONDS`, `AGENTS_JOB_SECONDS`, `PRACTICE_JOB_SECONDS` | Seconds between runs of each feed and creator background job. Default to 300, 600, 60, 60, 60 and 60. They only take effect once the platform card (M0N-100) lands: until then no job runs and `flask jobs list` raises `NotImplementedError`. |
 | `MESSAGE_PURGE_HOUR_UTC` | Hour of the day (0 to 23, UTC) when the nightly job purges direct messages that both sides deleted more than 30 days ago. Defaults to 3. A negative number turns the job off. |
 | `AI_DAILY_CALL_CAP`, `AI_SCORING_SECONDS`, `AI_SCORING_TICK_LIMIT` | Limits of the moderation scoring assistant, which also needs `GEMINI_API_KEY`: the most Gemini calls per UTC day (300), the seconds between scoring runs (60) and the most posts scored per run (10). |
 | `LOG_TO_STDOUT` | Any value logs to stdout instead of a file. |

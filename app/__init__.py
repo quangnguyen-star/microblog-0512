@@ -104,6 +104,11 @@ def create_app(config_class=None):
     start_purge_scheduler(app)
     from app.moderation.scoring import start_scoring_scheduler
     start_scoring_scheduler(app)
+    from app.jobs import start_job_scheduler
+    start_job_scheduler(app)
+    # imported so the session listener this module defines is attached; a
+    # plain `import app.feed.tags` would rebind the local name `app`
+    from app.feed import tags as feed_tags
 
     return app
 

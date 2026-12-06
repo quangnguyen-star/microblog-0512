@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import json
 from flask import render_template, url_for, current_app
 from flask_login import current_user, login_required
-from flask_babel import _
+from flask_babel import _, lazy_gettext as _l
 import sqlalchemy as sa
 from app import db
 from app.main import bp
@@ -14,6 +14,17 @@ from app.pagination import requested_page, last_page_redirect
 
 EVENT_KINDS = ('event_reminder', 'event_cancelled', 'event_updated',
                'event_waitlist_promoted')
+
+# One generic line per feed and creator kind. It never repeats post text, an
+# article title or an agent name, so it is safe whatever data the notice has.
+FEED_NOTICE_TEXTS = {
+    'article_returned_to_draft': _l('Your article was returned to draft.'),
+    'agent_paused': _l('One of your agents was paused.'),
+    'content_warning_added': _l('A content warning was added to your post.'),
+    'content_warning_removed': _l(
+        'A content warning was removed from your post.'),
+    'practice_report_ready': _l('Your practice interview report is ready.'),
+}
 
 
 def notice_data(notice):
@@ -132,6 +143,8 @@ def notice_text(notice):
         text = event_notice_text(kind, data)
         if text is not None:
             return text
+    elif kind in FEED_NOTICE_TEXTS:
+        return str(FEED_NOTICE_TEXTS[kind])
     return _('You have a new notification.')
 
 

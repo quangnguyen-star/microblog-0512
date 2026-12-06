@@ -70,6 +70,22 @@ Only a config resolved from `APP_ENV` is validated. `create_app(SomeConfig)` wit
 
 Production sets `SESSION_COOKIE_SECURE` and `REMEMBER_COOKIE_SECURE` to true, with `SameSite=Lax`. Browsers then send the cookies only over HTTPS. If production is served over plain HTTP, nobody can stay signed in. Set `COOKIE_SECURE=0` (or `false`, `no`, `off`) to turn `Secure` off. `SameSite=Lax` stays.
 
+## Feed and creator settings
+
+These keys have a default, so none is required in any environment. They are read the same way in development, staging and production.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `PUBLIC_BASE_URL` | `http://localhost:5000` | The origin that links in digests and other emails are built from when there is no request to read it from. Set it to the public address in staging and production. `SERVER_NAME` stays unset. |
+| `TRENDING_JOB_SECONDS` | 300 | Seconds between runs of the trending tags job. |
+| `FOR_YOU_JOB_SECONDS` | 600 | Seconds between runs of the For you job. |
+| `DIGEST_JOB_SECONDS` | 60 | Seconds between runs of the weekly digest job. |
+| `ARTICLES_JOB_SECONDS` | 60 | Seconds between runs of the scheduled articles job. |
+| `AGENTS_JOB_SECONDS` | 60 | Seconds between runs of the agent drafting job. |
+| `PRACTICE_JOB_SECONDS` | 60 | Seconds between runs of the practice interview job. |
+
+A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. Until the platform card (M0N-100) lands, `app/jobs.py` is a stub: no job is registered or runs on its own, and `flask jobs list` and `flask jobs run <name>` raise `NotImplementedError`.
+
 ## Seeding
 
 `SEED_TEST_USER` defaults to `1` in `compose.yaml` and in the process runtime (`fleet.conf`), because those run against throwaway databases. With `APP_ENV=production` that default is a `ConfigError`, so set `SEED_TEST_USER=0` explicitly when you start production through either of them. The cluster image does not set it, so it is already off there.

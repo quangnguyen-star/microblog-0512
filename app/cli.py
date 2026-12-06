@@ -2,6 +2,7 @@ import os
 from flask import Blueprint
 import click
 from sqlalchemy.exc import SQLAlchemyError
+from app import jobs as job_registry
 from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
 from app.messaging.retention import purge_messages
@@ -113,3 +114,47 @@ def moderation_score():
     """Run the AI scoring assistant once over the reported posts."""
     for name, count in run_scoring_tick().items():
         click.echo(f'{name}: {count}')
+
+
+def echo_result(result):
+    """Print what a job or a backfill returned: a dict as `name: count`
+    lines, anything else as it is."""
+    if isinstance(result, dict):
+        for name, count in result.items():
+            click.echo(f'{name}: {count}')
+    elif result is not None:
+        click.echo(result)
+
+
+@bp.cli.group()
+def jobs():
+    """Background job commands."""
+    pass
+
+
+@jobs.command('list')
+def jobs_list():
+    """List the registered background jobs."""
+    for entry in job_registry.list_jobs():
+        click.echo(entry)
+
+
+@jobs.command('run')
+@click.argument('name')
+def jobs_run(name):
+    """Run one background job once, now."""
+    if name not in job_registry.list_jobs():
+        click.echo(f'Error: there is no job named {name}', err=True)
+        raise click.exceptions.Exit(2)
+    result = job_registry.run_job(name)
+    if result is None:
+        click.echo(f'{name}: no result (it returned nothing, or another '
+                   'runner holds it)')
+    echo_result(result)
+
+
+@bp.cli.command('backfill-tags')
+def backfill_tags_command():
+    """Tag every post that has no tags yet."""
+    from app.feed import tags as feed_tags
+    echo_result(feed_tags.backfill_tags())
