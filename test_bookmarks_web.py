@@ -3,7 +3,9 @@ import re
 import unittest
 from flask import url_for
 from app import create_app, db
-from app.models import User, Post, Message
+from app.models import (
+    Conversation, ConversationParticipant, DirectMessage, Post, User)
+from app.moderation import utcnow
 from config import Config
 
 
@@ -226,8 +228,19 @@ class BookmarksWebCase(unittest.TestCase):
 
     def test_messages_page_has_no_bookmark_icon(self):
         with self.app.app_context():
-            db.session.add(Message(sender_id=self.bob,
-                                   recipient_id=self.alice, body='hi alice'))
+            low, high = Conversation.pair_ids(self.alice, self.bob)
+            conversation = Conversation(
+                user_low_id=low, user_high_id=high, created_by_id=self.bob,
+                last_message_at=utcnow())
+            conversation.participants.append(
+                ConversationParticipant(user_id=low))
+            conversation.participants.append(
+                ConversationParticipant(user_id=high))
+            db.session.add(conversation)
+            db.session.flush()
+            db.session.add(DirectMessage(
+                conversation_id=conversation.id, sender_id=self.bob,
+                body='hi alice'))
             db.session.commit()
         html = self.get_html(self.alice_client, '/messages')
         self.assertIn('hi alice', html)

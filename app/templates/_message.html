@@ -1,0 +1,32 @@
+{% set mine = message.sender_id == current_user.id %}
+<div class="d-flex {{ 'justify-content-end' if mine else 'justify-content-start' }} mb-2">
+    <div class="border rounded p-2 {{ 'bg-primary-subtle' if mine else 'bg-body-secondary' }}" style="max-width: 80%;" data-testid="message-{{ message.id }}">
+        {% if message.deleted_at %}
+        <div class="fst-italic text-body-secondary" data-testid="message-deleted-{{ message.id }}">{{ _('message deleted') }}</div>
+        {% else %}
+        <div class="small text-body-secondary">
+            <time datetime="{{ message.created_at.strftime('%Y-%m-%dT%H:%M:%SZ') }}" data-testid="message-time-{{ message.id }}">{{ message.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</time>
+        </div>
+        {% if message.body %}
+        <div class="text-break" style="white-space: pre-wrap;" data-testid="message-body-{{ message.id }}">{{ message.body }}</div>
+        {% endif %}
+        {% if message.gif_url %}
+        <img src="{{ message.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded mt-1" data-testid="message-gif-{{ message.id }}">
+        {% endif %}
+        {% if message.id in image_ids %}
+        <img src="{{ url_for('main.message_image', message_id=message.id) }}" alt="Image" loading="lazy" class="img-fluid rounded mt-1" data-testid="message-image-{{ message.id }}">
+        {% endif %}
+        {% if mine and message.seen_at %}
+        <div class="small text-body-secondary" data-testid="message-seen-{{ message.id }}">{{ _('Seen') }}</div>
+        {% endif %}
+        {% if mine and message.created_at >= unsend_after %}
+        <form class="d-inline" action="{{ url_for('main.delete_direct_message', cid=conversation.id, mid=message.id) }}" method="post">
+            {{ action_form.csrf_token(id=False) if action_form.csrf_token }}
+            <button type="submit" class="btn btn-link btn-sm p-0" data-testid="delete-message-{{ message.id }}">{{ _('Delete') }}</button>
+        </form>
+        {% elif not mine %}
+        <a class="small" href="{{ url_for('main.report_message', message_id=message.id) }}" data-testid="report-message-{{ message.id }}">{{ _('Report') }}</a>
+        {% endif %}
+        {% endif %}
+    </div>
+</div>

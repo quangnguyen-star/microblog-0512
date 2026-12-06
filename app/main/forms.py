@@ -1,6 +1,7 @@
 from flask import request
 from flask_login import current_user
 from flask_wtf import FlaskForm
+from flask_wtf.file import FileField
 from wtforms import HiddenField, StringField, SubmitField, TextAreaField
 from wtforms.validators import ValidationError, DataRequired, Length
 from wtforms.fields import SelectField
@@ -10,7 +11,7 @@ from app import db
 from app.events.posts import event_choices
 from app.events.service import linkable_events
 from app.gifs import is_giphy_url
-from app.messaging.rules import PRIVACY_CHOICES
+from app.messaging.rules import BODY_MAX, PRIVACY_CHOICES
 from app.models import User
 from app.moderation.rules import REASON_LABELS, REPORT_REASONS
 
@@ -121,10 +122,20 @@ class SearchForm(FlaskForm):
         super(SearchForm, self).__init__(*args, **kwargs)
 
 
-class MessageForm(FlaskForm):
-    message = TextAreaField(_l('Message'), validators=[
-        DataRequired(), Length(min=1, max=140)])
-    submit = SubmitField(_l('Submit'))
+class DirectMessageForm(FlaskForm):
+    # Whether the message is empty or too long, and whether the image is a
+    # real one, is decided by send_message and process_upload, which answer
+    # with the message the page shows, so the form only guards the CSRF token
+    # and the GIF URL.
+    body = TextAreaField(_l('Message'), filters=[normalize_newlines],
+                         render_kw={'maxlength': BODY_MAX, 'rows': 3})
+    gif_url = HiddenField()
+    image = FileField(_l('Image (JPEG or PNG)'),
+                      render_kw={'accept': 'image/jpeg,image/png'})
+
+    def validate_gif_url(self, gif_url):
+        if gif_url.data and not is_giphy_url(gif_url.data):
+            raise ValidationError(_('Choose a GIF from GIPHY.'))
 
 
 class ReportForm(FlaskForm):
