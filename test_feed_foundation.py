@@ -102,17 +102,19 @@ PART_ERRORS = (
     ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
 WEB_STUBS = (
     ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
-    ('get', '/d/token/1'), ('post', '/post/1/like'), ('get', '/articles'),
+    ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
     ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
-    ('post', '/api/posts/1/like'), ('get', '/api/tags/python/posts'),
+    ('get', '/api/tags/python/posts'),
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
     ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
+# post/actions/_like.html belongs to the likes card, so the legacy side includes
+# it where the split side does and the comparison still guards the rest.
 LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
@@ -136,7 +138,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}
-                {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
+                {% include 'post/actions/_like.html' %}{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
                 <br><br>
                 <span id="translation{{ post.id }}">
                     <a href="javascript:translate(
