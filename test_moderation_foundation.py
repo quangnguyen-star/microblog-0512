@@ -18,6 +18,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'migrations')
 PREVIOUS_HEAD = 'd3f1a8b25c70'
 MODERATION_HEAD = 'b4e7c1d92f58'
+EVENTS_HEAD = 'c2f6a9d83e15'
 
 
 class TestConfig(Config):
@@ -340,7 +341,9 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [MODERATION_HEAD])
+        self.assertEqual(script.get_heads(), [EVENTS_HEAD])
+        self.assertEqual(script.get_revision(EVENTS_HEAD).down_revision,
+                         MODERATION_HEAD)
         self.assertEqual(script.get_revision(MODERATION_HEAD).down_revision,
                          PREVIOUS_HEAD)
 

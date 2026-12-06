@@ -7,10 +7,13 @@ from flask_babel import _
 import sqlalchemy as sa
 from app import db
 from app.main import bp
-from app.models import Notice
+from app.models import Event, Notice
 from app.moderation import utcnow
 from app.moderation.rules import REASON_LABELS
 from app.pagination import requested_page, last_page_redirect
+
+EVENT_KINDS = ('event_reminder', 'event_cancelled', 'event_updated',
+               'event_waitlist_promoted')
 
 
 def notice_data(notice):
@@ -22,15 +25,57 @@ def notice_data(notice):
     return data if isinstance(data, dict) else {}
 
 
+def utc_minute(value):
+    """An isoformat string as 'YYYY-MM-DD HH:MM' UTC, None when unreadable."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.strftime('%Y-%m-%d %H:%M')
+
+
 def blocked_until(data):
     """The `until` of a posting_blocked notice as 'YYYY-MM-DD HH:MM' UTC."""
-    try:
-        until = datetime.fromisoformat(data['until'])
-    except (KeyError, TypeError, ValueError):
+    return utc_minute(data.get('until'))
+
+
+def event_id_of(data):
+    """The event_id of an event notice, None when it is not a whole number."""
+    event_id = data.get('event_id')
+    if isinstance(event_id, bool) or not isinstance(event_id, int):
         return None
-    if until.tzinfo is not None:
-        until = until.astimezone(timezone.utc)
-    return until.strftime('%Y-%m-%d %H:%M')
+    return event_id
+
+
+def event_notice_text(kind, data):
+    """The sentence of an event notice, None when its event_id, title or
+    starts_at is missing or unreadable."""
+    title = data.get('title')
+    starts = utc_minute(data.get('starts_at'))
+    if (event_id_of(data) is None or starts is None
+            or not isinstance(title, str) or not title.strip()):
+        return None
+    if kind == 'event_reminder':
+        return _('Reminder: %(title)s starts at %(starts)s UTC.',
+                 title=title, starts=starts)
+    if kind == 'event_cancelled':
+        return _('%(title)s was cancelled.', title=title)
+    if kind == 'event_updated':
+        return _('%(title)s was updated.', title=title)
+    return _('You are now going to %(title)s.', title=title)
+
+
+def event_link_id(notice):
+    """The event an event notice links to, None when the notice shows the
+    generic sentence."""
+    if notice.kind not in EVENT_KINDS:
+        return None
+    data = notice_data(notice)
+    if event_notice_text(notice.kind, data) is None:
+        return None
+    return event_id_of(data)
 
 
 def notice_text(notice):
@@ -68,6 +113,10 @@ def notice_text(notice):
         return _('No action was taken on a post you reported.')
     elif kind == 'report_overdue':
         return _('A reported post is past the 48-hour review target.')
+    elif kind in EVENT_KINDS:
+        text = event_notice_text(kind, data)
+        if text is not None:
+            return text
     return _('You have a new notification.')
 
 
@@ -87,8 +136,18 @@ def notices():
     # the page is built before the rows are marked read, so a row that was
     # unread when it was requested still shows its New badge
     rows = [{'id': notice.id, 'text': notice_text(notice),
-             'created_at': notice.created_at, 'is_new': notice.read_at is None}
+             'created_at': notice.created_at, 'is_new': notice.read_at is None,
+             'event_id': event_link_id(notice), 'event_url': None}
             for notice in paged.items]
+    event_ids = {row['event_id'] for row in rows
+                 if row['event_id'] is not None}
+    if event_ids:
+        existing = set(db.session.scalars(
+            sa.select(Event.id).where(Event.id.in_(list(event_ids)))))
+        for row in rows:
+            if row['event_id'] in existing:
+                row['event_url'] = url_for('main.event_page',
+                                           event_id=row['event_id'])
     db.session.execute(
         sa.update(Notice).where(Notice.user_id == current_user.id,
                                 Notice.read_at.is_(None)).values(

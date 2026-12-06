@@ -1,0 +1,10 @@
+TITLE_MAX = 120
+DESCRIPTION_MAX = 2000
+PLACE_MAX = 200
+MAX_COHOSTS = 3
+DEFAULT_DURATION_HOURS = 3
+CAPACITY_MAX = 2147483647
+
+EVENT_STATUSES = ('draft', 'published', 'cancelled', 'ended')
+RSVP_ANSWERS = ('going', 'maybe', 'not_going')
+RSVP_STATUSES = RSVP_ANSWERS + ('waitlist',)
