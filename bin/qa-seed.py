@@ -1951,7 +1951,12 @@ class DirectMessageSeed:
         db.session.commit()
         self.out['dm_apiclrd_cid'] = conversation.id
 
-    def run(self):
+    def make_all(self):
+        """Run every part and return the values they printed.
+
+        A part that fails prints dm_failed_<part> with its error class instead, so the QA report's list
+        of printed ids names it: the seed's stderr does not reach that report.
+        """
         parts = [(name[len('part_'):], getattr(self, name)) for name in dir(self)
                  if name.startswith('part_')]
         for name, part in parts:
@@ -1961,14 +1966,16 @@ class DirectMessageSeed:
             except (Exception, SystemExit) as error:
                 db.session.rollback()
                 log(f'the direct message rows of {name} were not made: {error!r}')
+                self.out[f'dm_failed_{name}'] = type(error).__name__
         return self.out
 
 
 def seed_direct_messages(run_id, login_email):
-    """The dm_* values of DirectMessageSeed, or {} when the app has no direct messages or it fails.
+    """The dm_* values of DirectMessageSeed, or {} when the app has no direct messages.
 
     The rows are made by code that follows the app's frozen contract, so a mismatch must cost only
-    the direct message scenarios their data, never the seed of every other suite.
+    the direct message scenarios their data, never the seed of every other suite. A failure prints
+    dm_failed_seed (or dm_failed_<part>, see DirectMessageSeed.make_all) with the error class.
     """
     svc = messaging_services()
     if svc is None:
@@ -1976,11 +1983,11 @@ def seed_direct_messages(run_id, login_email):
         return {}
     try:
         with run_lock(DIRECT_MESSAGE_LOCK_KEY):
-            out = DirectMessageSeed(svc, run_id, login_email).run()
+            out = DirectMessageSeed(svc, run_id, login_email).make_all()
     except (Exception, SystemExit) as error:
         db.session.rollback()
         log(f'the direct message rows were not made: {error!r}')
-        return {}
+        return {'dm_failed_seed': type(error).__name__}
     log(f'seeded {len(out)} direct message values for QA RUN {run_id}')
     return out
 
