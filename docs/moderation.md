@@ -1,0 +1,120 @@
+# Moderation
+
+Readers can report a post, moderators decide on the reports, and an author can appeal a removal. Most steps leave an audit row, and the ones that matter to a user also send a notice. The `audit_log` and `notice` tables are the exact record of what was written, and the two tables below list which step writes which. The workflow lives in `app/moderation/`. The web pages and the JSON API are thin callers of its services, which raise `ModerationError(status, message)` for a refusal. The web routes turn it into a 403, a 404 or a flash message, and the API turns it into `error_response(status, message)`.
+
+## Roles and workflow
+
+There are three kinds of user. A reader can report posts, appeal the removal of their own posts and read their own notices. A moderator (`User.is_moderator`) can also work the queue and review appeals. An admin (`User.is_admin`) can do everything a moderator can, and in addition grants and revokes the moderator role, reads the audit log, decides escalated reports, and is told when a report is overdue. `User.can_moderate()` is true for both a moderator and an admin.
+
+1. A signed-in user reports a post that is not their own, with a reason and an optional note. A user can report a post once. Only a `visible` or `restored` post that is not hidden can be reported.
+2. When a post has `AUTO_HIDE_REPORTS` open reports it is hidden at once and waits as `hidden_pending`.
+3. A moderator opens the queue, which lists the posts with open reports, oldest report first. The queue never shows who reported. It leaves out the moderator's own posts and, for a moderator who is not an admin, escalated posts.
+4. The moderator decides on a post with one of three actions, and the decision closes every open report on it. `dismiss` takes no action. `remove` takes a reason and an optional note and removes the post. `warn` records a warning against the author. A moderator cannot decide on their own post, and only an admin can decide on an escalated one.
+5. A warning counts toward a block: `WARN_LIMIT` warnings within `WARN_WINDOW_DAYS` days stop the author posting for `BLOCK_DAYS` days.
+6. The author of a removed post can appeal once, within `APPEAL_WINDOW_DAYS` days of the removal, with a note.
+7. A moderator or admin who is neither the author nor the one who removed the post reviews the appeal. `restore` brings the post back and `uphold` keeps it removed.
+
+## Rules and constants
+
+All of these are in `app/moderation/rules.py`.
+
+| Name | Value | Meaning |
+| --- | --- | --- |
+| `REPORT_REASONS` | `spam`, `harassment`, `false_information`, `other` | The reasons a report can give. `REASON_LABELS` holds their display names. |
+| `DECISION_ACTIONS` | `dismiss`, `remove`, `warn` | The decisions a moderator can take. |
+| `APPEAL_OUTCOMES` | `restore`, `uphold` | The outcomes of an appeal. |
+| `REPORT_NOTE_MAX` | 300 | Longest report or decision note, in characters. |
+| `APPEAL_NOTE_MAX` | 500 | Longest appeal note. An appeal needs a note. |
+| `AUTO_HIDE_REPORTS` | 3 | Open reports that hide a post. |
+| `TARGET_HOURS` | 48 | Age at which an open report is overdue. |
+| `ESCALATE_HOURS` | 96 | Age at which an open report is escalated to the admins. |
+| `APPEAL_WINDOW_DAYS` | 7 | Days after a removal in which an appeal is accepted. |
+| `WARN_LIMIT` | 3 | Warnings that trigger a posting block. |
+| `WARN_WINDOW_DAYS` | 30 | Window in which warnings are counted. |
+| `BLOCK_DAYS` | 7 | Length of a posting block. |
+
+## States
+
+| Thing | Field | Values |
+| --- | --- | --- |
+| Post | `moderation_status` | `visible` (the default), `hidden_pending`, `removed`, `restored` |
+| Report | `status` | `open`, `dismissed`, `actioned` |
+| Appeal | `status` | `open`, `restored`, `upheld` |
+
+A post goes from `visible` to `hidden_pending` when the threshold is reached. A `dismiss` or a `warn` decision returns a `hidden_pending` post to `visible`, and a `remove` decision sets it to `removed`, hides it and records the decision as `Post.removal_decision`. A restored appeal sets `restored` and shows the post again. A `restored` post can be reported again by users who have not already reported it, because the reporter and post pair is unique for good. An upheld appeal leaves it `removed`. The `hidden` flag stays set for `hidden_pending` and `removed`.
+
+A decision closes the post's open reports as `dismissed` (for `dismiss`) or `actioned` (for `remove` and `warn`), and stamps `decided_at` and `decision_id` on them. Two moderators deciding at once cannot both win: the second finds no open report and is refused with 409. An appeal is decided the same way, once. The sweep sets `overdue_flagged_at` and `escalated_at` on open reports.
+
+## Notices and audit
+
+A notice (`Notice`) is a row for one user with a `kind`, an optional post and a small JSON `data` object. The notice kinds are in `NOTICE_KINDS`.
+
+| Kind | Goes to | Data |
+| --- | --- | --- |
+| `post_removed` | The author, on a `remove` decision | `reason`, `note` |
+| `user_warned` | The author, on a `warn` decision | none |
+| `posting_blocked` | The author, when the warning limit is reached | `until`, a naive UTC isoformat string with no offset |
+| `posting_unblocked` | The user, when the sweep ends a block | none |
+| `report_actioned` | Each reporter, after a `remove` or `warn` decision | none |
+| `report_dismissed` | Each reporter, after a `dismiss` decision | none |
+| `post_restored` | The author, when an appeal is restored | none |
+| `appeal_upheld` | The author, when an appeal is upheld | none |
+| `report_overdue` | Every admin, once per overdue episode, from the sweep | none |
+
+Most steps write an `AuditLog` row through `AuditLog.record(actor, action, post, target, **detail)`. A system step has no actor. The audit actions are in `AUDIT_ACTIONS`. The overdue flag sends `report_overdue` notices and writes no audit row. A report filed, an auto-hide, an appeal filed, an escalation and a moderator grant or revoke write an audit row and send no notice.
+
+| Action | Written when | Actor |
+| --- | --- | --- |
+| `report_filed` | A report is filed | The reporter |
+| `post_auto_hidden` | The report threshold hides a post | System |
+| `decision_dismiss`, `decision_remove`, `decision_warn` | A moderator decides | The moderator |
+| `warning_issued` | A `warn` decision records a warning | The moderator |
+| `posting_blocked` | The warning limit blocks an author | System |
+| `posting_unblocked` | The sweep ends a block | System |
+| `appeal_filed` | An author appeals | The author |
+| `appeal_restored`, `appeal_upheld` | A moderator decides an appeal | The moderator |
+| `report_escalated` | The sweep escalates a post's reports | System |
+| `moderator_granted`, `moderator_revoked` | An admin changes the role | The admin |
+
+Audit immutability is enforced by ORM flush listeners and by having no edit or delete route, and nowhere else. `app/models.py` listens for `before_update` and `before_delete` on `AuditLog` and raises `ValueError`. There is no Postgres trigger, so a bulk SQL statement run through the session, or SQL run directly against the database, can still change a row.
+
+## Web routes
+
+| Endpoint | Method and path | What it does |
+| --- | --- | --- |
+| `main.report_post` | GET and POST `/post/<id>/report` | The report form for a signed-in user. |
+| `main.appeal_post` | POST `/post/<id>/appeal` | Files an appeal for the author of a removed post. |
+| `main.moderation_queue` | GET `/moderation` | The queue, for moderators. It also lists the appeals the viewer may review, and is the only web entry to appeals. |
+| `main.moderation_post` | GET and POST `/moderation/post/<id>` | One reported post and the decision form. |
+| `main.moderation_appeal` | GET and POST `/moderation/appeal/<id>` | One appeal and the outcome form. |
+| `main.notices` | GET `/inbox` | The signed-in user's notices, newest first. Opening it marks them read. |
+| `main.user_list` | GET `/users` | All users, for admins, with the moderator buttons. |
+| `main.grant_moderator`, `main.revoke_moderator` | POST `/user/<username>/make_moderator` and `/remove_moderator` | Change the role. Admin only. |
+| `main.audit_log` | GET `/audit` | The audit log with filters, for admins. |
+| `main.transparency` | GET `/transparency` | Public monthly counts from `monthly_stats()`: reports by reason, decisions by outcome, share decided within `TARGET_HOURS`, median hours to a decision, appeals received and restored. It holds no names and no post text. |
+
+## API endpoints
+
+All of these are under `/api` and need a bearer token from `POST /api/tokens`. A request without one gets 401. Errors have the shape `{"error": "<status text>"}`, with a `message` added when the service gave a reason. Timestamps are timezone-aware ISO 8601 strings, except `data.until` in a `posting_blocked` notice, which is a naive UTC string with no offset. A body that is not a JSON object is a 400 wherever a body is read. No response names a reporter.
+
+| Endpoint | Success | Errors |
+| --- | --- | --- |
+| `POST /api/posts/<id>/report` with `{reason, note?}` | 201 `{id, post_id, reason, note, status, created_at}` | 400 bad reason or note, 403 own post, 404 missing or not reportable, 409 already reported |
+| `GET /api/moderation/queue` | 200 paged items `{post_id, body, author {id, username}, moderation_status, report_count, reasons {reason: count}, oldest_report_at, age_hours, overdue, escalated}` | 403 not a moderator |
+| `POST /api/moderation/posts/<id>/decision` with `{action, reason?, note?}` | 200 `{post_id, action, post_status, reports_closed}` | 400 bad input, 403 not a moderator, own post, or escalated for a non-admin, 404, 409 no open reports |
+| `POST /api/posts/<id>/appeal` with `{note}` | 201 `{id, post_id, status, created_at}` | 400 empty or too long note, 403 not the author, 404, 409 not removed, already appealed or window closed |
+| `GET /api/moderation/appeals` | 200 paged open appeals the caller may review, items `{id, post_id, body, note, created_at, removal_reason, removal_note}` | 403 not a moderator |
+| `POST /api/moderation/appeals/<id>/decision` with `{outcome}` | 200 `{id, status, post_status}` | 400 bad outcome, 403 the remover, the appellant or a non-moderator, 404, 409 already decided |
+| `GET /api/notifications` | 200 paged notices of the caller, newest first, items `{id, kind, post_id, data, created_at, read}` | |
+
+The paged lists have the usual `items`, `_meta` and `_links`, with `per_page` defaulting to 10 and capped at 100. The queue and the appeal list are paged in Python over the service's list, the notices in SQL. `GET /api/notifications` does not mark notices read.
+
+`POST /api/posts/<id>/unhide` answers 409 for a post whose `moderation_status` is `hidden_pending` or `removed`, because only a decision or an appeal may bring such a post back. Hide, and unhide of any other post, are unchanged. The web unhide (`POST /post/<id>/unhide`) has the same guard but no 409: for such a post it flashes "This post is under moderation and cannot be unhidden." and redirects.
+
+## The sweep
+
+`run_sweep()` in `app/moderation/sweep.py` does three things and commits once. It clears posting blocks that have run out, sending `posting_unblocked`. It flags open reports older than `TARGET_HOURS` and sends `report_overdue` to every admin, once per overdue episode: a post that is decided and later reported again can notify again. It escalates open reports older than `ESCALATE_HOURS`, with one `report_escalated` audit row per post, after which only an admin can decide on that post.
+
+Every change is a conditional update that touches only rows still in the old state, so running the sweep twice, or from two processes at once, does the work once. That is why the scheduler can safely run in more than one process.
+
+`create_app()` calls `start_scheduler(app)`, which starts one daemon thread per process that runs the sweep every `MODERATION_SWEEP_SECONDS` seconds. The setting defaults to 900, which is 15 minutes. The thread sleeps one interval before its first sweep. A value of 0 or less, or `TESTING`, turns it off, and a second start in the same process does nothing. A short-lived command such as `flask db upgrade` exits before the first sweep. An `rq worker` does not sweep in practice either: `app/tasks.py` calls `create_app()` when imported, but rq 1.15 imports it only inside the forked work-horse child that runs a job, never in the long-lived worker process, so the thread starts in each job's child and dies with it before its first sweep (a job would have to outlast the interval). That is harmless. A failed sweep is logged by exception class name only and the loop carries on. `flask moderation-sweep` runs the sweep once from the command line and prints the three counts `unblocked`, `overdue_posts` and `escalated_reports`.
