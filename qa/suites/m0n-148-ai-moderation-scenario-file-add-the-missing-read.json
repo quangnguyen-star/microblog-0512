@@ -1,0 +1,32 @@
+{
+  "_about": "QA suite for the fix card M0N-148 (AI moderation scenario file: add the missing read-back and check it against the landed code). The card changes QA files and nothing else: in the AI moderation suite (qa/suites/m0n-84-plan-ai-moderation-assistant-rubric-scoring-cali.json) the scenario 'An admin starts a re-score from the rubric page, pauses it and resumes it, and the page shows the stored state after a reload' loses its redundant 'panel offers Pause' assert and gains a final api GET of /admin/rubric pinned to status 200, and the rest of that suite and its seed (bin/qa-seed.py, build_ai_moderation) were re-checked against the code on main. No route, screen or API of the app is new or different, so there is nothing for a browser or an api step to reach and this suite has no scenarios. A scenario here would only repeat the 17 scenarios of the m0n-84 suite, which already drive the rubric page, the queue, the calibration report and the admin API of the epic M0N-84 and now carry the read-back; run twice they would share the global rubric version and re-score batch and fail each other, and none would fail if the m0n-84 file were wrong. QA skips the epic with the reasons under _untested.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-148-ai-moderation-scenario",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-148-ai-moderation-scenario",
+    "email": "qa+m0n-148-ai-moderation-scenario@example.com",
+    "tag": "QA RUN m0n-148-ai-moderation-scenario"
+  },
+  "_untested": {
+    "qa/suites/m0n-84-plan-ai-moderation-assistant-rubric-scoring-cali.json": "M0N-148: a QA scenario file that epic QA reads and runs. No route or screen of the running app serves it, so a browser or api step cannot reach it; what it asserts about the app is run by that suite itself, whose re-score web scenario now ends with an api GET of /admin/rubric (status 200) after the page reload.",
+    "bin/qa-seed.py": "M0N-148: the QA_SEED_CMD script, which runs once per group of scenarios before the tests, outside the app, and prints the ids the m0n-84 suite reads as QA_SEED_<KEY>. No route or screen of the app calls it, so a browser or api step cannot reach it; the m0n-84 scenarios that start from its rows fail if it prints a wrong id or writes a wrong row.",
+    "AC-1": "The rubric edit, its publish as the next version and the refusal of a non-admin moderator are the app's behaviour, which M0N-148 does not change: it edits the QA file that tests them. They are tested by the scenarios of the m0n-84 suite tagged AC-1 (sub-ids AC-1.1, AC-1.2, AC-1.3).",
+    "AC-2": "The score badge, chips, highlight and rationale are drawn only for an item scored from the model's live answer, which no suite can arrange (qa/SUITES.md section 9). M0N-148 does not change the app. The m0n-84 suite lists AC-2 under its own _untested with that reason.",
+    "AC-3": "The scores view of one post is the app's behaviour, unchanged by M0N-148, which edits the QA file that tests it. It is tested by the m0n-84 scenario tagged AC-3.",
+    "AC-4": "The queue sort by score, with the unscored items last, is the app's behaviour, unchanged by M0N-148, which edits the QA file that tests it. It is tested by the m0n-84 scenarios tagged AC-4.",
+    "AC-5": "A moderator's decision on a scored post is the app's behaviour, unchanged by M0N-148, which edits the QA file that tests it. It is tested by the m0n-84 scenario tagged AC-5 (AC-5.1).",
+    "AC-6": "The calibration report, its page and the comparison of two rubric versions are the app's behaviour, unchanged by M0N-148, which edits the QA file that tests them. They are tested by the m0n-84 scenarios tagged AC-6 (AC-6.1 to AC-6.4).",
+    "AC-7": "The re-score start, progress, pause and resume are the app's behaviour, unchanged by M0N-148. The m0n-84 scenarios tagged AC-7 test them; the one M0N-148 edits is the re-score web scenario, which is the only piece of this card that touches a screen, and it runs inside that suite.",
+    "AC-8": "The daily cap of 300 is reached only by the app's own calls to Gemini, and that a post's text is sent once per rubric version is a fact about the app's traffic to the service, which QA cannot see (qa/SUITES.md section 9). M0N-148 does not change the app. The m0n-84 suite lists AC-8 under its own _untested with that reason.",
+    "AC-9": "A decision on a post whose scoring gave up is the app's behaviour, unchanged by M0N-148, which edits the QA file that tests it. It is tested by the m0n-84 scenario tagged AC-9.",
+    "AC-10": "The criterion describes the app run without a Gemini key, and its outcome depends on a key the person may set or remove between two runs, so a suite cannot assert it (qa/SUITES.md section 9). M0N-148 does not change the app. The m0n-84 suite lists AC-10 under its own _untested with that reason.",
+    "AC-11": "The JSON API of the queue, the scores, the rubric, the re-score and the calibration report is the app's behaviour, unchanged by M0N-148, which edits the QA file that tests it. It is tested by the m0n-84 scenarios tagged AC-11 (AC-11.1 to AC-11.5)."
+  },
+  "scenarios": []
+}
