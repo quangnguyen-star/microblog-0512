@@ -2,15 +2,18 @@
 
 Migrates the database, then makes sure the QA login user and the documented seed test user
 exist, and adds new rows on every call: a user the test user follows with one post on the
-test user's home timeline, and a user nobody follows with one post and a private message to
-the QA login user. Nothing is sent over HTTP: the rows are made with the app's own models.
+test user's home timeline, a user nobody follows with one post, and two users who follow the QA
+login user and are followed back, one of whom has sent it a direct message. Nothing is sent over HTTP:
+the rows are made with the app's own models and messaging service.
 
 Usage, from the app root with the app's env (bin/qa-seed feeds it to the running container):
     python - <qa-run-id> <qa-login-email> < bin/qa-seed.py
 
 Prints test_username, test_password, test_user_id, test_feed_post, other_username, other_post
-and message_body. When the app has the Bookmark model it also prints the ids the bookmark
-scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out. It
+and the message_* values the direct message scenarios start from (see seed_messages; its two-page
+Messages list is made once for the QA run, the rest on every call). When the app has the Bookmark
+model it also prints the ids the bookmark scenarios start from (see seed_bookmarks); a tree without
+bookmarks just leaves them out. It
 always prints the fu_* values the first-use fix scenarios start from (see seed_first_use). When
 the app has the admin role and hidden posts (User.is_admin, Post.hidden) it also prints the ah_*
 values the admin and hide scenarios start from (see seed_admin_hide). When the app has the
@@ -20,17 +23,23 @@ Post.gif_url it also prints the co_* and gf_* values the country and GIF scenari
 seed_country and seed_gif); a tree without those columns just leaves them out. When the app has the
 moderation workflow (User.is_moderator and app.moderation) it also prints the mo_* values the report,
 moderation, appeal, notice, audit and sweep scenarios start from (see seed_moderation), every row of it
-made by the app's own report, decision, appeal and sweep services. When the app has direct messages
+made by the app's own report, decision, appeal and sweep services. When the app also has the AI moderation
+assistant (app.moderation.rubric and the ModerationScore model) it prints the ai_* values the rubric, queue,
+calibration and re-score scenarios start from (see seed_ai_moderation): the score rows are written as the
+scoring engine leaves them, because no suite can ask a model for them. When the app has direct messages
 (app.messaging.service) it also prints the dm_* values the direct message scenarios start from (see
 DirectMessageSeed): the role users dm* of bin/qa-mint.py each get one Messages page of their own, and the
 API personas print a Basic credential (dm_<persona>_basic) made from the run, so it is the same on every call;
 the conversations, messages, images, blocks and reports are made by the app's own services, and a
-conversation a web scenario fills or starts is put back by a later seed of the same run.
+conversation a web scenario fills or starts is put back by a later seed of the same run. When the app has events
+(app.events.service) it also prints the ev_* values the event scenarios start from (see seed_events),
+every row of it made by the app's own event service and job.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
 because a second call of the run finds them). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
-seed_admin_hide and the API personas of seed_moderation, whose generated passwords are printed, can sign in.
+seed_admin_hide and the API personas of seed_moderation, seed_ai_moderation and seed_events, whose generated
+passwords (seed_events prints them as ready Basic authorization values), are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
@@ -54,7 +63,9 @@ from sqlalchemy.exc import IntegrityError
 
 import seed
 from app import create_app, db
-from app.models import Message, Post, User
+from app.messaging import service as messaging
+from app.models import DirectMessage, Post, User
+from app.moderation import utcnow
 
 try:
     from app.models import Bookmark
@@ -76,13 +87,57 @@ FRESH_HOURS = 2
 ESCALATED_HOURS = 100
 OLD_REMOVAL_DAYS = 8
 
+AI_PROMPT_VERSION = 'p1'
+AI_EVIDENCE_END = 7
+AI_FAILED_ATTEMPTS = 4
+AI_DAY_FIRST = 200
+AI_DAY_SPAN = 300
+AI_CAP_DECISIONS = 22
+AI_BATCH_LIMIT = 7
+AI_BATCH_SKIPPED = 3
+AI_PUBLISH_TRIES = 8
+# What one scored answer holds and the suggestion the app's rule gives it: remove on any 3, warn on any 2,
+# dismiss only when all four criteria are scored and at most 1, none when a criterion was dropped.
+AI_SCORE_CASES = {
+    'remove': {'scores': {'spam': 3, 'harassment': 0, 'false_information': 0, 'adult_content': 0},
+               'suggestion': 'remove', 'max_score': 3},
+    'warn': {'scores': {'spam': 0, 'harassment': 2, 'false_information': 0, 'adult_content': 0},
+             'suggestion': 'warn', 'max_score': 2},
+    'dismiss': {'scores': {'spam': 1, 'harassment': 1, 'false_information': 1, 'adult_content': 1},
+                'suggestion': 'dismiss', 'max_score': 1},
+    'quiet': {'scores': {'spam': 0, 'harassment': 0, 'false_information': 0, 'adult_content': 0},
+              'suggestion': 'dismiss', 'max_score': 0},
+    'dropped': {'scores': {'spam': 0, 'harassment': 0, 'false_information': 3, 'adult_content': 0},
+                'dropped': ('false_information',), 'suggestion': None, 'max_score': 0},
+}
+# (the score each reported post had, what the moderator decided): the seven decisions of one calibration day.
+# None is an item the engine gave up on.
+AI_CALIBRATION_CASES = (('remove', 'remove'), ('remove', 'warn'), ('warn', 'warn'), ('dismiss', 'dismiss'),
+                        ('quiet', 'remove'), (None, 'dismiss'), ('dropped', 'warn'))
+
 COUNTRY_CODE = 'FR'
+
+EVENT_TITLE_MAX = 120
+EVENT_COUNTRY_HOME = 'NZ'
+EVENT_COUNTRY_A = 'PT'
+EVENT_COUNTRY_B = 'NO'
+EVENT_COUNTRY_GOING = 'FI'
+EVENT_COUNTRY_GOING_OTHER = 'EE'
+EVENT_COUNTRY_CANCEL = 'LU'
+EVENT_COUNTRY_STATES = 'SE'
+EVENT_COUNTRY_ORDER = 'DK'
+EVENT_NO_HOLIDAY_MONTH_DAY = (2, 12)
+PLAIN_POST_MINUTES_AGO = 3
+EVENT_COUNTRY_VIEW = 'IE'
+EVENT_COUNTRY_DRAFTS = 'IS'
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
 EMAIL_DOMAIN = 'example.com'
 MAX_BODY_LENGTH = 140
+MESSAGE_LOCK_KEY = 5381
+MESSAGE_PAGER_MINUTES_AGO = 30
 DEFAULT_RESET_TOKEN_SECONDS = 3600
 EXPIRED_RESET_TOKEN_SECONDS = -3600
 
@@ -279,9 +334,8 @@ def seed_first_use(run_id, run, nonce, login_user):
 
     A pager author with one more post than a page holds, so a profile has exactly two pages. The
     login user follows that author, so Home has a second page, and receives one more message
-    than a page holds from the same author, so Messages has one too; the posts and messages are
-    older than everything else the login user has, and the login user's read time is set so the
-    unread count stays what it was. The login user also has a post in Spanish, which is what makes
+    than a page holds from the same author; the posts are older than everything else the login user
+    has. The login user also has a post in Spanish, which is what makes
     the app offer Translate when a translator key is set. An empty author has no post, a taken user
     holds the username the edit-profile scenarios try to save, and a reset user has a fresh and an
     expired password-reset token, made the way the emailed link makes them, and a signed-in reset user
@@ -305,17 +359,12 @@ def seed_first_use(run_id, run, nonce, login_user):
                        author=pager,
                        timestamp=now - timedelta(minutes=10 + number))
                   for number in range(per_page + 1)]
-    page_messages = [Message(author=pager, recipient=login_user,
-                             body=tagged_body(tag, f'paging message {number}', nonce),
-                             timestamp=now - timedelta(minutes=30 + number))
-                     for number in range(per_page + 1)]
     spanish_post = Post(body=tagged_body(tag, 'esta es una publicacion de prueba', nonce),
                         author=login_user, language='es',
                         timestamp=now - timedelta(minutes=2))
-    login_user.last_message_read_time = now - timedelta(minutes=10)
     login_user.username = login_user.email
     db.session.add_all([pager, empty, taken, resetter, signed_in_resetter, *page_posts,
-                        *page_messages, spanish_post])
+                        spanish_post])
     db.session.flush()
     login_user.follow(pager)
 
@@ -337,6 +386,118 @@ def seed_first_use(run_id, run, nonce, login_user):
         'fu_signed_in_token': reset_token(reset_seconds, signed_in_resetter),
         'fu_expired_token': reset_token(EXPIRED_RESET_TOKEN_SECONDS),
     }
+
+
+def ensure_peer(label, run):
+    """A user of this QA run that the message rows are made for, found again by a later call of the run."""
+    username = f'qa-msg-{run}-{label}'
+    email = f'qa+{run}-msg-{label}@{EMAIL_DOMAIN}'
+    user = find_user_by_email(email)
+    if user is None:
+        db.session.add(User(username=username, email=email,
+                            password_hash=UNUSABLE_PASSWORD_HASH))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # QA seeds in parallel: another call made the user first.
+            db.session.rollback()
+        user = find_user_by_email(email)
+        if user is None:
+            raise RuntimeError(f'could not create {email}')
+    return user
+
+
+def follow_each_other(first, second):
+    """The app lets two users message each other only while each follows the other."""
+    first.follow(second)
+    second.follow(first)
+    db.session.flush()
+
+
+def seed_received_message(run_id, run, nonce, login_user):
+    """A user who sent the login user a message, and a user it has not talked to yet.
+
+    Both follow the login user and are followed back, so the Message button shows on their profiles.
+    The sender starts the conversation and sends one message through the messaging service, which leaves
+    it unread and stores the login user's unread-message notification. Made new on every call: the
+    scenarios open that conversation (which marks it read) and start one with the target.
+    """
+    tag = f'QA RUN {run_id}'
+    sender = new_user('msgfrom', run, nonce)
+    target = new_user('msgto', run, nonce)
+    db.session.add_all([sender, target])
+    db.session.flush()
+    follow_each_other(login_user, sender)
+    follow_each_other(login_user, target)
+    conversation = messaging.start_conversation(sender, login_user)[0]
+    body = tagged_body(tag, 'message', nonce)
+    message = messaging.send_message(sender, conversation, body)
+    return {
+        'message_body': body,
+        'message_id': message.id,
+        'message_conversation_id': conversation.id,
+        'message_sender_username': sender.username,
+        'message_target_username': target.username,
+    }
+
+
+def seed_message_pager(run_id, run, login_user):
+    """One more conversation than a page holds, so Messages has exactly two pages.
+
+    Each conversation is started by a user of its own (a user may start only a few a day), who follows
+    the login user and is followed back and sends one message that the login user has already read. The
+    messages are older than anything a later call adds, so the conversations of seed_received_message
+    list first. Made once for the QA run and found again by every later call, under a lock, so the page
+    count does not grow with the calls. Prints the id of the oldest conversation, which is on page 2.
+    """
+    per_page = current_app.config['POSTS_PER_PAGE']
+    base = utcnow() - timedelta(minutes=MESSAGE_PAGER_MINUTES_AGO)
+    oldest = None
+    with run_lock(MESSAGE_LOCK_KEY):
+        for number in range(per_page + 1):
+            peer = ensure_peer(f'page{number}', run)
+            follow_each_other(login_user, peer)
+            conversation = messaging.start_conversation(peer, login_user)[0]
+            oldest = conversation.id
+            started = db.session.scalar(sa.select(DirectMessage.id).where(
+                DirectMessage.conversation_id == conversation.id).limit(1))
+            if started is not None:
+                continue
+            message = messaging.send_message(
+                peer, conversation, f'QA RUN {run_id} paging message {number}')
+            messaging.mark_seen(login_user, conversation)
+            sent_at = base - timedelta(minutes=number)
+            message.created_at = sent_at
+            conversation.last_message_at = sent_at
+            db.session.commit()
+    return {'message_oldest_conversation_id': oldest}
+
+
+def message_part(name, part):
+    """The values of `part`, or {} when the messaging service refuses a row: that costs only the
+    scenarios that read them."""
+    try:
+        values = part()
+        db.session.commit()
+        return values
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the message rows of {name} were not made: {error!r}')
+        return {}
+
+
+def seed_messages(run_id, run, nonce, login_user):
+    """Add the direct messages the Messages scenarios start from and return the ids they read.
+
+    Everything goes through the app's messaging service, between users who follow each other:
+    message_body, message_id, message_conversation_id and message_sender_username name a message the
+    login user has received and not read, message_target_username a user it can message and has not,
+    and message_oldest_conversation_id the last conversation of a Messages list that has two pages.
+    """
+    out = message_part('the message pager', lambda: seed_message_pager(run_id, run, login_user))
+    out.update(message_part('the received message',
+                            lambda: seed_received_message(run_id, run, nonce, login_user)))
+    return out
 
 
 def seed_admin_hide(run_id, run, nonce, login_user, test_user):
@@ -1023,6 +1184,279 @@ def build_moderation(svc, run_id, login_email):
     return out
 
 
+def ai_moderation_models():
+    """The app's rubric, score and re-score models and the publish helper, or None when the app has none."""
+    try:
+        from app.models import Decision, ModerationScore, RescoreBatch, Report
+        from app.moderation import ModerationError
+        from app.moderation.rubric import publish_rubric
+    except ImportError:
+        return None
+    return SimpleNamespace(Decision=Decision, ModerationScore=ModerationScore, RescoreBatch=RescoreBatch,
+                           Report=Report, ModerationError=ModerationError, publish_rubric=publish_rubric)
+
+
+def seed_ai_moderation(run_id):
+    """The ai_* values of build_ai_moderation, or {} when the app has no AI moderation or it fails.
+
+    Like seed_moderation, the rows follow the app's frozen contract, so a mismatch costs only the AI
+    scenarios their data and never the seed of every other suite.
+    """
+    svc = moderation_services()
+    ai = ai_moderation_models()
+    if svc is None or ai is None:
+        log('the app has no AI moderation: no AI rows')
+        return {}
+    try:
+        return build_ai_moderation(svc, ai, run_id)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the AI moderation rows were not made: {error!r}')
+        return {}
+
+
+def build_ai_moderation(svc, ai, run_id):
+    """Add the rows the AI moderation scenarios start from and return the ids they read (ai_*).
+
+    Reports and decisions are made by the app's own services. The score rows are written the way the
+    scoring engine leaves them (scored, with a dropped criterion, or given up on), because a suite cannot
+    ask a model for them; only the age of a report and the time of a decision are set by hand.
+
+    Each call makes its own API personas (an admin and a moderator, whose generated passwords are printed)
+    and publishes three rubric versions through the app's publish_rubric, the last one current. Every
+    stored score is at an older version, so no post ever has a row at the current version and a re-score
+    of the last decision always queues one row. The rubric and the report are global to the app and shared
+    by every shard that seeds at the same time: a seed publishes only the false_information description,
+    which no scenario edits, and it takes the calibration days from 200 to 499 days back, one with no
+    decision at all, under the run lock, so the report's counts for a day are this call's.
+    The queue posts have a stored score each and reports 74 to 90 hours old, so they stay on the first
+    page of a queue that every shard fills; the calibration day holds seven decisions on score rows of
+    one version, a second version has re-score rows on the same posts (a finished batch), and a second
+    day holds more disagreements than the report lists. A re-score batch that an earlier call or try left
+    running or paused is closed, because only one may be active.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = naive_utc()
+
+    def make_user(label, **flags):
+        user = new_user(label, run, nonce)
+        for name, value in flags.items():
+            setattr(user, name, value)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def api_user(label, **flags):
+        user = make_user(label, **flags)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        return user, password
+
+    def make_post(author, what, written):
+        post = Post(body=tagged_body(tag, what, nonce), author=author, timestamp=written)
+        db.session.add(post)
+        db.session.flush()
+        return post
+
+    def reported_post(label, hours_ago=1, author=None, written=None):
+        """A post with one open report from the shared reporter, the report back-dated; the post is
+        written ten minutes before the report unless `written` says when."""
+        written = written or datetime.now(timezone.utc) - timedelta(hours=hours_ago, minutes=10)
+        post = make_post(author or make_user(label), f'ai {label} post', written)
+        db.session.commit()
+        row = svc.report_post(reporter, post, 'spam')
+        row.created_at = now - timedelta(hours=hours_ago)
+        db.session.commit()
+        return post
+
+    def decide(post, action, moment):
+        """Decide through the service, then put the decision at `moment` and its reports two hours before it,
+        so the time to a decision the transparency page reads is never negative."""
+        decision = svc.decide_reports(moderator, post, action,
+                                      reason='spam' if action == 'remove' else None)
+        decision.created_at = moment
+        db.session.execute(sa.update(ai.Report).where(ai.Report.decision_id == decision.id).values(
+            created_at=moment - timedelta(hours=2), decided_at=moment))
+        db.session.commit()
+        return decision
+
+    def criteria_of(case):
+        dropped = case.get('dropped', ())
+        out = {}
+        for name, score in case['scores'].items():
+            if name in dropped:
+                out[name] = {'score': None, 'rationale': None, 'evidence': [], 'dropped': 'bad_evidence'}
+            else:
+                out[name] = {'score': score, 'rationale': f'QA rationale {name} {score}',
+                             'evidence': [{'start': 0, 'end': AI_EVIDENCE_END}] if score >= 2 else [],
+                             'dropped': None}
+        return out
+
+    def score_row(post, version, case, source='live', batch=None):
+        """The row the engine leaves: scored from `case`, or given up on when `case` is None."""
+        row = ai.ModerationScore(post_id=post.id, rubric_version_id=version, source=source,
+                                 prompt_version=AI_PROMPT_VERSION, created_at=now,
+                                 batch_id=batch.id if batch else None)
+        if case is None:
+            row.status = 'not_scored'
+            row.attempts = AI_FAILED_ATTEMPTS
+        else:
+            row.status = 'scored'
+            row.suggestion = case['suggestion']
+            row.max_score = case['max_score']
+            row.dropped_count = len(case.get('dropped', ()))
+            row.criteria_json = json.dumps(criteria_of(case))
+            row.scored_at = now
+        db.session.add(row)
+        db.session.flush()
+        return row
+
+    def free_day():
+        """A day 200 to 499 days back with no decision at all, as its midnight. The draw starts at a day taken
+        from the nonce and moves on past a day that already holds a decision."""
+        first = int(nonce, 16) % AI_DAY_SPAN
+        for step in range(AI_DAY_SPAN):
+            days_ago = AI_DAY_FIRST + (first + step) % AI_DAY_SPAN
+            start = datetime(*(now - timedelta(days=days_ago)).timetuple()[:3])
+            busy = db.session.scalar(
+                sa.select(sa.func.count()).select_from(ai.Decision).where(
+                    ai.Decision.created_at >= start, ai.Decision.created_at < start + timedelta(days=1)))
+            if not busy:
+                return start
+        raise RuntimeError('every day 200 to 499 days back already holds a decision')
+
+    def publish(what):
+        """Publish the next rubric version. Seeds of parallel shards publish at the same moment and a version
+        number is taken by whoever commits first: the app answers 409 and writes nothing, so ask again."""
+        for _ in range(AI_PUBLISH_TRIES):
+            try:
+                version, created = ai.publish_rubric(
+                    admin, {'false_information': tagged_body(tag, what, nonce)})
+            except ai.ModerationError as error:
+                if error.status != 409:
+                    raise
+                continue
+            if not created:
+                raise RuntimeError(f'the {what} rubric changed nothing')
+            return version.id
+        raise RuntimeError(f'the {what} rubric lost the version number {AI_PUBLISH_TRIES} times')
+
+    def run_part(name, part):
+        try:
+            values = part()
+            db.session.commit()
+            return values
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'the AI moderation rows of {name} were not made: {error!r}')
+            return {}
+
+    admin, admin_password = api_user('aiadm', is_admin=True)
+    moderator, moderator_password = api_user('aimod', is_moderator=True)
+    reporter = make_user('aicrowd')
+    db.session.commit()
+
+    def close_stale_batches():
+        for batch in db.session.scalars(sa.select(ai.RescoreBatch).where(
+                ai.RescoreBatch.status.in_(('running', 'paused')))).all():
+            db.session.execute(sa.delete(ai.ModerationScore).where(
+                ai.ModerationScore.batch_id == batch.id,
+                ai.ModerationScore.status.in_(('queued', 'scoring'))))
+            batch.status = 'done'
+            batch.updated_at = now
+        return {}
+
+    run_part('the stale re-score batches', close_stale_batches)
+    ver_cmp = publish('comparison rubric')
+    ver_cal = publish('calibration rubric')
+    ver_last = publish('current rubric')
+
+    def queue_rows():
+        """Five reported posts with a stored score each, except the oldest, which has no row at all; the
+        reports are 74 to 90 hours old, so the oldest report belongs to the post with no row and the newest
+        to the highest score. If the app showed a stored score, the order by score would differ from the order
+        by age."""
+        out = {}
+        for name, case, hours in (('none', None, 90), ('ok', 'dismiss', 86), ('drop', 'dropped', 82),
+                                  ('warn', 'warn', 78), ('hi', 'remove', 74)):
+            post = reported_post(f'q{name}', hours)
+            if name != 'none':
+                score_row(post, ver_cal, AI_SCORE_CASES[case])
+            out[f'ai_q_{name}_id'] = post.id
+        return out
+
+    def decision_posts():
+        """A post with a stored score of 3 and one the engine gave up on, each for a moderator to decide in a
+        scenario; the first has an old report so that it is on the first page of the shared queue."""
+        out = {}
+        post = reported_post('dec', 72)
+        score_row(post, ver_cal, AI_SCORE_CASES['remove'])
+        out['ai_dec_post_id'] = post.id
+        post = reported_post('un')
+        score_row(post, ver_cal, None)
+        out['ai_un_post_id'] = post.id
+        return out
+
+    cal_posts = []
+
+    def written_before(moment):
+        return moment.replace(tzinfo=timezone.utc) - timedelta(hours=3)
+
+    def calibration_rows():
+        """The seven decisions of AI_CALIBRATION_CASES on one free day, at minutes 1 to 7 past noon."""
+        day = free_day()
+        decisions = []
+        for number, (case, action) in enumerate(AI_CALIBRATION_CASES, start=1):
+            moment = day + timedelta(hours=12, minutes=number)
+            post = reported_post(f'cal{number}', written=written_before(moment))
+            score_row(post, ver_cal, AI_SCORE_CASES[case] if case else None)
+            decisions.append(decide(post, action, moment))
+            cal_posts.append(post)
+        return {'ai_cal_day': day.date().isoformat(), 'ai_cal_d1_id': decisions[0].id,
+                'ai_cal_d2_id': decisions[1].id, 'ai_cal_d2_post': cal_posts[1].id,
+                'ai_cal_d5_id': decisions[4].id, 'ai_cal_d5_post': cal_posts[4].id}
+
+    def rescore_rows():
+        """A finished batch of four re-score rows at the comparison version, on posts of the calibration day."""
+        batch = ai.RescoreBatch(rubric_version_id=ver_cmp, requested_limit=AI_BATCH_LIMIT, total=4,
+                                skipped=AI_BATCH_SKIPPED, status='done', created_by_id=admin.id,
+                                created_at=now, updated_at=now)
+        db.session.add(batch)
+        db.session.flush()
+        for post, case in ((cal_posts[0], 'dismiss'), (cal_posts[1], 'warn'), (cal_posts[6], 'dropped'),
+                           (cal_posts[2], None)):
+            score_row(post, ver_cmp, AI_SCORE_CASES[case] if case else None, source='rescore', batch=batch)
+        return {'ai_batch_id': batch.id}
+
+    def cap_rows():
+        """More disagreements than the report lists: each post scored remove and dismissed, one per minute.
+        These are the last decisions the call makes, and their rows are at an older version than the current."""
+        day = free_day()
+        author = make_user('aibigau')
+        decisions = []
+        for number in range(AI_CAP_DECISIONS):
+            moment = day + timedelta(hours=13, minutes=number)
+            post = reported_post(f'cap{number}', author=author, written=written_before(moment))
+            score_row(post, ver_cal, AI_SCORE_CASES['remove'])
+            decisions.append(decide(post, 'dismiss', moment))
+        return {'ai_big_day': day.date().isoformat(), 'ai_big_newest_id': decisions[-1].id,
+                'ai_big_oldest_id': decisions[0].id}
+
+    out = {'ai_admin_username': admin.username, 'ai_admin_password': admin_password,
+           'ai_mod_username': moderator.username, 'ai_mod_password': moderator_password,
+           'ai_nonce': nonce, 'ai_ver_cal': ver_cal, 'ai_ver_cmp': ver_cmp, 'ai_ver_last': ver_last}
+    out.update(run_part('the queue', queue_rows))
+    out.update(run_part('the decision posts', decision_posts))
+    with run_lock():
+        out.update(run_part('the calibration day', calibration_rows))
+        out.update(run_part('the finished batch', rescore_rows))
+        out.update(run_part('the disagreement cap', cap_rows))
+    log(f'seeded {len(out)} AI moderation values for {tag}')
+    return out
+
+
 try:
     from app import models as app_models
 except ImportError:
@@ -1551,13 +1985,363 @@ def seed_direct_messages(run_id, login_email):
     return out
 
 
+def events_services():
+    """The app's event service, models and job, or None when the app has no events."""
+    try:
+        from app.events import service
+        from app.models import Event, EventRsvp, Notice
+    except ImportError:
+        return None
+    try:
+        from app.events.jobs import run_events_job
+    except ImportError:
+        run_events_job = None
+    return SimpleNamespace(service=service, Event=Event, EventRsvp=EventRsvp, Notice=Notice,
+                           run_events_job=run_events_job)
+
+
+def seed_events(run_id, login_email):
+    """The ev_* values of build_events, or {} when the app has no events or it fails.
+
+    The rows are made by code that follows the app's frozen contract, so a mismatch must cost only
+    the event scenarios their data, never the seed of every other suite.
+    """
+    svc = events_services()
+    if svc is None:
+        log('the app has no events: no event rows')
+        return {}
+    try:
+        return build_events(svc, run_id, login_email)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the event rows were not made: {error!r}')
+        return {}
+
+
+def run_events_job_twice(svc):
+    """Run the events job twice in a row, the way its timer would, so a scenario reads what both passes left."""
+    db.session.commit()
+    for _ in range(2):
+        if svc.run_events_job is not None:
+            counts = svc.run_events_job()
+        else:
+            result = current_app.test_cli_runner().invoke(args=['events-job'])
+            if result.exit_code != 0:
+                raise RuntimeError(f'events-job exited {result.exit_code}: {result.exception!r}')
+            counts = ' '.join(result.output.split())
+        log(f'events job: {counts}')
+        db.session.expire_all()
+
+
+def build_events(svc, run_id, login_email):
+    """Add the rows the event scenarios start from and return the ids and texts they read (ev_*).
+
+    Everything another user did is done here through the app's own event service, so the
+    waitlist order, the promotion, the notices of a cancel or an edit and the reminders are the app's
+    own: create_event, set_rsvp, cancel_event, update_event and the events job (run twice, as its timer
+    would). Only the time of an event that must already be over or under way is set back by hand,
+    because the service refuses a start in the past and nothing else can make time pass.
+
+    The signed-in scenarios run as the QA login user, who hosts or answers the events they act on. Every
+    other user is made per call. The API personas (api, pg, pm, pn, pw, pw1, pw2, rem, remm) get a generated
+    password, printed as the ready `Authorization` value of a Basic sign-in (ev_<persona>_basic).
+    Each part is made on its own, so one that fails leaves only its scenarios without rows.
+    """
+    service = svc.service
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = naive_utc()
+    login_user = ensure_login_user(login_email)
+    db.session.commit()
+    counter = []
+
+    def make_user(label):
+        user = new_user(label, run, nonce)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def filler():
+        counter.append(1)
+        return make_user(f'f{len(counter)}')
+
+    def api_user(label):
+        user = make_user(label)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        db.session.flush()
+        credentials = f'{user.username}:{password}'.encode()
+        return user, 'Basic ' + base64.b64encode(credentials).decode()
+
+    def named(what):
+        text = f'{tag} {what} {nonce}'
+        if len(text) > EVENT_TITLE_MAX:
+            raise RuntimeError(f'QA_RUN_ID is too long: a title tagged with it passes {EVENT_TITLE_MAX}')
+        return text
+
+    def day(days, hour=10):
+        return (now + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
+
+    def when_text(start, end=None):
+        text = f'{start:%Y-%m-%d %H:%M} UTC'
+        return text + (f' to {end:%H:%M} UTC' if end is not None else '')
+
+    def make_event(host, what, start, end=None, country=EVENT_COUNTRY_HOME, capacity=None,
+                   cohosts=(), publish=True):
+        fields = {'title': named(what), 'description': f'{tag} {what} description {nonce}',
+                  'place': f'{tag} {what} hall {nonce}', 'country': country,
+                  'date': f'{start:%Y-%m-%d}', 'start_time': f'{start:%H:%M}'}
+        if end is not None:
+            fields['end_time'] = f'{end:%H:%M}'
+        if capacity is not None:
+            fields['capacity'] = capacity
+        if cohosts:
+            fields['cohosts'] = list(cohosts)
+        return service.create_event(host, fields, publish=publish)
+
+    def answer(user, event, status, expected=None):
+        row = service.set_rsvp(user, event, status)
+        if expected is not None and row.status != expected:
+            raise RuntimeError(f'{status} was recorded as {row.status}, not {expected}')
+        return row
+
+    def set_back(event, starts_at, ends_at=None):
+        row = db.session.get(svc.Event, event.id)
+        row.starts_at = starts_at
+        row.ends_at = ends_at if ends_at is not None else starts_at + timedelta(hours=3)
+        row.end_explicit = ends_at is not None
+        db.session.commit()
+
+    def rsvp_status(user, event):
+        row = db.session.scalar(sa.select(svc.EventRsvp).where(
+            svc.EventRsvp.event_id == event.id, svc.EventRsvp.user_id == user.id))
+        return row.status if row is not None else None
+
+    def notice_ids(user, kind, event):
+        rows = db.session.scalars(sa.select(svc.Notice).where(
+            svc.Notice.user_id == user.id, svc.Notice.kind == kind).order_by(svc.Notice.id)).all()
+        found = []
+        for row in rows:
+            try:
+                data = json.loads(row.data_json)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get('event_id') == event.id:
+                found.append(row.id)
+        return found
+
+    host = make_user('host')
+    db.session.commit()
+
+    def part_api():
+        _, basic = api_user('api')
+        return {'ev_api_basic': basic}
+
+    def part_view():
+        start, end = day(9), day(9, 12)
+        view = make_event(host, 'view', start, end=end, country=EVENT_COUNTRY_VIEW)
+        published = make_event(host, 'host published', day(8), country=EVENT_COUNTRY_DRAFTS)
+        draft = make_event(host, 'host draft', day(8), country=EVENT_COUNTRY_DRAFTS, publish=False)
+        own_draft = make_event(login_user, 'own draft', day(8), country=EVENT_COUNTRY_DRAFTS, publish=False)
+        return {'ev_view_cty': EVENT_COUNTRY_VIEW, 'ev_drafts_cty': EVENT_COUNTRY_DRAFTS,
+                'ev_view_id': view.id, 'ev_view_title': view.title,
+                'ev_view_desc': view.description, 'ev_view_place': view.place,
+                'ev_view_when': when_text(start, end), 'ev_hostpub_id': published.id,
+                'ev_hostpub_title': published.title, 'ev_hostdraft_id': draft.id,
+                'ev_draft_id': own_draft.id}
+
+    def part_endcheck():
+        start, end = day(6), day(6, 12)
+        event = make_event(login_user, 'end check', start, end=end)
+        return {'ev_endcheck_id': event.id, 'ev_endcheck_when': when_text(start, end),
+                'ev_endcheck_end': f'{end:%H:%M}'}
+
+    def part_country():
+        in_a = make_event(host, 'country a', day(6), country=EVENT_COUNTRY_A)
+        in_b = make_event(host, 'country b', day(6), country=EVENT_COUNTRY_B)
+        return {'ev_cty_a': EVENT_COUNTRY_A, 'ev_cty_b': EVENT_COUNTRY_B,
+                'ev_cty_a_id': in_a.id, 'ev_cty_b_id': in_b.id}
+
+    def part_going():
+        going = make_event(host, 'going', day(6), country=EVENT_COUNTRY_GOING)
+        maybe = make_event(host, 'maybe', day(6), country=EVENT_COUNTRY_GOING)
+        not_going = make_event(host, 'not going', day(6), country=EVENT_COUNTRY_GOING_OTHER)
+        full = make_event(host, 'full', day(6), country=EVENT_COUNTRY_GOING_OTHER, capacity=1)
+        answer(login_user, going, 'going', 'going')
+        answer(login_user, maybe, 'maybe', 'maybe')
+        answer(login_user, not_going, 'not_going', 'not_going')
+        answer(filler(), full, 'going', 'going')
+        answer(login_user, full, 'going', 'waitlist')
+        return {'ev_go_cty': EVENT_COUNTRY_GOING, 'ev_go_other_cty': EVENT_COUNTRY_GOING_OTHER,
+                'ev_go_id': going.id, 'ev_maybe_id': maybe.id, 'ev_ng_id': not_going.id,
+                'ev_wl_id': full.id}
+
+    def part_rsvp():
+        event = make_event(host, 'rsvp', day(7), end=day(7, 12))
+        goer = filler()
+        answer(goer, event, 'going', 'going')
+        answer(filler(), event, 'maybe', 'maybe')
+        return {'ev_rsvp_id': event.id, 'ev_rsvp_goer_uid': goer.id}
+
+    def part_full():
+        event = make_event(host, 'full house', day(7), capacity=1)
+        goer = filler()
+        answer(goer, event, 'going', 'going')
+        return {'ev_full_id': event.id, 'ev_full_goer_uid': goer.id}
+
+    def part_promoted_screen():
+        event = make_event(host, 'promoted screen', day(7), capacity=1)
+        leaver, second = filler(), filler()
+        answer(leaver, event, 'going', 'going')
+        answer(login_user, event, 'going', 'waitlist')
+        answer(second, event, 'going', 'waitlist')
+        answer(leaver, event, 'not_going', 'not_going')
+        run_events_job_twice(svc)
+        if rsvp_status(login_user, event) != 'going' or rsvp_status(second, event) != 'waitlist':
+            raise RuntimeError('the waitlist did not move up by one place')
+        notices = notice_ids(login_user, 'event_waitlist_promoted', event)
+        if len(notices) != 1:
+            raise RuntimeError(f'{len(notices)} promotion notices, not one')
+        return {'ev_promo_ui_id': event.id, 'ev_promo_ui_second_uid': second.id,
+                'ev_promo_ui_notice_id': notices[0]}
+
+    def part_promoted_api():
+        event = make_event(host, 'promoted api', day(7), capacity=1)
+        leaver = filler()
+        first, first_basic = api_user('pw1')
+        second, second_basic = api_user('pw2')
+        answer(leaver, event, 'going', 'going')
+        answer(first, event, 'going', 'waitlist')
+        answer(second, event, 'going', 'waitlist')
+        answer(leaver, event, 'not_going', 'not_going')
+        run_events_job_twice(svc)
+        if rsvp_status(first, event) != 'going' or rsvp_status(second, event) != 'waitlist':
+            raise RuntimeError('the waitlist did not move up by one place')
+        return {'ev_promo_id': event.id, 'ev_pw1_basic': first_basic, 'ev_pw2_basic': second_basic}
+
+    def part_cancel_screen():
+        event = make_event(login_user, 'cancel screen', day(5), country=EVENT_COUNTRY_CANCEL)
+        sibling = make_event(host, 'cancel sibling', day(5), country=EVENT_COUNTRY_CANCEL)
+        answer(filler(), event, 'going', 'going')
+        answer(filler(), event, 'maybe', 'maybe')
+        return {'ev_cancel_ui_id': event.id, 'ev_cancel_cty': EVENT_COUNTRY_CANCEL,
+                'ev_cancel_sibling_id': sibling.id}
+
+    def part_responders():
+        going, going_basic = api_user('pg')
+        maybe, maybe_basic = api_user('pm')
+        not_going, not_going_basic = api_user('pn')
+        waiting, waiting_basic = api_user('pw')
+        cancelled = make_event(host, 'cancelled by host', day(6), capacity=1)
+        edited = make_event(host, 'edited by host', day(6), capacity=1)
+        for event in (cancelled, edited):
+            answer(going, event, 'going', 'going')
+            answer(waiting, event, 'going', 'waitlist')
+            answer(maybe, event, 'maybe', 'maybe')
+            answer(not_going, event, 'not_going', 'not_going')
+        service.cancel_event(host, cancelled)
+        service.update_event(host, edited, {'title': named('edited by host, new title')})
+        return {'ev_cn_id': cancelled.id, 'ev_up_id': edited.id, 'ev_pg_basic': going_basic,
+                'ev_pm_basic': maybe_basic, 'ev_pn_basic': not_going_basic,
+                'ev_pw_basic': waiting_basic}
+
+    def part_edit_screen():
+        event = make_event(login_user, 'edit screen', day(6))
+        answer(filler(), event, 'going', 'going')
+        return {'ev_edit_ui_id': event.id}
+
+    def part_cohost():
+        event = make_event(host, 'cohost', day(6), cohosts=[login_user.username])
+        return {'ev_cohost_id': event.id}
+
+    def part_states():
+        ended = make_event(host, 'ended', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(ended, now - timedelta(hours=5))
+        with_end = make_event(host, 'ended by its end', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(with_end, now - timedelta(hours=1), now - timedelta(minutes=30))
+        live = make_event(host, 'live', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(live, now - timedelta(hours=1))
+        cancelled = make_event(host, 'cancelled', day(3))
+        service.cancel_event(host, cancelled)
+        run_events_job_twice(svc)
+        return {'ev_st_cty': EVENT_COUNTRY_STATES, 'ev_ended_id': ended.id, 'ev_ended_title': ended.title,
+                'ev_endexp_id': with_end.id,
+                'ev_live_id': live.id, 'ev_cancelled_id': cancelled.id}
+
+    def part_order():
+        soon = make_event(host, 'order soon', day(2), country=EVENT_COUNTRY_ORDER)
+        later = make_event(host, 'order later', day(5), country=EVENT_COUNTRY_ORDER)
+        over = make_event(host, 'order over', day(2), country=EVENT_COUNTRY_ORDER)
+        set_back(over, now - timedelta(hours=5))
+        answer(filler(), soon, 'going', 'going')
+        answer(filler(), soon, 'going', 'going')
+        answer(filler(), soon, 'maybe', 'maybe')
+        answer(filler(), soon, 'not_going', 'not_going')
+        return {'ev_ord_cty': EVENT_COUNTRY_ORDER, 'ev_ord_soon_id': soon.id,
+                'ev_ord_later_id': later.id, 'ev_ord_over_id': over.id}
+
+    def part_api_full():
+        event = make_event(host, 'api full', day(6), capacity=1)
+        answer(filler(), event, 'going', 'going')
+        return {'ev_apifull_id': event.id}
+
+    def part_reminders():
+        going, going_basic = api_user('rem')
+        maybe, maybe_basic = api_user('remm')
+        within = make_event(host, 'reminder soon', (now + timedelta(hours=3)).replace(second=0, microsecond=0))
+        beyond = make_event(host, 'reminder far', day(2))
+        answer(going, within, 'going', 'going')
+        answer(maybe, within, 'maybe', 'maybe')
+        answer(going, beyond, 'going', 'going')
+        run_events_job_twice(svc)
+        if len(notice_ids(going, 'event_reminder', within)) != 1:
+            raise RuntimeError('the going user did not get exactly one reminder')
+        return {'ev_rem24_id': within.id, 'ev_rem48_id': beyond.id, 'ev_rem_basic': going_basic,
+                'ev_remm_basic': maybe_basic}
+
+    def part_calendar():
+        month, day_of_month = EVENT_NO_HOLIDAY_MONTH_DAY
+        year = now.year if (now.month, now.day) < EVENT_NO_HOLIDAY_MONTH_DAY else now.year + 1
+        start = datetime(year, month, day_of_month, 10, 0)
+        event = make_event(host, 'calendar', start)
+        return {'ev_ics_id': event.id, 'ev_ics_when': when_text(start)}
+
+    def part_post_event():
+        start = day(4)
+        event = make_event(login_user, 'post event', start)
+        return {'ev_post_id': event.id, 'ev_post_title': event.title, 'ev_post_place': event.place,
+                'ev_post_when': when_text(start)}
+
+    def part_plain_post():
+        # Older than the login user's bookmark and Spanish posts (the seeds of other suites list those first
+        # on Explore and on the profile) and newer than their paging posts, so it stays on page 1 of the profile.
+        body = tagged_body(tag, 'plain post', nonce)
+        post = Post(body=body, author=login_user, timestamp=now - timedelta(minutes=PLAIN_POST_MINUTES_AGO))
+        db.session.add(post)
+        db.session.flush()
+        return {'ev_plain_post_id': post.id, 'ev_plain_post_body': body}
+
+    out = {'ev_login_user_id': login_user.id}
+    for part in (part_api, part_view, part_endcheck, part_country, part_going, part_rsvp, part_full,
+                 part_promoted_screen, part_promoted_api, part_cancel_screen, part_responders,
+                 part_edit_screen, part_cohost, part_states, part_order, part_api_full,
+                 part_reminders, part_calendar, part_post_event, part_plain_post):
+        try:
+            out.update(part())
+            db.session.commit()
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'{part.__name__} did not make its rows: {error!r}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
     run = slug(run_id)
     feed_post = tagged_body(tag, 'feed post', nonce)
     other_post = tagged_body(tag, 'other post', nonce)
-    message_body = tagged_body(tag, 'message', nonce)
 
     login_user = ensure_login_user(login_email)
     test_user, password = ensure_test_user()
@@ -1572,12 +2356,13 @@ def seed_rows(run_id, login_email):
         other,
         Post(body=feed_post, author=feed_author),
         Post(body=other_post, author=other),
-        Message(author=other, recipient=login_user, body=message_body),
     ])
     db.session.flush()
     test_user.follow(feed_author)
     first_use_ids = seed_first_use(run_id, run, nonce, login_user)
-    # What the app's own send_message route leaves behind, so the unread badge shows.
+    db.session.commit()
+    message_ids = seed_messages(run_id, run, nonce, login_user)
+    # What the messaging service leaves behind for a recipient, so the unread badge shows.
     login_user.add_notification('unread_message_count',
                                 login_user.unread_message_count())
     bookmark_ids = {}
@@ -1598,7 +2383,7 @@ def seed_rows(run_id, login_email):
         'test_feed_post': feed_post,
         'other_username': other_username,
         'other_post': other_post,
-        'message_body': message_body,
+        **message_ids,
         **bookmark_ids,
         **first_use_ids,
         **hiding_ids,
@@ -1623,7 +2408,9 @@ def main(args):
         out = seed_rows(run_id, login_email)
         out.update(seed_legacy_import(run_id))
         out.update(seed_moderation(run_id, login_email))
+        out.update(seed_ai_moderation(run_id))
         out.update(seed_direct_messages(run_id, login_email))
+        out.update(seed_events(run_id, login_email))
     sys.stdout.write(json.dumps(out) + '\n')
 
 

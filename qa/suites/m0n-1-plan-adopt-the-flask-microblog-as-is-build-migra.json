@@ -1,5 +1,5 @@
 {
-  "_about": "Epic suite for M0N-1 (adopt the Flask microblog as-is). Tags carry the cards that built each feature: M0N-4 (container, start path, seed data) and M0N-5 (run manifest, env). QA_SEED_CMD CONTRACT: the hook must print one JSON object with these single-line keys (read here as {{secret:QA_SEED_<KEY>}}): test_username and test_password = the documented seed test user (seed.py defaults testuser / testpass123), which must exist with a real password hash and follow a user; test_feed_post = body of a post written by a user that test user follows, unique per call; other_username = a user the QA_LOGIN_EMAIL session user does not follow yet, and other_post = that user's one post, unique per call; message_body = body of a private message from other_username already sent to the QA_LOGIN_EMAIL session user, unique per call. The hook must also create the QA_LOGIN_EMAIL user when missing, because the message is addressed to it. Session scenarios use QA_LOGIN_CMD; the password reset scenario asks for a reset for the QA_LOGIN_EMAIL account. AC-1.1 and AC-1.2 are listed under _untested: QA's own deploy builds the image, migrates the empty database and probes /auth/login before any scenario runs.",
+  "_about": "Epic suite for M0N-1 (adopt the Flask microblog as-is). Tags carry the cards that built each feature: M0N-4 (container, start path, seed data) and M0N-5 (run manifest, env). QA_SEED_CMD CONTRACT: the hook must print one JSON object with these single-line keys (read here as {{secret:QA_SEED_<KEY>}}): test_username and test_password = the documented seed test user (seed.py defaults testuser / testpass123), which must exist with a real password hash and follow a user; test_feed_post = body of a post written by a user that test user follows, unique per call; other_username = a user the QA_LOGIN_EMAIL session user does not follow yet, and other_post = that user's one post, unique per call; message_body = body of a direct message already sent to the QA_LOGIN_EMAIL session user and not yet read, unique per call, with message_id, message_conversation_id and message_sender_username naming it; the sender and message_target_username (a user with no conversation yet) follow the session user and are followed back, so their profiles show the Message button. The hook must also create the QA_LOGIN_EMAIL user when missing, because the message is addressed to it. Session scenarios use QA_LOGIN_CMD; the password reset scenario asks for a reset for the QA_LOGIN_EMAIL account. AC-1.1 and AC-1.2 are listed under _untested: QA's own deploy builds the image, migrates the empty database and probes /auth/login before any scenario runs.",
   "schema_version": "1.1.0",
   "run_id": "m0n-1-adopt-microblog",
   "config": {
@@ -738,7 +738,7 @@
       ]
     },
     {
-      "name": "A signed-in user sends a private message to another user",
+      "name": "A signed-in user sends a direct message to a user who follows them back",
       "tags": [
         "M0N-4",
         "AC-3",
@@ -749,27 +749,37 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the recipient's profile",
-          "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+          "intent": "open the profile of a user who follows the signed-in user and is followed back",
+          "url": "/user/{{secret:QA_SEED_MESSAGE_TARGET_USERNAME}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the profile offers Message, because the two follow each other",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-user"
+            }
+          }
         },
         {
           "kind": "action",
           "op": "click",
-          "intent": "open the message form",
+          "intent": "start the conversation with the Message button",
           "target": {
-            "by": "role",
-            "role": "link",
-            "name": "Send private message",
-            "exact": true
+            "by": "testid",
+            "name": "message-user"
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the message form for that recipient opened",
+          "intent": "the conversation page opened",
           "expected": {
             "kind": "url_contains",
-            "url": "/send_message/{{secret:QA_SEED_OTHER_USERNAME}}"
+            "url": "/messages/"
           }
         },
         {
@@ -777,9 +787,8 @@
           "op": "fill",
           "intent": "write a message tagged with our run",
           "target": {
-            "by": "label",
-            "name": "Message",
-            "exact": true
+            "by": "testid",
+            "name": "message-compose"
           },
           "value": "QA message {{run_id}}"
         },
@@ -788,45 +797,63 @@
           "op": "click",
           "intent": "send the message",
           "target": {
-            "by": "role",
-            "role": "button",
-            "name": "Submit",
-            "exact": true
+            "by": "testid",
+            "name": "message-send"
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "sending returns to the recipient's profile",
+          "intent": "the sent message is in the thread, tagged with our run",
           "expected": {
-            "kind": "url_contains",
-            "url": "/user/{{secret:QA_SEED_OTHER_USERNAME}}"
+            "kind": "text_present",
+            "text": "QA message {{run_id}}"
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the app confirms the message was stored and sent",
+          "intent": "the send raised no error",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "message-error"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation is listed on Messages, which lists only a conversation that holds a message",
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "Your message has been sent."
+              "by": "role",
+              "role": "link",
+              "name": "{{secret:QA_SEED_MESSAGE_TARGET_USERNAME}}",
+              "exact": true
             }
           }
         },
         {
           "kind": "action",
           "op": "api",
-          "intent": "read back the recipient's profile page, where the send returned",
+          "intent": "read back the Messages page that lists the conversation",
           "method": "GET",
-          "api_path": "/user/{{secret:QA_SEED_OTHER_USERNAME}}",
+          "api_path": "/messages",
           "status": 200
         }
       ]
     },
     {
-      "name": "A signed-in user sees a received private message on their Messages page",
+      "name": "A signed-in user sees a received direct message on their Messages page and its unread count drops once they open it",
       "tags": [
         "M0N-4",
         "AC-3",
@@ -841,22 +868,9 @@
           "url": "/"
         },
         {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "precondition: the navigation offers Messages",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "role",
-              "role": "link",
-              "name": "Messages"
-            }
-          }
-        },
-        {
           "kind": "action",
           "op": "click",
-          "intent": "open the Messages page",
+          "intent": "open the Messages page from the navigation bar",
           "target": {
             "by": "role",
             "role": "link",
@@ -875,26 +889,74 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the Messages heading is shown",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "role",
-              "role": "heading",
-              "name": "Messages",
-              "exact": true
-            }
-          }
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
           "intent": "the message another user sent is listed",
           "expected": {
             "kind": "visible",
             "target": {
               "by": "text",
               "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation shows an unread count",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the conversation with the sender",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_MESSAGE_SENDER_USERNAME}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the conversation opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/messages/{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the received message is in the thread",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "message-body-{{secret:QA_SEED_MESSAGE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Messages page again",
+          "url": "/messages"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unread count of that conversation dropped once it was opened",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "conversation-unread-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
             }
           }
         },
@@ -912,7 +974,7 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the unread message counter the seed and the Messages page maintain is stored for the user",
+          "intent": "the unread message counter the messaging service maintains is stored for the user",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "first_notification",

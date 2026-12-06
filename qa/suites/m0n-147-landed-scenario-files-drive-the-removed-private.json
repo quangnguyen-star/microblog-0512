@@ -1,0 +1,24 @@
+{
+  "_about": "QA suite for epic M0N-147 (Landed scenario files drive the removed private messages screens: update them and their seed rows). The epic delivers none of the direct messages acceptance criteria and changes no app code: it repairs four already-landed QA suites and the QA seed hook so they drive the direct messages UI (M0N-82) instead of the legacy private messages page and the 'Send private message' link. Every piece it changed is a QA artifact (suite JSON, or the seed script QA_SEED_CMD runs), so no route, screen or API of the running app reaches it and there is nothing for a browser or api step to test. The repaired scenarios are run by QA as part of their own suites (m0n-1, m0n-8, m0n-17, m0n-23), tagged with the cards that built each feature, and they already drive the direct messages screens and read the stored result back; a scenario here would repeat them and would not fail if one of those edits were wrong. The direct messages journeys themselves are tested by qa/suites/m0n-67-plan-direct-messages.json. QA skips the epic with the reasons under _untested.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-147-landed-scenario-files",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-147-landed-scenario-files",
+    "email": "qa+m0n-147-landed-scenario-files@example.com",
+    "tag": "QA RUN m0n-147-landed-scenario-files"
+  },
+  "_untested": {
+    "bin/qa-seed.py": "The seed script QA_SEED_CMD runs before the tests, outside the app: the legacy Message rows are replaced by direct message conversations made through the messaging service between users who follow each other, and it prints the message_* ids the repaired scenarios read. It is not a route or screen of the app, and no api step can call it. Its output is exercised by every repaired scenario that reads a {{secret:QA_SEED_MESSAGE_*}} id, so a broken seed fails those scenarios in their own suites.",
+    "qa/suites/m0n-1-plan-*.json (adopt the Flask microblog as it is)": "A QA suite file, not part of the app. Two scenarios were rewritten to the direct messages UI (send a message to a mutual follower; see a received message and its unread count drop). QA runs them as part of that suite, so a second copy here would add nothing.",
+    "qa/suites/m0n-8-plan-post-bookmarks-web-json-api.json": "A QA suite file, not part of the app. Two scenarios were rewritten to the direct messages UI (send a message to a mutual follower; see a received message and its unread count drop). QA runs them as part of that suite, so a second copy here would add nothing.",
+    "qa/suites/m0n-17-plan-first-use-fixes-for-the-microblog-5-reports.json": "A QA suite file, not part of the app. The Messages pager scenario now seeds direct message conversations and uses the Older messages / Newer messages wording of the new page. QA runs it as part of that suite, so a second copy here would add nothing.",
+    "qa/suites/m0n-23-plan-admin-role-and-hiding-posts-web-json-api.json": "A QA suite file, not part of the app. Three scenarios were repaired: the two direct messages scenarios, and the one that referenced the removed 'Send private message' link. QA runs them as part of that suite, so a second copy here would add nothing."
+  },
+  "scenarios": []
+}

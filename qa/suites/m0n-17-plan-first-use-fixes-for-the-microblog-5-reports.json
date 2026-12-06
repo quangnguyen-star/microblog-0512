@@ -1,5 +1,5 @@
 {
-  "_about": "QA suite for the first-use fixes epic (M0N-17), written from the frozen contract of its cards (M0N-19 translate, M0N-20 paging and search, M0N-21 username check, M0N-22 password reset). Starting data comes from bin/qa-seed (the fu_* ids): a pager author with two pages of posts the login user follows and gets messages from, a Spanish post of the login user, an author with no posts, a taken username, a fresh and an expired reset token of a reset user, and a fresh token of a second reset user for the signed-in link scenario. A page past the end of Home, Explore, a profile and Messages is read back with api steps, which do not follow redirects, so a 302 pins the redirect; the frozen paging list does not name search, so its far page is only opened in the browser. Assumptions about the QA app: MS_TRANSLATOR_KEY is unset (.env.example leaves it empty) and there is no Elasticsearch, so a search never returns a post and the search-results paging is checked on the empty list only. Scenarios run one at a time (parallelism 1) and the last one changes the QA login user's username and puts it back, so it stays last.",
+  "_about": "QA suite for the first-use fixes epic (M0N-17), written from the frozen contract of its cards (M0N-19 translate, M0N-20 paging and search, M0N-21 username check, M0N-22 password reset). Starting data comes from bin/qa-seed (the fu_* ids): a pager author with two pages of posts the login user follows, a Messages list of two pages of conversations (message_oldest_conversation_id is the last one, message_conversation_id the newest), a Spanish post of the login user, an author with no posts, a taken username, a fresh and an expired reset token of a reset user, and a fresh token of a second reset user for the signed-in link scenario. A page past the end of Home, Explore, a profile and Messages is read back with api steps, which do not follow redirects, so a 302 pins the redirect; the frozen paging list does not name search, so its far page is only opened in the browser. Assumptions about the QA app: MS_TRANSLATOR_KEY is unset (.env.example leaves it empty) and there is no Elasticsearch, so a search never returns a post and the search-results paging is checked on the empty list only. Scenarios run one at a time (parallelism 1) and the last one changes the QA login user's username and puts it back, so it stays last.",
   "schema_version": "1.1.0",
   "run_id": "m0n-17-first-use-fixes",
   "config": {
@@ -654,12 +654,12 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the newest message is on the first page",
+          "intent": "the newest conversation is on the first page",
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
             }
           }
         },
@@ -672,25 +672,58 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the page shows messages instead of an empty page",
+          "intent": "the user landed on the last page, page 2",
+          "expected": {
+            "kind": "url_contains",
+            "url": "page=2"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the last page shows the oldest conversation",
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "said",
-              "nth": 0
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_MESSAGE_OLDEST_CONVERSATION_ID}}"
             }
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the page is the last one: the newest message is not on it",
+          "intent": "the page is the last one: the newest conversation is not on it",
           "expected": {
             "kind": "hidden",
             "target": {
-              "by": "text",
-              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+              "by": "testid",
+              "name": "conversation-row-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the Newer messages link",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "Newer messages",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first page has an Older messages link: the Newer messages link worked",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Older messages",
+              "exact": true
             }
           }
         },
