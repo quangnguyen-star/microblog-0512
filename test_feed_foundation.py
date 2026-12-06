@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from app import create_app, db
 from app.feed import FeedError
 from app.feed.serialize import post_dict, post_dicts, post_page
-from app.feed.signals import SIGNAL_KINDS, record_signal
+from app.feed.signals import SIGNAL_KINDS
 from app.feed.visibility import feed_filter
 from app.models import (
     Affinity, Agent, AgentDraft, Article, ArticleRevision, CtaDomain, Digest,
@@ -935,18 +935,18 @@ class SeamTests(unittest.TestCase):
     def test_stub_functions_raise_not_implemented(self):
         from app.agents.drafting import agents_tick
         from app.digest.jobs import digest_tick
-        from app.feed.for_you import for_you_job
-        calls = [for_you_job, digest_tick, agents_tick]
+        calls = [digest_tick, agents_tick]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
 
-    def test_the_scheduler_start_and_the_signal_are_harmless_no_ops(self):
+    def test_the_scheduler_start_is_a_harmless_no_op(self):
         from app import jobs
         self.assertIsNone(jobs.start_job_scheduler(create_app(TestConfig)))
+
+    def test_the_signal_kinds_are_frozen(self):
         self.assertEqual(SIGNAL_KINDS, ('follow_author', 'like', 'bookmark',
                                         'show_less', 'follow_tag'))
-        self.assertIsNone(record_signal(1, 'like', post=None, tag_ids=(2,)))
 
     def test_create_app_starts_the_job_scheduler(self):
         with mock.patch('app.jobs.start_job_scheduler') as start:
