@@ -23,7 +23,8 @@ This section describes how this copy of Microblog is built, started and configur
 | `MS_TRANSLATOR_KEY` | Microsoft Translator key for the Translate link. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Google Gemini key and model name (`gemini-flash-latest` when empty) for the post improver. The feature is off without the key. |
 | `GIPHY_API_KEY` | Giphy key for the GIF picker. The feature is off without it. |
-| `GEMINI_API_URL`, `GIPHY_API_URL`, `NAGER_API_URL` | Optional overrides of the upstream base URLs, so a test or stub can stand in. |
+| `GEMINI_API_URL`, `GIPHY_API_URL`, `NAGER_API_URL`, `NAGER_HOLIDAYS_URL` | Optional overrides of the upstream base URLs, so a test or stub can stand in. `NAGER_HOLIDAYS_URL` defaults to `https://date.nager.at/api/v3/PublicHolidays`, and the app appends `/<year>/<country code>`. |
+| `EVENTS_JOB_SECONDS` | Seconds between runs of the events background job. Defaults to 300. |
 | `LOG_TO_STDOUT` | Any value logs to stdout instead of a file. |
 | `SEED_TEST_USER`, `SEED_USERNAME`, `SEED_EMAIL`, `SEED_PASSWORD` | Test-user seeding, described below. |
 
@@ -84,6 +85,7 @@ The browser needs outbound internet access. The pages load Bootstrap and moment.
 - Improve with AI needs `GEMINI_API_KEY`. Without it, and whenever the Gemini call fails, `POST /ai/improve` answers 503 and the post box shows "AI help is unavailable right now".
 - The GIF picker needs `GIPHY_API_KEY`. Without it, and for a minute after Giphy answers 429, `GET /gifs/search` answers 503 and the picker shows "GIFs unavailable right now". A chosen GIF is loaded from Giphy by the browser, so it needs the outbound internet access described above.
 - The profile country list comes from Nager.Date (`NAGER_API_URL`) and needs no key. When it cannot be fetched and no copy is cached, the edit-profile page shows "Country list unavailable right now" and the saved country is kept.
+- Event times are UTC. Holiday warnings need Nager.Date (`NAGER_HOLIDAYS_URL`) and are simply absent when it does not answer: after a failed call the app leaves it alone for a minute.
 - The app starts and runs with any or all of these keys unset: each feature is simply off, and nothing else changes.
 - The country list and the GIF results are cached in memory, per process. Run one gunicorn process (the start commands use one worker with 16 threads and a 120 second timeout, so a slow Gemini call does not hit the default 30 second limit), because every extra process or replica makes its own upstream calls.
 - Run a single replica. The migration and the seed step at boot are not locked, so two instances starting together can collide.

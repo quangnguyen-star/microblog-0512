@@ -98,6 +98,8 @@ def create_app(config_class=None):
 
     from app.moderation.sweep import start_scheduler
     start_scheduler(app)
+    from app.events.jobs import start_events_scheduler
+    start_events_scheduler(app)
 
     return app
 

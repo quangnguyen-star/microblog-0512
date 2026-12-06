@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "bootstrap_wtf.html" as wtf %}
+
+{% block content %}
+    <h1>{{ _('Edit event') if event else _('New event') }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="event-form-error">{{ error }}</div>
+    {% endif %}
+    <form action="{{ form_url }}" method="post" novalidate data-testid="event-form">
+        {{ form.hidden_tag() }}
+        {{ wtf.form_field(form.title, true) }}
+        <div class="mb-3">
+            {{ form.description.label(class='form-label') }}
+            {{ form.description(class='form-control', rows=4, maxlength=description_max) }}
+        </div>
+        {{ wtf.form_field(form.date) }}
+        {{ wtf.form_field(form.start_time) }}
+        {{ wtf.form_field(form.end_time) }}
+        {{ wtf.form_field(form.place) }}
+        {% if countries_unavailable %}
+        <p class="text-body-secondary" data-testid="country-unavailable">{{ _('Country list unavailable right now') }}</p>
+        {% else %}
+        {{ wtf.form_field(form.country) }}
+        {% endif %}
+        <div id="event-holiday-slot" role="status" data-url="{{ url_for('main.event_holiday') }}" data-country="{{ fixed_country or '' }}">
+            {% if holiday %}
+            <p class="alert alert-warning" data-testid="event-holiday">{{ holiday }}</p>
+            {% endif %}
+        </div>
+        {{ wtf.form_field(form.capacity) }}
+        {% if 'cohosts' in form %}
+        <div class="mb-3">
+            {{ form.cohosts.label(class='form-label') }}
+            {{ form.cohosts(class='form-control', **{'aria-describedby': 'cohosts-help'}) }}
+            <div class="form-text" id="cohosts-help">{{ _('Usernames separated by commas, at most %(max)d.', max=max_cohosts) }}</div>
+        </div>
+        {% endif %}
+        {% if event is none or event.status == 'draft' %}
+        <button type="submit" name="action" value="draft" class="btn btn-outline-primary" data-testid="event-save-draft">{{ _('Save draft') }}</button>
+        <button type="submit" name="action" value="publish" class="btn btn-primary" data-testid="event-publish">{{ _('Publish event') }}</button>
+        {% else %}
+        <button type="submit" name="action" value="save" class="btn btn-primary" data-testid="event-save">{{ _('Save changes') }}</button>
+        {% endif %}
+        <a class="btn btn-link" href="{{ cancel_url }}">{{ _('Cancel') }}</a>
+    </form>
+    <script src="{{ url_for('static', filename='event_holiday.js') }}" defer></script>
+{% endblock %}

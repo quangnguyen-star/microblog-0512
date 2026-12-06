@@ -23,6 +23,15 @@
             {% include '_ai_improve.html' %}
             {% include '_gif_picker.html' %}
         </div>
+        {%- if form.event_id.choices|length > 1 %}
+        <div class="mb-3">
+            {{ form.event_id.label(class='form-label') }}
+            {{ form.event_id(class='form-select' + (' is-invalid' if form.event_id.errors else ''), **{'data-testid': 'post-event-select'}) }}
+        </div>
+        {%- endif %}
+        {%- for error in form.event_id.errors %}
+        <div class="text-danger small mb-3" role="alert" data-testid="post-event-error">{{ error }}</div>
+        {%- endfor %}
         {{ form.submit(class='btn btn-primary mb-3') }}
     </form>
     {% elif posting_blocked %}

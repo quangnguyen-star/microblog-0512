@@ -10,6 +10,9 @@
                 <span class="badge text-bg-primary" data-testid="notice-new-{{ notice.id }}">{{ _('New') }}</span>
                 {% endif %}
                 {{ notice.text }}
+                {% if notice.event_url %}
+                <a href="{{ notice.event_url }}" data-testid="notice-event-link-{{ notice.id }}">{{ _('View event') }}</a>
+                {% endif %}
                 <small class="text-body-secondary d-block">{{ moment(notice.created_at).fromNow() }}</small>
             </li>
             {% endfor %}

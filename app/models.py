@@ -14,6 +14,7 @@ import redis
 import rq
 from app import db, login
 from app.moderation import utcnow
+from app.events.rules import PLACE_MAX, TITLE_MAX
 from app.moderation.rules import (
     APPEAL_NOTE_MAX, AUDIT_ACTIONS, NOTICE_KINDS, REPORT_NOTE_MAX)
 from app.search import add_to_index, remove_from_index, query_index
@@ -97,6 +98,15 @@ followers = sa.Table(
     sa.Column('follower_id', sa.Integer, sa.ForeignKey('user.id'),
               primary_key=True),
     sa.Column('followed_id', sa.Integer, sa.ForeignKey('user.id'),
+              primary_key=True)
+)
+
+event_cohost = sa.Table(
+    'event_cohost',
+    db.metadata,
+    sa.Column('event_id', sa.Integer, sa.ForeignKey('event.id'),
+              primary_key=True),
+    sa.Column('user_id', sa.Integer, sa.ForeignKey('user.id'),
               primary_key=True)
 )
 
@@ -376,10 +386,14 @@ class Post(SearchableMixin, db.Model):
     removal_decision_id: so.Mapped[Optional[int]] = so.mapped_column(
         sa.ForeignKey('decision.id', use_alter=True,
                       name='fk_post_removal_decision_id_decision'))
+    event_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('event.id', name='fk_post_event_id_event',
+                      ondelete='SET NULL'))
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
     removal_decision: so.Mapped[Optional['Decision']] = so.relationship(
         foreign_keys=[removal_decision_id], post_update=True)
+    event: so.Mapped[Optional['Event']] = so.relationship()
 
     @classmethod
     def visible_to(cls, viewer):
@@ -620,6 +634,58 @@ class AuditLog(db.Model):
             entry.target_id = target.id
         db.session.add(entry)
         return entry
+
+
+class Event(db.Model):
+    __table_args__ = (
+        sa.Index('ix_event_status_starts_at', 'status', 'starts_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    creator_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id),
+                                                  index=True)
+    title: so.Mapped[str] = so.mapped_column(sa.String(TITLE_MAX))
+    description: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    place: so.Mapped[str] = so.mapped_column(sa.String(PLACE_MAX))
+    country: so.Mapped[Optional[str]] = so.mapped_column(sa.String(2))
+    starts_at: so.Mapped[datetime] = so.mapped_column(index=True)
+    ends_at: so.Mapped[datetime]
+    end_explicit: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    capacity: so.Mapped[Optional[int]]
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='draft', server_default='draft')
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow)
+    cancelled_at: so.Mapped[Optional[datetime]]
+
+    creator: so.Mapped[User] = so.relationship()
+    cohosts: so.Mapped[list[User]] = so.relationship(secondary=event_cohost)
+    rsvps: so.Mapped[list['EventRsvp']] = so.relationship(
+        back_populates='event')
+
+    def __repr__(self):
+        return '<Event {}>'.format(self.title)
+
+
+class EventRsvp(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('event_id', 'user_id',
+                            name='uq_event_rsvp_event_id_user_id'),
+        sa.Index('ix_event_rsvp_event_id_status', 'event_id', 'status'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    event_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Event.id))
+    user_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    status: so.Mapped[str] = so.mapped_column(sa.String(10))
+    queued_at: so.Mapped[Optional[datetime]]
+    reminded_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow)
+
+    event: so.Mapped[Event] = so.relationship(back_populates='rsvps')
+    user: so.Mapped[User] = so.relationship()
 
 
 def refuse_audit_log_change(mapper, connection, target):

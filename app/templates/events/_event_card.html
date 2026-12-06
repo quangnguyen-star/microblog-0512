@@ -1,0 +1,18 @@
+{% if post.event %}
+{% set linked_event = post.event %}
+{% set linked_status = effective_status(linked_event) %}
+<div class="card card-body mt-2 py-2" data-testid="event-card-post-{{ post.id }}">
+    <div>
+        <a href="{{ url_for('main.event_page', event_id=linked_event.id) }}" class="fw-semibold">{{ linked_event.title }}</a>
+        {% if linked_status == 'cancelled' %}
+        <span class="badge text-bg-danger ms-1" data-testid="event-card-badge-{{ post.id }}">{{ _('Cancelled') }}</span>
+        {% elif linked_status == 'ended' %}
+        <span class="badge text-bg-secondary ms-1" data-testid="event-card-badge-{{ post.id }}">{{ _('Ended') }}</span>
+        {% endif %}
+    </div>
+    <div class="small text-body-secondary">{{ linked_event.starts_at.strftime('%Y-%m-%d %H:%M') }} UTC</div>
+    {% if linked_event.place %}
+    <div class="small text-body-secondary">{{ linked_event.place }}</div>
+    {% endif %}
+</div>
+{% endif %}

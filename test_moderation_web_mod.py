@@ -555,6 +555,7 @@ class NavCase(ModerationWebCase):
                 'users': url_for('main.user_list'),
                 'audit': url_for('main.audit_log'),
                 'notifications': url_for('main.notices'),
+                'events': url_for('main.events'),
             }
 
     def testids(self, html):
@@ -571,17 +572,18 @@ class NavCase(ModerationWebCase):
 
     def test_a_plain_user_sees_transparency_and_notifications(self):
         found = self.testids(self.get_html('pat', '/index'))
-        self.assertEqual(sorted(found),
-                         ['nav-notifications', 'nav-transparency'])
+        self.assertEqual(sorted(found), ['nav-events', 'nav-notifications',
+                                         'nav-transparency'])
         urls = self.urls()
         self.assertEqual(found['nav-notifications'],
                          ('Notifications', urls['notifications']))
         self.assertEqual(found['nav-transparency'],
                          ('Transparency', urls['transparency']))
+        self.assertEqual(found['nav-events'], ('Events', urls['events']))
 
     def test_a_moderator_also_sees_moderation(self):
         found = self.testids(self.get_html('mona', '/index'))
-        self.assertEqual(sorted(found), ['nav-moderation',
+        self.assertEqual(sorted(found), ['nav-events', 'nav-moderation',
                                          'nav-notifications',
                                          'nav-transparency'])
         self.assertEqual(found['nav-moderation'],
@@ -590,8 +592,8 @@ class NavCase(ModerationWebCase):
     def test_an_admin_sees_every_link(self):
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-audit', 'nav-moderation', 'nav-notifications',
-            'nav-transparency', 'nav-users'])
+            'nav-audit', 'nav-events', 'nav-moderation',
+            'nav-notifications', 'nav-transparency', 'nav-users'])
         urls = self.urls()
         self.assertEqual(found['nav-users'], ('Users', urls['users']))
         self.assertEqual(found['nav-audit'], ('Audit log', urls['audit']))

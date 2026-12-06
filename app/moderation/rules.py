@@ -21,7 +21,9 @@ WARN_WINDOW_DAYS = 30
 BLOCK_DAYS = 7
 
 # The data a notice carries: post_removed has {reason, note}, posting_blocked
-# has {until} as a naive-UTC isoformat string, every other kind has {}.
+# has {until} as a naive-UTC isoformat string, the event kinds have
+# {event_id, title, starts_at} with starts_at as a naive-UTC isoformat string,
+# every other kind has {}.
 NOTICE_KINDS = (
     'post_removed',
     'post_restored',
@@ -32,6 +34,10 @@ NOTICE_KINDS = (
     'report_actioned',
     'report_dismissed',
     'report_overdue',
+    'event_reminder',
+    'event_cancelled',
+    'event_updated',
+    'event_waitlist_promoted',
 )
 
 AUDIT_ACTIONS = (

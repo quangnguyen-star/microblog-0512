@@ -20,6 +20,7 @@ PREVIOUS_HEAD = '5d2f8a1c9e47'
 ADMIN_HEAD = 'a7c3e91d4b06'
 COUNTRY_GIF_HEAD = 'd3f1a8b25c70'
 MODERATION_HEAD = 'b4e7c1d92f58'
+EVENTS_HEAD = 'c2f6a9d83e15'
 
 
 class TestConfig(Config):
@@ -298,7 +299,9 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [MODERATION_HEAD])
+        self.assertEqual(script.get_heads(), [EVENTS_HEAD])
+        self.assertEqual(script.get_revision(EVENTS_HEAD).down_revision,
+                         MODERATION_HEAD)
         self.assertEqual(
             script.get_revision(MODERATION_HEAD).down_revision,
             COUNTRY_GIF_HEAD)
