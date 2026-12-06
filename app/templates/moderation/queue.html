@@ -2,11 +2,11 @@
 
 {% block content %}
     <h1>{{ _('Moderation') }}</h1>
-    {% if rows %}
     <nav class="mb-3" aria-label="{{ _('Sort the queue') }}">
         <a class="btn btn-sm btn-outline-secondary{% if sort == 'score' %} active{% endif %}" href="{{ url_for('main.moderation_queue', sort='score') }}" data-testid="queue-sort-score"{% if sort == 'score' %} aria-current="true"{% endif %}>{{ _('Sort by highest score') }}</a>
         <a class="btn btn-sm btn-outline-secondary{% if sort != 'score' %} active{% endif %}" href="{{ url_for('main.moderation_queue') }}" data-testid="queue-sort-age"{% if sort != 'score' %} aria-current="true"{% endif %}>{{ _('Sort by age') }}</a>
     </nav>
+    {% if rows %}
     <div class="table-responsive">
         <table class="table align-middle">
             <thead>

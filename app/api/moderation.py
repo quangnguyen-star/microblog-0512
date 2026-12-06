@@ -10,7 +10,7 @@ from app.api.bookmarks import MAX_POST_ID, get_post_or_404
 from app.models import Appeal, Report
 from app.moderation import ModerationError
 from app.moderation.appeals import decide_appeal, reviewable_appeals
-from app.moderation.decisions import decide_reports
+from app.moderation.decisions import check_can_decide, decide_reports
 from app.moderation.reports import queue_rows
 from app.moderation.scores import score_for_post, score_view
 from app.pagination import requested_page
@@ -110,8 +110,9 @@ def get_moderation_queue():
 @bp.route('/moderation/scores/<int:post_id>', methods=['GET'])
 @token_auth.login_required
 def get_moderation_score(post_id):
-    require_moderator()
+    moderator = require_moderator()
     post = get_post_or_404(post_id)
+    check_can_decide(moderator, post)
     return {'post_id': post.id, **score_view(score_for_post(post.id))}
 
 

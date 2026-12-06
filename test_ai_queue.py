@@ -78,6 +78,13 @@ def opening_tag(html, tag, testid):
     return match.group(0) if match else None
 
 
+def rationale_wrapper(html, criterion):
+    match = re.search(
+        r'<div[^>]*class="ai-rationale[^"]*"[^>]*data-criterion="%s"[^>]*>'
+        % re.escape(criterion), html)
+    return match.group(0) if match else None
+
+
 def plain_text(html, testid):
     match = re.search(
         r'data-testid="%s"[^>]*>(.*?)</p>' % re.escape(testid), html, re.S)
@@ -127,7 +134,7 @@ class Seeds:
         return user.id
 
     def reported_post(self, body='a reported post', hours_old=1,
-                      author='author', reports=1):
+                      author='author', reports=1, escalated=False):
         post = Post(body=body, user_id=self.ids[author])
         db.session.add(post)
         db.session.commit()
@@ -135,7 +142,8 @@ class Seeds:
             db.session.add(Report(
                 post_id=post.id, reporter_id=self.new_reporter(),
                 reason='spam',
-                created_at=utcnow() - timedelta(hours=hours_old)))
+                created_at=utcnow() - timedelta(hours=hours_old),
+                escalated_at=utcnow() if escalated else None))
         db.session.commit()
         return post.id
 
@@ -347,22 +355,32 @@ class QueueAiCase(ServiceCase):
         self.assertEqual(set(spy.call_args.args[0]),
                          {row.post.id for row in rows})
 
-    def test_no_query_is_made_per_row(self):
-        self.key_set()
-        for _ in range(5):
-            self.add_score(self.reported_post(), criteria_of(1))
+    def queue_statements(self):
+        """Every statement one queue_rows call sends, from a session with
+        nothing loaded."""
         statements = []
 
         def record(conn, cursor, statement, parameters, context, many):
             statements.append(statement)
 
+        db.session.expire_all()
         sa.event.listen(db.engine, 'before_cursor_execute', record)
         try:
             queue_rows(self.moderator)
         finally:
             sa.event.remove(db.engine, 'before_cursor_execute', record)
+        return statements
+
+    def test_no_query_is_made_per_row(self):
+        self.key_set()
+        self.add_score(self.reported_post(), criteria_of(1))
+        one_row = self.queue_statements()
+        for _ in range(4):
+            self.add_score(self.reported_post(), criteria_of(1))
+        five_rows = self.queue_statements()
+        self.assertEqual(len(five_rows), len(one_row))
         self.assertEqual(
-            sum('moderation_score' in statement for statement in statements),
+            sum('moderation_score' in statement for statement in five_rows),
             1)
 
     def test_the_newest_rubric_version_is_the_one_shown(self):
@@ -673,11 +691,17 @@ class QueuePageCase(WebCase):
                          'Review')
         self.assertIn('/moderation/post/%d' % post_id, html)
 
-    def test_an_empty_queue_has_no_sort_links(self):
+    def test_an_empty_queue_still_has_the_sort_links(self):
         html = self.page('/moderation')
         self.assertEqual(testid_text(html, 'queue-empty'),
                          'No reported posts.')
-        self.assertNotIn('queue-sort-score', html)
+        self.assertEqual(testid_text(html, 'queue-sort-score'),
+                         'Sort by highest score')
+        self.assertEqual(testid_text(html, 'queue-sort-age'), 'Sort by age')
+        self.assertIn('href="/moderation?sort=score"',
+                      opening_tag(html, 'a', 'queue-sort-score'))
+        self.assertIn('href="/moderation"',
+                      opening_tag(html, 'a', 'queue-sort-age'))
 
     def test_the_two_sort_links_are_there(self):
         self.reported()
@@ -685,8 +709,10 @@ class QueuePageCase(WebCase):
         self.assertEqual(testid_text(html, 'queue-sort-score'),
                          'Sort by highest score')
         self.assertEqual(testid_text(html, 'queue-sort-age'), 'Sort by age')
-        self.assertIn('href="/moderation?sort=score"', html)
-        self.assertIn('href="/moderation"', html)
+        self.assertIn('href="/moderation?sort=score"',
+                      opening_tag(html, 'a', 'queue-sort-score'))
+        self.assertIn('href="/moderation"',
+                      opening_tag(html, 'a', 'queue-sort-age'))
 
     def test_the_sort_links_say_which_order_is_on(self):
         self.reported()
@@ -813,8 +839,11 @@ class QueuePageCase(WebCase):
         self.assertIsNone(
             testid_text(html, 'ai-rationale-%d-harassment' % post_id))
         for name in ('spam', 'false_information'):
-            testid = 'ai-rationale-%d-%s' % (post_id, name)
-            self.assertNotIn('hidden', opening_tag(html, 'p', testid))
+            with self.subTest(criterion=name):
+                wrapper = rationale_wrapper(html, name)
+                self.assertIsNotNone(wrapper)
+                self.assertNotIn('hidden', wrapper)
+        self.assertIsNone(rationale_wrapper(html, 'harassment'))
 
     def test_a_script_in_a_rationale_or_a_post_is_shown_as_text(self):
         self.app.config['GEMINI_API_KEY'] = FAKE_KEY
@@ -1075,13 +1104,64 @@ class ScoreApiCase(WebCase):
             self.assertIsNone(criterion['score'])
 
     def test_an_unknown_post_is_404(self):
-        for post_id in (999999, 0, 2 ** 63):
+        for post_id in (999999, 0, 2 ** 63, 2 ** 63 - 1):
             with self.subTest(post=post_id):
                 self.assertEqual(self.score(post_id).status_code, 404)
 
     def test_an_admin_may_read_it(self):
         post_id = self.reported()
         self.assertEqual(self.score(post_id, 'admin').status_code, 200)
+
+    def test_a_moderator_may_not_read_the_score_of_their_own_post(self):
+        self.app.config['GEMINI_API_KEY'] = FAKE_KEY
+        post_id = self.reported(author='moderator')
+        self.scored(post_id, criteria_of(0, spam=scored(3)))
+        response = self.score(post_id)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn('criteria', response.get_json())
+
+    def test_an_admin_may_not_read_the_score_of_their_own_post(self):
+        post_id = self.reported(author='admin')
+        self.assertEqual(self.score(post_id, 'admin').status_code, 403)
+
+    def test_an_escalated_post_is_for_an_admin_only(self):
+        self.app.config['GEMINI_API_KEY'] = FAKE_KEY
+        post_id = self.reported(escalated=True)
+        self.scored(post_id, criteria_of(0, spam=scored(3)))
+        response = self.score(post_id)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn('criteria', response.get_json())
+        response = self.score(post_id, 'admin')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['suggestion'], 'remove')
+
+    def test_it_answers_as_the_decision_page_does(self):
+        posts = {
+            'plain': self.reported(),
+            'moderators': self.reported(author='moderator'),
+            'admins': self.reported(author='admin'),
+            'escalated': self.reported(escalated=True)}
+        for user in ('moderator', 'admin'):
+            for name, post_id in posts.items():
+                with self.subTest(user=user, post=name):
+                    page = self.client_of(user).get(
+                        '/moderation/post/%d' % post_id)
+                    self.assertEqual(self.score(post_id, user).status_code,
+                                     page.status_code)
+
+    def test_it_refuses_what_the_queue_hides_and_reads_what_it_lists(self):
+        listed = self.reported()
+        own = self.reported(author='moderator')
+        escalated = self.reported(escalated=True)
+        for user, shown in (('moderator', {listed}),
+                            ('admin', {listed, own, escalated})):
+            items = self.api('/api/moderation/queue', user).get_json()['items']
+            self.assertEqual({item['post_id'] for item in items}, shown)
+            for post_id in (listed, own, escalated):
+                with self.subTest(user=user, post=post_id):
+                    self.assertEqual(
+                        self.score(post_id, user).status_code,
+                        200 if post_id in shown else 403)
 
     def test_a_non_moderator_gets_403(self):
         post_id = self.reported()
