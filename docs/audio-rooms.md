@@ -1,6 +1,6 @@
 # Audio rooms
 
-A signed-in user can host a live audio room: schedule it for later or start it at once, put speakers and co-hosts on stage, and let listeners raise a hand to ask to speak. The core lives in `app/rooms/`: `rules.py` holds the limits and the state table, `service.py` the services, and `jobs.py` the `rooms_tick` job. The JSON API (`app/api/audio_rooms.py`) is a thin caller of the services, which raise `RoomError(status, message)` for a refusal. It is a subclass of `RetryableError` (`app/services.py`), and the API turns it into `error_response(status, message)`. The Live web pages, the room chat, the signalling and the recap belong to other cards and are not described here.
+A signed-in user can host a live audio room: schedule it for later or start it at once, put speakers and co-hosts on stage, and let listeners raise a hand to ask to speak. The core lives in `app/rooms/`: `rules.py` holds the limits and the state table, `service.py` the services, and `jobs.py` the `rooms_tick` job. The JSON API (`app/api/audio_rooms.py`) is a thin caller of the services, which raise `RoomError(status, message)` for a refusal. It is a subclass of `RetryableError` (`app/services.py`), and the API turns it into `error_response(status, message)`. The room chat, the signalling relay and the recap are in `chat.py`, `signal.py` and `recap.py` and are described at the end. The Live web pages belong to another card and are not described here.
 
 ## Workflow and states
 
@@ -153,3 +153,55 @@ Running the job twice, or from two processes at once, does the work once: a seco
 **A run is bounded.** One run moves at most `TICK_BATCH` (200) rooms in each step, in id order, and starts no room once it has run for `TICK_BUDGET_SECONDS` (240) seconds, which is well under the job lease. The first step (cancelling) stops starting rooms at half of that, 120 seconds into the run, and the second (ending) at the full 240, measured from the start of the run. A slow first step therefore cannot starve the second: the second has at least half the budget, and all of what the first did not use. A room that fails does not use up the batch, so rooms that keep failing cannot keep the others waiting. A room that fails every time is not given up on: each run tries it again, logs it and counts it in `failed`, until it can be moved or something else moves it. What a run leaves is picked up by the next, every `ROOMS_TICK_JOB_SECONDS` (60) seconds, and a run that stopped at its limit says so in the log. A test passes its own `clock`, a function that returns seconds, to `rooms_tick(now, clock=...)`; the scheduler passes none.
 
 The job scheduler runs it under the name `rooms_tick` every `ROOMS_TICK_JOB_SECONDS` seconds (see `docs/environments.md`), and `flask jobs run rooms_tick` runs it once and prints the four counts.
+
+## Chat
+
+A member of a live room can post a line of text; anyone who can see the room can read the chat. The services are in `app/rooms/chat.py` and raise `RoomError` like the others. A line is `{id, user {id, username}, body, created_at}`.
+
+| Rule | Value |
+| --- | --- |
+| Line | Trimmed, 1 to 280 characters (`LINE_MAX`), no control character and no lone surrogate. Anything else is a 400. |
+| Rate | One line every 5 seconds for each user, in all rooms together (`LINE_GAP`). A second line sooner is a 429 with `Retry-After` set to the seconds left (1 to 5). A refused line and a deleted line do not change the turn: a deleted line still counts, a refused one never did. |
+| Who posts | An active member of a live room. Order of the checks: 404 (cannot see the room), 409 (the room is not live: the message names its state, `This room is ended.`, even for a user who left it, as for a raised hand), 403 (not in the room), 400 (the line), 429. So chat is closed once the room ends. |
+| Who deletes | The host, or a co-host who is still in the room. A line that is not in this room is a 404, a second delete changes nothing, and the delete is audited as `room_chat_deleted` (`line_id`, `user_id`). The host can still delete after the room ended. |
+| Read | The last `limit` lines (default 50, at most 100), or the lines after the id `since`, oldest first, without deleted lines. A room that ended keeps its chat readable. |
+| Kept | 30 days (`CHAT_KEEP`). The `chat_purge` job (`chat_purge_job(now=None)`, every `CHAT_PURGE_JOB_SECONDS`, daily) deletes the lines created before `now - 30 days`, in batches of 1000 that are committed one by one, and the signalling messages older than a day. It returns `{deleted, signals}`. |
+
+Posting takes the room row and then the user's row, so a line never lands in a room that is ending and two requests of one user cannot both pass the rate limit.
+
+## Signalling
+
+The server relays WebRTC offers, answers and ICE candidates between the members of a live room (`app/rooms/signal.py`); it never touches the audio. A message is a row of `audio_room_signal` with a `kind` (`offer`, `answer`, `candidate` or `ice`), a `payload` (a JSON object of at most 16384 characters) and a recipient: one member (`to_user_id`) or, with none, every other member.
+
+A user has one **join token** for each room (`audio_room_token`, UNIQUE on room and user and on the token), minted the first time they use the signalling of a room they are in, and returned by every poll. A call may present it in the `X-Room-Token` header (a POST also in a `token` field); a token that is not the caller's own for this room is a 403. The room services revoke it when the room ends or the user is removed, and a room that is `ended` or `cancelled` refuses all signalling with a 403, token or none. A room that has not started is a 409, a user who is not in the room, or has left it, a 403, and a room the user cannot see, an id that cannot match a row and a recipient who is not in the room are 404.
+
+A message is only stored once everything is checked: the order is 404, 403, 409, 400 (unknown kind, a payload that is not an object or too long, a `to_user_id` that is not an integer or is the sender), then 404 for a recipient who is not an active member.
+
+## Recap
+
+When a room ends, the `room_recaps` job (`room_recaps_job(now=None)` in `app/rooms/recap.py`, every `ROOM_RECAPS_JOB_SECONDS`) writes its recap: one `audio_room_recap` row for each ended room (UNIQUE on the room) with a `status` of `pending`, `ready`, `unavailable` (no Gemini key) or `failed`, a `summary` and `topics_json`.
+
+- The job takes a room by a conditional UPDATE of `attempts` from 0 to 1 on a pending row, so Gemini is asked once for a room, however often and wherever the job runs. A call that fails or answers badly is `failed` (the `error` column holds the outcome, `http_error`, `timeout`, `bad_body` or `bad_schema`, never any text) and is not tried again; a run that died after taking a room is marked `failed` with the error `interrupted` by the next run after 10 minutes.
+- With no key (`gemini_enabled()` is false) no call is made and the status is `unavailable`; the ended page says "Recap unavailable". The same goes for a failed recap. The host can still post by hand.
+- The Gemini feature is `room_recap` (prompt version `p1`). The prompt holds the title and at most the last 300 chat lines that were not deleted, and never a username. The call is recorded in `gemini_call` like every call (counts and codes only); the prompt and the answer are never stored or logged.
+- The answer is kept only if it is a JSON object with a `summary` of 1 to 80 words and `topics`, at most 5 strings of at most 40 characters each, all without control characters; otherwise Gemini is asked once more (the repair call of `generate_json`) and then the recap is `failed`.
+- A summary that holds an `@handle` or, as a whole word in any case, the username of anyone who was in the room (its host, every member, every user who wrote a line) is dropped (`summary` is null) and the topics stay; a topic that does the same is dropped alone. So a recap that names a user is never shown.
+- When a recap is `ready` and has a summary or topics the host gets a `room_recap_ready` notice (`{room_id, title, text, url}`), once.
+- The job does at most 20 rooms a run and starts none after 240 seconds. It returns `{ready, unavailable, failed}`.
+
+`POST /api/audio-rooms/<id>/recap-post` posts as the host about an ended room: `"<short text> <address of the ended page>"` in at most 140 characters, the address being `/live/<id>` on `PUBLIC_BASE_URL` (the address of the request when that is empty). The body may hold `{text}`, the host's own short text (a 400 when it does not fit, the message says how many characters are left, or is empty); without one the first sentence of the summary, `Recap: <title>` or the title is used, whichever fits first. It works whether or not there is a recap, so a room whose recap is unavailable can still be posted about. A room is posted about once (409 after), only the host can (403), the room must be ended (409), and a host who cannot post (a posting block) gets a 403. The post's id is kept in the recap row.
+
+## Chat, signalling and recap endpoints
+
+All of these are under `/api`, need a bearer token, and refuse as the table above says; an id that cannot match a row is a 404.
+
+| Endpoint | Success | Errors |
+| --- | --- | --- |
+| `GET /api/audio-rooms/<id>/chat?since=&limit=` | 200 `{items, last_id}` | 400 `since` or `limit` is not a whole number, 404 |
+| `POST /api/audio-rooms/<id>/chat` with `{body}` | 201 the line | 400, 403, 404, 409, 429 with `Retry-After` |
+| `DELETE /api/audio-rooms/<id>/chat/<line_id>` | 200 `{id, deleted: true}` | 403 not staff, 404 |
+| `GET /api/audio-rooms/<id>/signal?since=` | 200 `{token, items, last_id}` | 400 `since` is not a whole number, 403, 404, 409 |
+| `POST /api/audio-rooms/<id>/signal` with `{kind, payload, to_user_id?, token?}` | 201 the message `{id, from_user_id, to_user_id, kind, payload, created_at}` | 400, 403, 404, 409 |
+| `GET /api/audio-rooms/<id>/recap` | 200 `{status, summary, topics, post_id, generated_at}` (`pending` until the job reaches the room) | 404, 409 the room is not over |
+| `POST /api/audio-rooms/<id>/recap-post` with `{text?}` | 201 `{post_id, body}` | 400, 403, 404, 409 |
+
