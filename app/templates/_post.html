@@ -12,12 +12,10 @@
                     </a>
                 {% endset %}
                 {{ _('%(username)s said %(when)s',
-                    username=user_link, when=moment(post.timestamp).fromNow()) }}
-                {% include 'post/_badges.html' %}
+                    username=user_link, when=moment(post.timestamp).fromNow()) }}{% include 'post/_badges.html' %}
                 <br>
-                {% include 'post/_body.html' %}
-                {% include 'post/_actions.html' %}
-                {% include 'post/_why.html' %}
+                {% include 'post/_body.html' %}{# the partials start mid-line and keep their own indents, so a post renders as it always did #}
+                {% include 'post/_actions.html' %}{% include 'post/_why.html' %}
             </td>
             {% if bookmarked_ids is defined and (not post.hidden or current_user.is_admin) %}
             {% set is_bookmarked = post.id in bookmarked_ids %}

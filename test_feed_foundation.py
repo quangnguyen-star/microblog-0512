@@ -109,6 +109,95 @@ API_STUBS = (
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
+LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
+        <tr>
+            <td width="70px">
+                <a href="{{ url_for('main.user', username=post.author.username) }}">
+                    <img src="{{ post.author.avatar(70) }}" />
+                </a>
+            </td>
+            <td>
+                {% set user_link %}
+                    <a class="user_popup" href="{{ url_for('main.user', username=post.author.username) }}">
+                        {{ post.author.username }}
+                    </a>
+                {% endset %}
+                {{ _('%(username)s said %(when)s',
+                    username=user_link, when=moment(post.timestamp).fromNow()) }}
+                <br>
+                <span id="post{{ post.id }}">{{ post.body }}</span>
+                {% if post.gif_url %}
+                <div class="mt-2">
+                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
+                </div>
+                {% endif %}
+                {% include 'events/_event_card.html' %}
+                {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
+                <br><br>
+                <span id="translation{{ post.id }}">
+                    <a href="javascript:translate(
+                                'post{{ post.id }}',
+                                'translation{{ post.id }}',
+                                '{{ post.language }}',
+                                '{{ g.locale }}');">{{ _('Translate') }}</a>
+                </span>
+                {% endif %}
+                {% if current_user.is_admin %}
+                <br><br>
+                {% if post.hidden %}
+                <span class="badge text-bg-secondary">{{ _('Hidden') }}</span>
+                {% endif %}
+                <form class="d-inline" method="post" action="{{ url_for('main.unhide_post' if post.hidden else 'main.hide_post', post_id=post.id) }}">
+                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    {% if post.hidden %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unhide-post-{{ post.id }}">{{ _('Unhide') }}</button>
+                    {% else %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="hide-post-{{ post.id }}">{{ _('Hide') }}</button>
+                    {% endif %}
+                </form>
+                {% endif %}
+                {% if current_user.is_authenticated and post.user_id != current_user.id and not post.hidden and post.moderation_status in ('visible', 'restored') %}
+                <br>
+                <a class="small" href="{{ url_for('main.report_post', post_id=post.id) }}" data-testid="report-post-{{ post.id }}">{{ _('Report') }}</a>
+                {% endif %}
+                {% if moderation is defined and post.id in moderation %}
+                {% include '_post_moderation.html' %}
+                {% endif %}
+            </td>
+            {% if bookmarked_ids is defined and (not post.hidden or current_user.is_admin) %}
+            {% set is_bookmarked = post.id in bookmarked_ids %}
+            {% set bookmark_label = _('Remove bookmark') if is_bookmarked else _('Bookmark post') %}
+            <td width="40px" class="text-end">
+                <form method="post" action="{{ url_for('main.unbookmark' if is_bookmarked else 'main.bookmark', post_id=post.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    <button type="submit" class="btn btn-link p-0" data-testid="bookmark-toggle-{{ post.id }}"
+                            aria-label="{{ bookmark_label }}" aria-pressed="{{ 'true' if is_bookmarked else 'false' }}"
+                            title="{{ bookmark_label }}">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 16 16"
+                             aria-hidden="true" focusable="false">
+                            <path d="M3 1.75h10v13l-5-3.5-5 3.5z" fill="{{ 'currentColor' if is_bookmarked else 'none' }}"
+                                  stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                        </svg>
+                    </button>
+                </form>
+            </td>
+            {% endif %}
+        </tr>
+    </table>
+'''
+LEGACY_TRANSLATE_START = LEGACY_POST_TEMPLATE.index(
+    "{% if config['MS_TRANSLATOR_KEY']")
+LEGACY_TRANSLATE_BLOCK = LEGACY_POST_TEMPLATE[
+    LEGACY_TRANSLATE_START:LEGACY_POST_TEMPLATE.index(
+        '{% endif %}', LEGACY_TRANSLATE_START) + len('{% endif %}')]
+EMPTY_FRAGMENTS = (
+    'post/_why.html', 'post/actions/_like.html', 'post/body/_tags.html',
+    'post/body/_warning.html', 'post/badges/_article.html',
+    'post/badges/_bot.html', 'profile/_badges.html',
+    'profile/actions/_mute.html', '_feed_tabs.html')
+
 
 class TestConfig(Config):
     TESTING = True
@@ -642,6 +731,56 @@ class PageStructureTests(WebCase):
             self.assertNotIn(name, html)
 
 
+class PostRenderTests(WebCase):
+    PAGES = (('alice', '/explore'), ('alice', '/user/bob'),
+             ('root', '/explore'))
+
+    def setUp(self):
+        super().setUp()
+        self.app.config['MS_TRANSLATOR_KEY'] = 'test-key'
+        with self.app.app_context():
+            root = User(username='root', email='root@example.com',
+                        is_admin=True)
+            root.set_password('cat')
+            db.session.add(root)
+            db.session.add_all([
+                Post(body='bob says hello', user_id=self.bob_id,
+                     language='es',
+                     gif_url='https://media.giphy.com/media/x/giphy.gif'),
+                Post(body='bob hides this', user_id=self.bob_id,
+                     language='en', hidden=True)])
+            db.session.commit()
+        self.overrides = {name: '' for name in EMPTY_FRAGMENTS}
+        self.overrides['post/actions/_translate.html'] = \
+            LEGACY_TRANSLATE_BLOCK
+        self.app.jinja_loader = ChoiceLoader([
+            DictLoader(self.overrides), self.app.jinja_loader])
+        self.clients = {'alice': self.client, 'root': self.sign_in('root')}
+
+    def render(self, name, url):
+        self.app.jinja_env.cache.clear()
+        return self.get_html(url, self.clients[name])
+
+    def test_a_post_renders_byte_for_byte_as_before_the_split(self):
+        for name, url in self.PAGES:
+            split = self.render(name, url)
+            self.overrides['_post.html'] = LEGACY_POST_TEMPLATE
+            legacy = self.render(name, url)
+            del self.overrides['_post.html']
+            self.assertEqual(split, legacy, (name, url))
+            self.assertIn('bob says hello', split)
+
+    def test_the_comparison_covers_the_gif_translate_and_admin_branches(self):
+        html = self.render('alice', '/explore')
+        self.assertIn('data-testid="post-gif-', html)
+        self.assertIn('javascript:translate(', html)
+        self.assertIn('data-testid="report-post-', html)
+        self.assertNotIn('bob hides this', html)
+        html = self.render('root', '/explore')
+        self.assertIn('data-testid="unhide-post-', html)
+        self.assertIn('data-testid="hide-post-', html)
+
+
 class SettingsTests(WebCase):
     def test_a_signed_out_visitor_is_sent_to_login(self):
         response = self.app.test_client().get('/settings')
@@ -679,6 +818,19 @@ class StubRouteTests(WebCase):
             self.assertEqual(response.status_code, 501, url)
             self.assertEqual(response.get_json(),
                              {'error': 'Not Implemented'}, url)
+
+    def test_an_oversize_id_is_a_404_before_the_stub_answers(self):
+        client = self.app.test_client()
+        for method, url in API_STUBS:
+            if '/1/' not in url:
+                continue
+            for too_big in (2 ** 63, 0):
+                response = getattr(client, method)(
+                    url.replace('/1/', '/%d/' % too_big))
+                self.assertEqual(response.status_code, 404, url)
+            largest = getattr(client, method)(
+                url.replace('/1/', '/%d/' % (2 ** 63 - 1)))
+            self.assertEqual(largest.status_code, 501, url)
 
 
 class CliTests(WebCase):
