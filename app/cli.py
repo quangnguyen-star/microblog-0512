@@ -2,6 +2,7 @@ import os
 from flask import Blueprint
 import click
 from sqlalchemy.exc import SQLAlchemyError
+from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
 from app.moderation.sweep import run_sweep
 
@@ -87,4 +88,11 @@ def import_legacy(path, dry_run, verbose):
 def moderation_sweep():
     """Flag and escalate overdue reports and clear expired posting blocks."""
     for name, count in run_sweep().items():
+        click.echo(f'{name}: {count}')
+
+
+@bp.cli.command('events-job')
+def events_job():
+    """End past events, promote waitlists and send event reminders."""
+    for name, count in run_events_job().items():
         click.echo(f'{name}: {count}')
