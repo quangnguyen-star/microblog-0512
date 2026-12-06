@@ -2,15 +2,18 @@
 
 Migrates the database, then makes sure the QA login user and the documented seed test user
 exist, and adds new rows on every call: a user the test user follows with one post on the
-test user's home timeline, and a user nobody follows with one post and a private message to
-the QA login user. Nothing is sent over HTTP: the rows are made with the app's own models.
+test user's home timeline, a user nobody follows with one post, and two users who follow the QA
+login user and are followed back, one of whom has sent it a direct message. Nothing is sent over HTTP:
+the rows are made with the app's own models and messaging service.
 
 Usage, from the app root with the app's env (bin/qa-seed feeds it to the running container):
     python - <qa-run-id> <qa-login-email> < bin/qa-seed.py
 
 Prints test_username, test_password, test_user_id, test_feed_post, other_username, other_post
-and message_body. When the app has the Bookmark model it also prints the ids the bookmark
-scenarios start from (see seed_bookmarks); a tree without bookmarks just leaves them out. It
+and the message_* values the direct message scenarios start from (see seed_messages; its two-page
+Messages list is made once for the QA run, the rest on every call). When the app has the Bookmark
+model it also prints the ids the bookmark scenarios start from (see seed_bookmarks); a tree without
+bookmarks just leaves them out. It
 always prints the fu_* values the first-use fix scenarios start from (see seed_first_use). When
 the app has the admin role and hidden posts (User.is_admin, Post.hidden) it also prints the ah_*
 values the admin and hide scenarios start from (see seed_admin_hide). When the app has the
@@ -58,7 +61,9 @@ from sqlalchemy.exc import IntegrityError
 
 import seed
 from app import create_app, db
-from app.models import Message, Post, User
+from app.messaging import service as messaging
+from app.models import DirectMessage, Post, User
+from app.moderation import utcnow
 
 try:
     from app.models import Bookmark
@@ -115,6 +120,8 @@ QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
 EMAIL_DOMAIN = 'example.com'
 MAX_BODY_LENGTH = 140
+MESSAGE_LOCK_KEY = 5381
+MESSAGE_PAGER_MINUTES_AGO = 30
 DEFAULT_RESET_TOKEN_SECONDS = 3600
 EXPIRED_RESET_TOKEN_SECONDS = -3600
 
@@ -311,9 +318,8 @@ def seed_first_use(run_id, run, nonce, login_user):
 
     A pager author with one more post than a page holds, so a profile has exactly two pages. The
     login user follows that author, so Home has a second page, and receives one more message
-    than a page holds from the same author, so Messages has one too; the posts and messages are
-    older than everything else the login user has, and the login user's read time is set so the
-    unread count stays what it was. The login user also has a post in Spanish, which is what makes
+    than a page holds from the same author; the posts are older than everything else the login user
+    has. The login user also has a post in Spanish, which is what makes
     the app offer Translate when a translator key is set. An empty author has no post, a taken user
     holds the username the edit-profile scenarios try to save, and a reset user has a fresh and an
     expired password-reset token, made the way the emailed link makes them, and a signed-in reset user
@@ -337,17 +343,12 @@ def seed_first_use(run_id, run, nonce, login_user):
                        author=pager,
                        timestamp=now - timedelta(minutes=10 + number))
                   for number in range(per_page + 1)]
-    page_messages = [Message(author=pager, recipient=login_user,
-                             body=tagged_body(tag, f'paging message {number}', nonce),
-                             timestamp=now - timedelta(minutes=30 + number))
-                     for number in range(per_page + 1)]
     spanish_post = Post(body=tagged_body(tag, 'esta es una publicacion de prueba', nonce),
                         author=login_user, language='es',
                         timestamp=now - timedelta(minutes=2))
-    login_user.last_message_read_time = now - timedelta(minutes=10)
     login_user.username = login_user.email
     db.session.add_all([pager, empty, taken, resetter, signed_in_resetter, *page_posts,
-                        *page_messages, spanish_post])
+                        spanish_post])
     db.session.flush()
     login_user.follow(pager)
 
@@ -369,6 +370,118 @@ def seed_first_use(run_id, run, nonce, login_user):
         'fu_signed_in_token': reset_token(reset_seconds, signed_in_resetter),
         'fu_expired_token': reset_token(EXPIRED_RESET_TOKEN_SECONDS),
     }
+
+
+def ensure_peer(label, run):
+    """A user of this QA run that the message rows are made for, found again by a later call of the run."""
+    username = f'qa-msg-{run}-{label}'
+    email = f'qa+{run}-msg-{label}@{EMAIL_DOMAIN}'
+    user = find_user_by_email(email)
+    if user is None:
+        db.session.add(User(username=username, email=email,
+                            password_hash=UNUSABLE_PASSWORD_HASH))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # QA seeds in parallel: another call made the user first.
+            db.session.rollback()
+        user = find_user_by_email(email)
+        if user is None:
+            raise RuntimeError(f'could not create {email}')
+    return user
+
+
+def follow_each_other(first, second):
+    """The app lets two users message each other only while each follows the other."""
+    first.follow(second)
+    second.follow(first)
+    db.session.flush()
+
+
+def seed_received_message(run_id, run, nonce, login_user):
+    """A user who sent the login user a message, and a user it has not talked to yet.
+
+    Both follow the login user and are followed back, so the Message button shows on their profiles.
+    The sender starts the conversation and sends one message through the messaging service, which leaves
+    it unread and stores the login user's unread-message notification. Made new on every call: the
+    scenarios open that conversation (which marks it read) and start one with the target.
+    """
+    tag = f'QA RUN {run_id}'
+    sender = new_user('msgfrom', run, nonce)
+    target = new_user('msgto', run, nonce)
+    db.session.add_all([sender, target])
+    db.session.flush()
+    follow_each_other(login_user, sender)
+    follow_each_other(login_user, target)
+    conversation = messaging.start_conversation(sender, login_user)[0]
+    body = tagged_body(tag, 'message', nonce)
+    message = messaging.send_message(sender, conversation, body)
+    return {
+        'message_body': body,
+        'message_id': message.id,
+        'message_conversation_id': conversation.id,
+        'message_sender_username': sender.username,
+        'message_target_username': target.username,
+    }
+
+
+def seed_message_pager(run_id, run, login_user):
+    """One more conversation than a page holds, so Messages has exactly two pages.
+
+    Each conversation is started by a user of its own (a user may start only a few a day), who follows
+    the login user and is followed back and sends one message that the login user has already read. The
+    messages are older than anything a later call adds, so the conversations of seed_received_message
+    list first. Made once for the QA run and found again by every later call, under a lock, so the page
+    count does not grow with the calls. Prints the id of the oldest conversation, which is on page 2.
+    """
+    per_page = current_app.config['POSTS_PER_PAGE']
+    base = utcnow() - timedelta(minutes=MESSAGE_PAGER_MINUTES_AGO)
+    oldest = None
+    with run_lock(MESSAGE_LOCK_KEY):
+        for number in range(per_page + 1):
+            peer = ensure_peer(f'page{number}', run)
+            follow_each_other(login_user, peer)
+            conversation = messaging.start_conversation(peer, login_user)[0]
+            oldest = conversation.id
+            started = db.session.scalar(sa.select(DirectMessage.id).where(
+                DirectMessage.conversation_id == conversation.id).limit(1))
+            if started is not None:
+                continue
+            message = messaging.send_message(
+                peer, conversation, f'QA RUN {run_id} paging message {number}')
+            messaging.mark_seen(login_user, conversation)
+            sent_at = base - timedelta(minutes=number)
+            message.created_at = sent_at
+            conversation.last_message_at = sent_at
+            db.session.commit()
+    return {'message_oldest_conversation_id': oldest}
+
+
+def message_part(name, part):
+    """The values of `part`, or {} when the messaging service refuses a row: that costs only the
+    scenarios that read them."""
+    try:
+        values = part()
+        db.session.commit()
+        return values
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the message rows of {name} were not made: {error!r}')
+        return {}
+
+
+def seed_messages(run_id, run, nonce, login_user):
+    """Add the direct messages the Messages scenarios start from and return the ids they read.
+
+    Everything goes through the app's messaging service, between users who follow each other:
+    message_body, message_id, message_conversation_id and message_sender_username name a message the
+    login user has received and not read, message_target_username a user it can message and has not,
+    and message_oldest_conversation_id the last conversation of a Messages list that has two pages.
+    """
+    out = message_part('the message pager', lambda: seed_message_pager(run_id, run, login_user))
+    out.update(message_part('the received message',
+                            lambda: seed_received_message(run_id, run, nonce, login_user)))
+    return out
 
 
 def seed_admin_hide(run_id, run, nonce, login_user, test_user):
@@ -1862,7 +1975,6 @@ def seed_rows(run_id, login_email):
     run = slug(run_id)
     feed_post = tagged_body(tag, 'feed post', nonce)
     other_post = tagged_body(tag, 'other post', nonce)
-    message_body = tagged_body(tag, 'message', nonce)
 
     login_user = ensure_login_user(login_email)
     test_user, password = ensure_test_user()
@@ -1877,12 +1989,13 @@ def seed_rows(run_id, login_email):
         other,
         Post(body=feed_post, author=feed_author),
         Post(body=other_post, author=other),
-        Message(author=other, recipient=login_user, body=message_body),
     ])
     db.session.flush()
     test_user.follow(feed_author)
     first_use_ids = seed_first_use(run_id, run, nonce, login_user)
-    # What the app's own send_message route leaves behind, so the unread badge shows.
+    db.session.commit()
+    message_ids = seed_messages(run_id, run, nonce, login_user)
+    # What the messaging service leaves behind for a recipient, so the unread badge shows.
     login_user.add_notification('unread_message_count',
                                 login_user.unread_message_count())
     bookmark_ids = {}
@@ -1903,7 +2016,7 @@ def seed_rows(run_id, login_email):
         'test_feed_post': feed_post,
         'other_username': other_username,
         'other_post': other_post,
-        'message_body': message_body,
+        **message_ids,
         **bookmark_ids,
         **first_use_ids,
         **hiding_ids,
