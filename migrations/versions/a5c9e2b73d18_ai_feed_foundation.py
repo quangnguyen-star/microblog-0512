@@ -21,6 +21,37 @@ branch_labels = None
 depends_on = None
 
 
+
+# ON DELETE of every foreign key this revision adds, decided once here and
+# mirrored in app/models.py (the precedent is post.event_id, SET NULL):
+#
+#   CASCADE   a row that means nothing without its parent: post_like, post_tag,
+#             post_edit, post_translation, for_you_entry (post or user);
+#             tag_follow, muted_term, user_mute, affinity, for_you_run, digest,
+#             content_plan, author_cadence, practice_room (user); trending_entry,
+#             tag_summary and the tag side of post_tag, tag_follow, article_tag;
+#             digest_link, digest_open, digest_click (digest); article,
+#             article_slug, article_revision, article_tag, article_view,
+#             article_read, article_cta_click (author or article); agent (owner
+#             and bot user); agent_draft (agent); practice_turn,
+#             practice_report, practice_share (room).
+#   SET NULL  a nullable pointer that must outlive its target: digest_link.post_id,
+#             agent_draft.post_id, article.companion_post_id, post.article_id,
+#             tag.trend_blocked_by_id, cta_domain.added_by_id,
+#             gemini_call.user_id, user.owner_id.
+#
+# A hard DELETE of a post or a user therefore never trips a foreign key check
+# on the tables below. post.user_id and the other keys of earlier revisions are
+# left as they were.
+#
+# Every NOT NULL timestamp has a CURRENT_TIMESTAMP server default, like every
+# other defaulted column, so a raw INSERT that leaves it out still works.
+# article.title holds 200 characters while the companion post body holds only
+# what Post.body does, so the article service caps a title at 120.
+# job_run.last_error, digest.error and agent.paused_reason are Text so a caller
+# that forgets to cut a message cannot raise on PostgreSQL.
+
+
 def upgrade():
     with op.batch_alter_table('user', schema=None) as batch_op:
         batch_op.add_column(sa.Column('timezone', sa.String(length=64), server_default='UTC', nullable=False))
@@ -32,11 +63,11 @@ def upgrade():
         batch_op.add_column(sa.Column('is_bot', sa.Boolean(), server_default=sa.false(), nullable=False))
         batch_op.add_column(sa.Column('owner_id', sa.Integer(), nullable=True))
         batch_op.add_column(sa.Column('avatar_gif_url', sa.String(length=512), nullable=True))
-        batch_op.create_foreign_key('fk_user_owner_id_user', 'user', ['owner_id'], ['id'])
+        batch_op.create_foreign_key('fk_user_owner_id_user', 'user', ['owner_id'], ['id'], ondelete='SET NULL')
 
     op.create_table('gemini_call',
     sa.Column('id', sa.Integer(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('feature', sa.String(length=32), nullable=False),
     sa.Column('user_id', sa.Integer(), nullable=True),
     sa.Column('prompt_version', sa.String(length=16), nullable=True),
@@ -45,7 +76,7 @@ def upgrade():
     sa.Column('output_tokens', sa.Integer(), nullable=True),
     sa.Column('http_status', sa.Integer(), nullable=True),
     sa.Column('outcome', sa.String(length=24), nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_gemini_call_user_id_user'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_gemini_call_user_id_user', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
 
@@ -62,16 +93,16 @@ def upgrade():
     sa.Column('locked_until', sa.DateTime(), nullable=True),
     sa.Column('last_started_at', sa.DateTime(), nullable=True),
     sa.Column('last_finished_at', sa.DateTime(), nullable=True),
-    sa.Column('last_error', sa.String(length=200), nullable=True),
+    sa.Column('last_error', sa.Text(), nullable=True),
     sa.PrimaryKeyConstraint('name')
     )
 
     op.create_table('post_like',
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('post_id', sa.Integer(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_like_post_id_post'),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_post_like_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_like_post_id_post', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_post_like_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id', 'post_id')
     )
     op.create_index('ix_post_like_post_id', 'post_like', ['post_id'], unique=False)
@@ -79,9 +110,9 @@ def upgrade():
     op.create_table('user_mute',
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('muted_user_id', sa.Integer(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['muted_user_id'], ['user.id'], name='fk_user_mute_muted_user_id_user'),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_user_mute_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['muted_user_id'], ['user.id'], name='fk_user_mute_muted_user_id_user', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_user_mute_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id', 'muted_user_id')
     )
 
@@ -90,7 +121,7 @@ def upgrade():
     sa.Column('name', sa.String(length=30), nullable=False),
     sa.Column('trend_blocked_at', sa.DateTime(), nullable=True),
     sa.Column('trend_blocked_by_id', sa.Integer(), nullable=True),
-    sa.ForeignKeyConstraint(['trend_blocked_by_id'], ['user.id'], name='fk_tag_trend_blocked_by_id_user'),
+    sa.ForeignKeyConstraint(['trend_blocked_by_id'], ['user.id'], name='fk_tag_trend_blocked_by_id_user', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('name', name='uq_tag_name')
     )
@@ -98,8 +129,8 @@ def upgrade():
     op.create_table('post_tag',
     sa.Column('post_id', sa.Integer(), nullable=False),
     sa.Column('tag_id', sa.Integer(), nullable=False),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_tag_post_id_post'),
-    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_post_tag_tag_id_tag'),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_tag_post_id_post', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_post_tag_tag_id_tag', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('post_id', 'tag_id')
     )
     op.create_index('ix_post_tag_tag_id', 'post_tag', ['tag_id'], unique=False)
@@ -107,9 +138,9 @@ def upgrade():
     op.create_table('tag_follow',
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('tag_id', sa.Integer(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_tag_follow_tag_id_tag'),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_tag_follow_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_tag_follow_tag_id_tag', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_tag_follow_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id', 'tag_id')
     )
 
@@ -118,8 +149,8 @@ def upgrade():
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('kind', sa.String(length=8), nullable=False),
     sa.Column('value', sa.String(length=50), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_muted_term_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_muted_term_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('user_id', 'kind', 'value', name='uq_muted_term_user_id_kind_value')
     )
@@ -129,16 +160,16 @@ def upgrade():
     sa.Column('tag_id', sa.Integer(), nullable=False),
     sa.Column('score', sa.Float(), nullable=False),
     sa.Column('post_count', sa.Integer(), nullable=False),
-    sa.Column('computed_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_trending_entry_tag_id_tag'),
+    sa.Column('computed_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_trending_entry_tag_id_tag', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('rank')
     )
 
     op.create_table('tag_summary',
     sa.Column('tag_id', sa.Integer(), nullable=False),
     sa.Column('text', sa.Text(), nullable=False),
-    sa.Column('generated_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_tag_summary_tag_id_tag'),
+    sa.Column('generated_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_tag_summary_tag_id_tag', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('tag_id')
     )
 
@@ -147,8 +178,8 @@ def upgrade():
     sa.Column('kind', sa.String(length=8), nullable=False),
     sa.Column('ref_id', sa.Integer(), autoincrement=False, nullable=False),
     sa.Column('score', sa.Float(), server_default='0', nullable=False),
-    sa.Column('updated_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_affinity_user_id_user'),
+    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_affinity_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id', 'kind', 'ref_id')
     )
 
@@ -159,15 +190,15 @@ def upgrade():
     sa.Column('score', sa.Float(), nullable=False),
     sa.Column('factor', sa.String(length=8), nullable=False),
     sa.Column('factor_ref', sa.Integer(), nullable=True),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_for_you_entry_post_id_post'),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_for_you_entry_user_id_user'),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_for_you_entry_post_id_post', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_for_you_entry_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id', 'rank')
     )
 
     op.create_table('for_you_run',
     sa.Column('user_id', sa.Integer(), nullable=False),
-    sa.Column('computed_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_for_you_run_user_id_user'),
+    sa.Column('computed_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_for_you_run_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id')
     )
 
@@ -178,11 +209,11 @@ def upgrade():
     sa.Column('token', sa.String(length=64), nullable=False),
     sa.Column('status', sa.String(length=10), server_default='sending', nullable=False),
     sa.Column('summary_status', sa.String(length=16), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('sent_at', sa.DateTime(), nullable=True),
     sa.Column('unsubscribed_at', sa.DateTime(), nullable=True),
-    sa.Column('error', sa.String(length=200), nullable=True),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_digest_user_id_user'),
+    sa.Column('error', sa.Text(), nullable=True),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_digest_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('token', name='uq_digest_token'),
     sa.UniqueConstraint('user_id', 'week_key', name='uq_digest_user_id_week_key')
@@ -193,15 +224,15 @@ def upgrade():
     sa.Column('n', sa.Integer(), autoincrement=False, nullable=False),
     sa.Column('url', sa.String(length=1024), nullable=False),
     sa.Column('post_id', sa.Integer(), nullable=True),
-    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_link_digest_id_digest'),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_digest_link_post_id_post'),
+    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_link_digest_id_digest', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_digest_link_post_id_post', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('digest_id', 'n')
     )
 
     op.create_table('digest_open',
     sa.Column('digest_id', sa.Integer(), nullable=False),
-    sa.Column('opened_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_open_digest_id_digest'),
+    sa.Column('opened_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_open_digest_id_digest', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('digest_id')
     )
 
@@ -209,9 +240,9 @@ def upgrade():
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('digest_id', sa.Integer(), nullable=False),
     sa.Column('link_n', sa.Integer(), nullable=False),
-    sa.Column('at', sa.DateTime(), nullable=False),
+    sa.Column('at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('counted', sa.Boolean(), server_default=sa.false(), nullable=False),
-    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_click_digest_id_digest'),
+    sa.ForeignKeyConstraint(['digest_id'], ['digest.id'], name='fk_digest_click_digest_id_digest', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_digest_click_digest_id'), 'digest_click', ['digest_id'], unique=False)
@@ -226,8 +257,8 @@ def upgrade():
     sa.Column('status', sa.String(length=12), server_default='draft', nullable=False),
     sa.Column('scheduled_for', sa.DateTime(), nullable=True),
     sa.Column('published_at', sa.DateTime(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('cta_heading', sa.String(length=80), nullable=True),
     sa.Column('cta_text', sa.String(length=300), nullable=True),
     sa.Column('cta_label', sa.String(length=40), nullable=True),
@@ -235,17 +266,18 @@ def upgrade():
     sa.Column('cta_token', sa.String(length=64), nullable=True),
     sa.Column('companion_post_id', sa.Integer(), nullable=True),
     sa.Column('companion_held', sa.Boolean(), server_default=sa.false(), nullable=False),
-    sa.ForeignKeyConstraint(['author_id'], ['user.id'], name='fk_article_author_id_user'),
-    sa.ForeignKeyConstraint(['companion_post_id'], ['post.id'], name='fk_article_companion_post_id_post'),
+    sa.ForeignKeyConstraint(['author_id'], ['user.id'], name='fk_article_author_id_user', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['companion_post_id'], ['post.id'], name='fk_article_companion_post_id_post', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('slug', name='uq_article_slug')
     )
     op.create_index(op.f('ix_article_author_id'), 'article', ['author_id'], unique=False)
+    op.create_index(op.f('ix_article_companion_post_id'), 'article', ['companion_post_id'], unique=False)
 
     op.create_table('article_slug',
     sa.Column('slug', sa.String(length=120), nullable=False),
     sa.Column('article_id', sa.Integer(), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_slug_article_id_article'),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_slug_article_id_article', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('slug')
     )
     op.create_index(op.f('ix_article_slug_article_id'), 'article_slug', ['article_id'], unique=False)
@@ -257,16 +289,16 @@ def upgrade():
     sa.Column('body_md', sa.Text(), server_default='', nullable=False),
     sa.Column('cover_gif_url', sa.String(length=512), nullable=True),
     sa.Column('cta_json', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_revision_article_id_article'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_revision_article_id_article', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('article_id', 'number')
     )
 
     op.create_table('article_tag',
     sa.Column('article_id', sa.Integer(), nullable=False),
     sa.Column('tag_id', sa.Integer(), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_tag_article_id_article'),
-    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_article_tag_tag_id_tag'),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_tag_article_id_article', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['tag_id'], ['tag.id'], name='fk_article_tag_tag_id_tag', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('article_id', 'tag_id')
     )
     op.create_index('ix_article_tag_tag_id', 'article_tag', ['tag_id'], unique=False)
@@ -274,8 +306,8 @@ def upgrade():
     op.create_table('cta_domain',
     sa.Column('domain', sa.String(length=255), nullable=False),
     sa.Column('added_by_id', sa.Integer(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['added_by_id'], ['user.id'], name='fk_cta_domain_added_by_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['added_by_id'], ['user.id'], name='fk_cta_domain_added_by_id_user', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('domain')
     )
 
@@ -286,8 +318,8 @@ def upgrade():
     sa.Column('status', sa.String(length=16), nullable=False),
     sa.Column('ideas_json', sa.Text(), nullable=True),
     sa.Column('prompt_version', sa.String(length=16), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_content_plan_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_content_plan_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_content_plan_user_id'), 'content_plan', ['user_id'], unique=False)
@@ -296,7 +328,7 @@ def upgrade():
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('per_week', sa.Integer(), nullable=False),
     sa.Column('weekdays_json', sa.Text(), server_default='[]', nullable=False),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_author_cadence_user_id_user'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_author_cadence_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('user_id')
     )
 
@@ -304,7 +336,7 @@ def upgrade():
     sa.Column('article_id', sa.Integer(), nullable=False),
     sa.Column('day', sa.Date(), nullable=False),
     sa.Column('visitor_hash', sa.String(length=64), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_view_article_id_article'),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_view_article_id_article', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('article_id', 'day', 'visitor_hash')
     )
 
@@ -312,15 +344,15 @@ def upgrade():
     sa.Column('article_id', sa.Integer(), nullable=False),
     sa.Column('day', sa.Date(), nullable=False),
     sa.Column('visitor_hash', sa.String(length=64), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_read_article_id_article'),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_read_article_id_article', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('article_id', 'day', 'visitor_hash')
     )
 
     op.create_table('article_cta_click',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('article_id', sa.Integer(), nullable=False),
-    sa.Column('at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_cta_click_article_id_article'),
+    sa.Column('at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['article_id'], ['article.id'], name='fk_article_cta_click_article_id_article', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_article_cta_click_article_id'), 'article_cta_click', ['article_id'], unique=False)
@@ -336,12 +368,12 @@ def upgrade():
     sa.Column('schedule_json', sa.Text(), server_default='{}', nullable=False),
     sa.Column('mode', sa.String(length=8), server_default='human', nullable=False),
     sa.Column('status', sa.String(length=16), server_default='active', nullable=False),
-    sa.Column('paused_reason', sa.String(length=64), nullable=True),
+    sa.Column('paused_reason', sa.Text(), nullable=True),
     sa.Column('cleared_at', sa.DateTime(), nullable=True),
     sa.Column('approved_count', sa.Integer(), server_default='0', nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['owner_id'], ['user.id'], name='fk_agent_owner_id_user'),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_agent_user_id_user'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['owner_id'], ['user.id'], name='fk_agent_owner_id_user', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_agent_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('user_id', name='uq_agent_user_id')
     )
@@ -359,12 +391,12 @@ def upgrade():
     sa.Column('edited', sa.Boolean(), server_default=sa.false(), nullable=False),
     sa.Column('post_id', sa.Integer(), nullable=True),
     sa.Column('failures_json', sa.Text(), server_default='[]', nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('expires_at', sa.DateTime(), nullable=True),
     sa.Column('decided_at', sa.DateTime(), nullable=True),
     sa.Column('deleted_at', sa.DateTime(), nullable=True),
-    sa.ForeignKeyConstraint(['agent_id'], ['agent.id'], name='fk_agent_draft_agent_id_agent'),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_agent_draft_post_id_post'),
+    sa.ForeignKeyConstraint(['agent_id'], ['agent.id'], name='fk_agent_draft_agent_id_agent', ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_agent_draft_post_id_post', ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('agent_id', 'slot_key', name='uq_agent_draft_agent_id_slot_key')
     )
@@ -373,8 +405,8 @@ def upgrade():
     sa.Column('post_id', sa.Integer(), nullable=False),
     sa.Column('lang', sa.String(length=8), nullable=False),
     sa.Column('text', sa.Text(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_translation_post_id_post'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_translation_post_id_post', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('post_id', 'lang')
     )
 
@@ -384,8 +416,8 @@ def upgrade():
     sa.Column('version', sa.Integer(), nullable=False),
     sa.Column('body', sa.Text(), nullable=False),
     sa.Column('content_warning', sa.String(length=60), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_edit_post_id_post'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['post_id'], ['post.id'], name='fk_post_edit_post_id_post', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('post_id', 'version', name='uq_post_edit_post_id_version')
     )
@@ -403,10 +435,10 @@ def upgrade():
     sa.Column('plan_version', sa.String(length=16), nullable=True),
     sa.Column('prompt_version', sa.String(length=16), nullable=True),
     sa.Column('source', sa.String(length=4), server_default='ai', nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.Column('last_activity_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.Column('last_activity_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('completed_at', sa.DateTime(), nullable=True),
-    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_practice_room_user_id_user'),
+    sa.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_practice_room_user_id_user', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_practice_room_user_id'), 'practice_room', ['user_id'], unique=False)
@@ -421,7 +453,7 @@ def upgrade():
     sa.Column('follow_up', sa.Boolean(), server_default=sa.false(), nullable=False),
     sa.Column('quick', sa.Boolean(), server_default=sa.false(), nullable=False),
     sa.Column('asked_at', sa.DateTime(), nullable=True),
-    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_turn_room_id_practice_room'),
+    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_turn_room_id_practice_room', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('room_id', 'number')
     )
 
@@ -436,8 +468,8 @@ def upgrade():
     sa.Column('improvements_json', sa.Text(), server_default='[]', nullable=False),
     sa.Column('prompt_version', sa.String(length=16), nullable=True),
     sa.Column('plan_version', sa.String(length=16), nullable=True),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
-    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_report_room_id_practice_room'),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_report_room_id_practice_room', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('room_id', name='uq_practice_report_room_id')
     )
@@ -446,9 +478,9 @@ def upgrade():
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('room_id', sa.Integer(), nullable=False),
     sa.Column('token', sa.String(length=64), nullable=False),
-    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
     sa.Column('revoked_at', sa.DateTime(), nullable=True),
-    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_share_room_id_practice_room'),
+    sa.ForeignKeyConstraint(['room_id'], ['practice_room.id'], name='fk_practice_share_room_id_practice_room', ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('token', name='uq_practice_share_token')
     )
@@ -458,11 +490,13 @@ def upgrade():
         batch_op.add_column(sa.Column('content_warning', sa.String(length=60), nullable=True))
         batch_op.add_column(sa.Column('edited_at', sa.DateTime(), nullable=True))
         batch_op.add_column(sa.Column('article_id', sa.Integer(), nullable=True))
-        batch_op.create_foreign_key('fk_post_article_id_article', 'article', ['article_id'], ['id'])
+        batch_op.create_foreign_key('fk_post_article_id_article', 'article', ['article_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_index('ix_post_article_id', ['article_id'], unique=False)
 
 
 def downgrade():
     with op.batch_alter_table('post', schema=None) as batch_op:
+        batch_op.drop_index('ix_post_article_id')
         batch_op.drop_constraint('fk_post_article_id_article', type_='foreignkey')
         batch_op.drop_column('article_id')
         batch_op.drop_column('edited_at')

@@ -13,9 +13,12 @@ def viewer_id_of(viewer):
 
 def is_unpublished_companion():
     """The post an article was announced with, while the article is not
-    published: the article page is the only place it may show."""
-    return sa.exists().where(Article.companion_post_id == Post.id,
-                             Article.status != 'published')
+    published: the article page is the only place it may show. Either link
+    says so: the post names the article, or the article names the post."""
+    return sa.exists().where(
+        Article.status != 'published',
+        sa.or_(Article.id == Post.article_id,
+               Article.companion_post_id == Post.id))
 
 
 def has_muted_word(viewer_id):

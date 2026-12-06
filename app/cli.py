@@ -3,7 +3,6 @@ from flask import Blueprint
 import click
 from sqlalchemy.exc import SQLAlchemyError
 from app import jobs as job_registry
-from app.feed import tags as feed_tags
 from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
 from app.messaging.retention import purge_messages
@@ -144,11 +143,10 @@ def jobs_list():
 @click.argument('name')
 def jobs_run(name):
     """Run one background job once, now."""
-    try:
-        result = job_registry.run_job(name)
-    except KeyError:
+    if name not in job_registry.list_jobs():
         click.echo(f'Error: there is no job named {name}', err=True)
         raise click.exceptions.Exit(2)
+    result = job_registry.run_job(name)
     if result is None:
         click.echo(f'{name}: no result (it returned nothing, or another '
                    'runner holds it)')
@@ -158,4 +156,5 @@ def jobs_run(name):
 @bp.cli.command('backfill-tags')
 def backfill_tags_command():
     """Tag every post that has no tags yet."""
+    from app.feed import tags as feed_tags
     echo_result(feed_tags.backfill_tags())

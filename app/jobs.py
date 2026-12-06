@@ -10,8 +10,8 @@ def register_job(name, fn, seconds):
 
 def run_job(name, now=None):
     """Run the job once and return what it returned, or None when another
-    runner holds its lease. Raises KeyError for a name that is not
-    registered."""
+    runner holds its lease. The caller checks the name against list_jobs()
+    first; a KeyError raised inside a job is the job's own."""
     raise NotImplementedError
 
 

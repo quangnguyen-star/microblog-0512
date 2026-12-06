@@ -1,7 +1,9 @@
 #!/usr/bin/env python
 from datetime import datetime
 import importlib
+import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,13 +16,14 @@ from flask_migrate import upgrade, downgrade
 from jinja2 import ChoiceLoader, DictLoader
 import sqlalchemy as sa
 from app import create_app, db
-from app.api.errors import handle_service_error
-from app.feed.serialize import post_dict, post_page
+from app.feed import FeedError
+from app.feed.serialize import post_dict, post_dicts, post_page
 from app.feed.signals import SIGNAL_KINDS, record_signal
 from app.feed.visibility import feed_filter
 from app.models import (
-    Article, MutedTerm, Notice, Post, PostLike, PostTag, Tag, User, UserBlock,
-    UserMute)
+    Affinity, Agent, AgentDraft, Article, ArticleRevision, CtaDomain, Digest,
+    DigestLink, DigestOpen, MutedTerm, Notice, Post, PostLike, PostTag,
+    PracticeRoom, PracticeTurn, Tag, TagFollow, User, UserBlock, UserMute)
 from app.moderation.rules import AUDIT_ACTIONS, NOTICE_KINDS
 from app.services import ServiceError
 from config import Config
@@ -187,16 +190,13 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         </tr>
     </table>
 '''
-LEGACY_TRANSLATE_START = LEGACY_POST_TEMPLATE.index(
-    "{% if config['MS_TRANSLATOR_KEY']")
-LEGACY_TRANSLATE_BLOCK = LEGACY_POST_TEMPLATE[
-    LEGACY_TRANSLATE_START:LEGACY_POST_TEMPLATE.index(
-        '{% endif %}', LEGACY_TRANSLATE_START) + len('{% endif %}')]
-EMPTY_FRAGMENTS = (
-    'post/_why.html', 'post/actions/_like.html', 'post/body/_tags.html',
-    'post/body/_warning.html', 'post/badges/_article.html',
-    'post/badges/_bot.html', 'profile/_badges.html',
-    'profile/actions/_mute.html', '_feed_tabs.html')
+UNPUBLISHED = ('draft', 'scheduled', 'unpublished')
+JOB_TICK_KEYS = ('TRENDING_JOB_SECONDS', 'FOR_YOU_JOB_SECONDS',
+                 'DIGEST_JOB_SECONDS', 'ARTICLES_JOB_SECONDS',
+                 'AGENTS_JOB_SECONDS', 'PRACTICE_JOB_SECONDS')
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TEXT_COLUMNS = (('job_run', 'last_error'), ('digest', 'error'),
+                ('agent', 'paused_reason'))
 
 
 class TestConfig(Config):
@@ -308,6 +308,47 @@ class SchemaTests(ModelCase):
             db.session.commit()
         db.session.rollback()
 
+    def test_every_new_timestamp_has_a_database_default(self):
+        for name in NEW_TABLES:
+            for column in db.metadata.tables[name].columns:
+                if isinstance(column.type, sa.DateTime) \
+                        and not column.nullable:
+                    self.assertIsNotNone(column.server_default,
+                                         (name, column.name))
+
+    def test_a_raw_insert_without_the_timestamps_gets_them(self):
+        db.session.execute(sa.text(
+            'INSERT INTO digest (user_id, week_key, token) '
+            "VALUES (:user_id, '2026-W49', 'tok')"),
+            {'user_id': self.alice.id})
+        db.session.execute(sa.text(
+            'INSERT INTO article (author_id, slug) '
+            "VALUES (:user_id, 'a-post')"), {'user_id': self.alice.id})
+        db.session.commit()
+        digest = db.session.scalar(sa.select(Digest))
+        article = db.session.scalar(sa.select(Article))
+        self.assertIsInstance(digest.created_at, datetime)
+        self.assertIsInstance(article.created_at, datetime)
+        self.assertIsInstance(article.updated_at, datetime)
+
+    def test_the_long_messages_have_room_on_postgresql(self):
+        for table, column in TEXT_COLUMNS:
+            kind = db.metadata.tables[table].columns[column].type
+            self.assertIsInstance(kind, sa.Text, (table, column))
+
+    def test_the_post_and_article_links_are_indexed(self):
+        post_indexes = {i.name for i in db.metadata.tables['post'].indexes}
+        article_indexes = {i.name
+                           for i in db.metadata.tables['article'].indexes}
+        self.assertIn('ix_post_article_id', post_indexes)
+        self.assertIn('ix_article_companion_post_id', article_indexes)
+
+    def test_every_new_foreign_key_says_what_a_delete_does(self):
+        for name in NEW_TABLES:
+            for constraint in db.metadata.tables[name].foreign_key_constraints:
+                self.assertIn(constraint.ondelete, ('CASCADE', 'SET NULL'),
+                              constraint.name)
+
     def test_the_new_notice_kinds_and_audit_actions_are_known(self):
         for kind in NEW_NOTICE_TEXTS:
             self.assertIn(kind, NOTICE_KINDS)
@@ -317,6 +358,119 @@ class SchemaTests(ModelCase):
         self.assertEqual(len(set(AUDIT_ACTIONS)), len(AUDIT_ACTIONS))
         self.assertTrue(all(len(kind) <= 32 for kind in NOTICE_KINDS))
         self.assertTrue(all(len(action) <= 32 for action in AUDIT_ACTIONS))
+
+
+class DeleteTests(ModelCase):
+    """A hard DELETE of a post or a user with the foreign keys enforced, as
+    PostgreSQL does always and SQLite does with PRAGMA foreign_keys=ON."""
+
+    def setUp(self):
+        super().setUp()
+        with db.engine.connect() as connection:
+            connection.exec_driver_sql('PRAGMA foreign_keys=ON')
+        self.assertEqual(
+            db.session.execute(sa.text('PRAGMA foreign_keys')).scalar(), 1)
+
+    def tearDown(self):
+        db.session.rollback()
+        db.session.execute(sa.text('PRAGMA foreign_keys=OFF'))
+        super().tearDown()
+
+    def count(self, model):
+        return db.session.scalar(
+            sa.select(sa.func.count()).select_from(model))
+
+    def delete(self, model, *conditions):
+        db.session.execute(sa.delete(model).where(*conditions))
+        db.session.commit()
+
+    def test_a_tagged_liked_post_can_be_deleted(self):
+        post = self.add_post(self.alice, 'hello #cats')
+        tag = self.add_tag('cats', post)
+        db.session.add(PostLike(user_id=self.bob.id, post_id=post.id))
+        db.session.commit()
+        self.delete(Post, Post.id == post.id)
+        self.assertEqual(self.count(Post), 0)
+        self.assertEqual(self.count(PostTag), 0)
+        self.assertEqual(self.count(PostLike), 0)
+        self.assertEqual(self.count(Tag), 1)
+        self.assertEqual(db.session.get(Tag, tag.id).name, 'cats')
+
+    def test_the_pointers_to_a_deleted_post_are_cleared(self):
+        post = self.add_post(self.alice, 'Big news')
+        article = Article(author_id=self.alice.id, title='Big news',
+                          slug='big-news', companion_post_id=post.id)
+        bot = self.add_user('helper', is_bot=True, owner_id=self.alice.id)
+        db.session.add(article)
+        db.session.flush()
+        post.article_id = article.id
+        agent = Agent(owner_id=self.alice.id, user_id=bot.id, name='helper')
+        digest = Digest(user_id=self.bob.id, week_key='2026-W49', token='tok')
+        db.session.add_all([agent, digest])
+        db.session.flush()
+        db.session.add_all([
+            AgentDraft(agent_id=agent.id, slot_key='mon', post_id=post.id),
+            DigestLink(digest_id=digest.id, n=1, url='/post', post_id=post.id)])
+        db.session.commit()
+        self.delete(Post, Post.id == post.id)
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(Article, article.id)
+                          .companion_post_id)
+        self.assertIsNone(db.session.scalar(sa.select(AgentDraft.post_id)))
+        self.assertIsNone(db.session.scalar(sa.select(DigestLink.post_id)))
+        self.assertEqual(self.count(AgentDraft), 1)
+        self.assertEqual(self.count(DigestLink), 1)
+
+    def test_a_deleted_article_leaves_its_companion_post(self):
+        post = self.add_post(self.alice, 'Big news')
+        article = Article(author_id=self.alice.id, title='Big news',
+                          slug='big-news', companion_post_id=post.id)
+        db.session.add(article)
+        db.session.flush()
+        post.article_id = article.id
+        db.session.add(ArticleRevision(article_id=article.id, number=1))
+        db.session.commit()
+        self.delete(Article, Article.id == article.id)
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(Post, post.id).article_id)
+        self.assertEqual(self.count(ArticleRevision), 0)
+
+    def test_a_user_with_likes_and_the_rest_can_be_deleted(self):
+        post = self.add_post(self.alice, 'hello #cats')
+        tag = self.add_tag('cats', post)
+        bot = self.add_user('helper', is_bot=True, owner_id=self.bob.id)
+        db.session.flush()
+        agent = Agent(owner_id=self.bob.id, user_id=bot.id, name='helper')
+        digest = Digest(user_id=self.bob.id, week_key='2026-W49', token='tok')
+        room = PracticeRoom(user_id=self.bob.id, role='engineer',
+                            level='junior', language='en', length='short')
+        article = Article(author_id=self.bob.id, title='T', slug='t')
+        db.session.add_all([agent, digest, room, article])
+        db.session.flush()
+        tag.trend_blocked_by_id = self.bob.id
+        db.session.add_all([
+            PostLike(user_id=self.bob.id, post_id=post.id),
+            UserMute(user_id=self.bob.id, muted_user_id=self.carol.id),
+            UserMute(user_id=self.carol.id, muted_user_id=self.bob.id),
+            TagFollow(user_id=self.bob.id, tag_id=tag.id),
+            MutedTerm(user_id=self.bob.id, kind='word', value='spam'),
+            Affinity(user_id=self.bob.id, kind='author', ref_id=self.carol.id),
+            DigestOpen(digest_id=digest.id),
+            AgentDraft(agent_id=agent.id, slot_key='mon'),
+            PracticeTurn(room_id=room.id, number=1, speaker='interviewer'),
+            ArticleRevision(article_id=article.id, number=1),
+            CtaDomain(domain='example.com', added_by_id=self.bob.id)])
+        db.session.commit()
+        self.delete(User, User.id == self.bob.id)
+        db.session.expire_all()
+        for model in (PostLike, UserMute, TagFollow, MutedTerm, Affinity,
+                      Digest, DigestOpen, Agent, AgentDraft, PracticeRoom,
+                      PracticeTurn, Article, ArticleRevision):
+            self.assertEqual(self.count(model), 0, model.__name__)
+        self.assertIsNone(db.session.get(Tag, tag.id).trend_blocked_by_id)
+        self.assertIsNone(db.session.get(User, bot.id).owner_id)
+        self.assertIsNone(db.session.scalar(sa.select(CtaDomain.added_by_id)))
+        self.assertEqual(self.count(CtaDomain), 1)
 
 
 class FeedFilterTests(ModelCase):
@@ -435,6 +589,65 @@ class FeedFilterTests(ModelCase):
         db.session.commit()
         self.assertEqual(self.listed(self.bob), [companion.id, other.id])
 
+    def announce(self, post, slug, status, post_points, article_points):
+        """An article of `post`, linked from the post, from the article or
+        from both."""
+        article = Article(
+            author_id=self.alice.id, title=slug, slug=slug, status=status,
+            companion_post_id=post.id if article_points else None)
+        db.session.add(article)
+        db.session.flush()
+        if post_points:
+            post.article_id = article.id
+        db.session.commit()
+        return article
+
+    def test_either_link_of_an_unpublished_article_leaves_its_post_out(self):
+        kept = self.add_post(self.alice, 'Something else')
+        links = (('post', True, False), ('article', False, True),
+                 ('both', True, True))
+        for status in UNPUBLISHED:
+            for name, post_points, article_points in links:
+                post = self.add_post(self.alice, f'{name} {status}')
+                self.announce(post, f'{name}-{status}', status, post_points,
+                              article_points)
+        self.assertEqual(self.listed(self.bob), [kept.id])
+        self.assertEqual(self.listed(self.alice, strict=False), [kept.id])
+
+    def test_the_post_of_a_published_article_stays_whichever_way_linked(self):
+        kept = [self.add_post(self.alice, 'Something else').id]
+        for name, post_points, article_points in (
+                ('post', True, False), ('article', False, True),
+                ('both', True, True)):
+            post = self.add_post(self.alice, f'{name} published')
+            self.announce(post, f'{name}-published', 'published',
+                          post_points, article_points)
+            kept.append(post.id)
+        self.assertEqual(self.listed(self.bob), kept)
+        self.assertEqual(self.listed(self.alice, strict=False), kept)
+
+    def test_a_post_comes_back_when_its_article_is_published(self):
+        post = self.add_post(self.alice, 'Big news')
+        article = self.announce(post, 'big-news', 'draft', True, False)
+        self.assertEqual(self.listed(self.bob), [])
+        article.status = 'published'
+        db.session.commit()
+        self.assertEqual(self.listed(self.bob), [post.id])
+
+    def test_a_muted_word_with_a_non_ascii_letter_ignores_the_case(self):
+        # SQLite's lower() folds only the letters A to Z and leaves any other
+        # letter as it is; PostgreSQL folds those by the database collation.
+        # The word and the posts below spell the non-ASCII letter the same
+        # way, so the match is case-insensitive on both and this test proves
+        # the ASCII part around the letter, not a fold of the letter itself.
+        self.mute(self.alice, 'word', 'Ärger')
+        shouted = self.add_post(self.bob, 'ÄRGER im Büro')
+        inside = self.add_post(self.bob, 'so viel Ärger heute')
+        quiet = self.add_post(self.bob, 'alles ruhig im Büro')
+        self.assertEqual(self.listed(self.alice), [quiet.id])
+        self.assertEqual(self.listed(self.alice, mutes=False),
+                         [shouted.id, inside.id, quiet.id])
+
     def test_an_anonymous_viewer_gets_no_mutes_or_blocks(self):
         post = self.add_post(self.bob, 'hello')
         self.add_post(self.bob, 'hidden', hidden=True)
@@ -488,6 +701,32 @@ class SerializeTests(ModelCase):
         post = self.add_post(self.alice, 'T', article_id=article.id)
         self.assertEqual(post_dict(post)['article_id'], article.id)
 
+    def test_a_page_reads_its_authors_and_owners_in_one_query_each(self):
+        bot = self.add_user('helper', is_bot=True, owner_id=self.alice.id)
+        db.session.commit()
+        authors = (self.alice, self.bob, self.bob, self.carol, bot, bot)
+        for number, author in enumerate(authors):
+            self.add_post(author, f'post {number}')
+        db.session.expunge_all()
+        posts = db.session.scalars(sa.select(Post).order_by(Post.id)).all()
+        statements = []
+
+        def record(connection, cursor, statement, *args):
+            statements.append(statement)
+
+        sa.event.listen(db.engine, 'before_cursor_execute', record)
+        try:
+            data = post_dicts(posts)
+        finally:
+            sa.event.remove(db.engine, 'before_cursor_execute', record)
+        # tags, likes, authors and owners: six posts by five distinct
+        # authors still cost four queries
+        self.assertLessEqual(len(statements), 4)
+        self.assertEqual([item['username'] for item in data],
+                         ['alice', 'bob', 'bob', 'carol', 'helper', 'helper'])
+        self.assertEqual(data[-1]['bot'], {'owner': 'alice'})
+        self.assertIsNone(data[0]['bot'])
+
     def test_post_page_has_the_paginated_shape(self):
         posts = [self.add_post(self.alice, f'post {n}') for n in range(3)]
         query = sa.select(Post).order_by(Post.id)
@@ -515,11 +754,31 @@ class SerializeTests(ModelCase):
 class SeamTests(unittest.TestCase):
     def test_the_api_answers_a_service_error_as_its_message(self):
         app = create_app(TestConfig)
-        with app.test_request_context():
-            body, status = handle_service_error(
-                ServiceError(409, _l('That was already done.')))
-        self.assertEqual(status, 409)
-        self.assertEqual(body, {'error': 'That was already done.'})
+
+        def refuse_in_a_service():
+            raise ServiceError(409, _l('That was already done.'))
+
+        def refuse_in_a_part():
+            raise FeedError(404, _l('That tag does not exist.'))
+
+        # A test-only route of the api blueprint (its endpoint name carries
+        # the blueprint's), so the error goes through the handler that
+        # create_app really registered rather than a direct call.
+        app.add_url_rule('/api/probe/service-error',
+                         endpoint='api.probe_service_error',
+                         view_func=refuse_in_a_service)
+        app.add_url_rule('/api/probe/part-error',
+                         endpoint='api.probe_part_error',
+                         view_func=refuse_in_a_part)
+        client = app.test_client()
+        response = client.get('/api/probe/service-error')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json(),
+                         {'error': 'That was already done.'})
+        response = client.get('/api/probe/part-error')
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.get_json(),
+                         {'error': 'That tag does not exist.'})
 
     def test_each_part_has_its_own_service_error(self):
         for module, name in PART_ERRORS:
@@ -564,19 +823,63 @@ class SeamTests(unittest.TestCase):
                                         'show_less', 'follow_tag'))
         self.assertIsNone(record_signal(1, 'like', post=None, tag_ids=(2,)))
 
-    def test_create_app_starts_the_scheduler_and_loads_the_tag_module(self):
+    def test_create_app_starts_the_job_scheduler(self):
         with mock.patch('app.jobs.start_job_scheduler') as start:
             app = create_app(TestConfig)
         start.assert_called_once_with(app)
-        self.assertIn('app.feed.tags', sys.modules)
+
+    def test_create_app_attaches_the_tag_listener_in_a_fresh_process(self):
+        # A process that has not imported app.feed.tags yet: only create_app
+        # can be what attaches the before_flush listener the module defines.
+        script = "\n".join([
+            'import sys',
+            'import sqlalchemy as sa',
+            'from app import create_app, db',
+            'from config import Config',
+            'class FreshConfig(Config):',
+            '    TESTING = True',
+            "    SQLALCHEMY_DATABASE_URI = 'sqlite://'",
+            '    ELASTICSEARCH_URL = None',
+            "assert 'app.feed.tags' not in sys.modules, 'imported too early'",
+            'create_app(FreshConfig)',
+            "tags = sys.modules.get('app.feed.tags')",
+            "assert tags is not None, 'create_app did not import it'",
+            "assert sa.event.contains(db.session, 'before_flush', "
+            "tags.sync_post_tags), 'listener is not attached'"])
+        result = subprocess.run([sys.executable, '-c', script], cwd=ROOT,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def load_config(self, **environ):
+        """config.py run afresh in a private module, with the job tick keys
+        and PUBLIC_BASE_URL cleared and then `environ` set, so what the
+        machine running the tests exports and what a .env file holds cannot
+        change the answer."""
+        spec = importlib.util.spec_from_file_location(
+            'config_under_test', os.path.join(ROOT, 'config.py'))
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ), mock.patch('dotenv.load_dotenv'):
+            for key in ('PUBLIC_BASE_URL',) + JOB_TICK_KEYS:
+                os.environ.pop(key, None)
+            os.environ.update(environ)
+            spec.loader.exec_module(module)
+        return module.Config
 
     def test_the_config_has_the_job_ticks_and_the_base_url(self):
+        config = self.load_config()
         self.assertEqual(
-            (Config.TRENDING_JOB_SECONDS, Config.FOR_YOU_JOB_SECONDS,
-             Config.DIGEST_JOB_SECONDS, Config.ARTICLES_JOB_SECONDS,
-             Config.AGENTS_JOB_SECONDS, Config.PRACTICE_JOB_SECONDS),
+            tuple(getattr(config, key) for key in JOB_TICK_KEYS),
             (300, 600, 60, 60, 60, 60))
-        self.assertEqual(Config.PUBLIC_BASE_URL, 'http://localhost:5000')
+        self.assertEqual(config.PUBLIC_BASE_URL, 'http://localhost:5000')
+
+    def test_the_job_ticks_and_the_base_url_come_from_the_environment(self):
+        config = self.load_config(
+            PUBLIC_BASE_URL='https://blog.example.com',
+            TRENDING_JOB_SECONDS='7', PRACTICE_JOB_SECONDS='0')
+        self.assertEqual(config.PUBLIC_BASE_URL, 'https://blog.example.com')
+        self.assertEqual(config.TRENDING_JOB_SECONDS, 7)
+        self.assertEqual(config.PRACTICE_JOB_SECONDS, 0)
+        self.assertEqual(config.DIGEST_JOB_SECONDS, 60)
 
 
 class WebCase(unittest.TestCase):
@@ -635,6 +938,29 @@ class PostFormTests(WebCase):
         html = self.get_html('/index')
         self.assertIn('name="content_warning"', html)
         self.assertIn('Content warning (optional)', html)
+
+    def test_only_the_home_page_renders_a_content_warning_input(self):
+        self.assertEqual(
+            self.get_html('/index').count('name="content_warning"'), 1)
+        for url in ('/explore', '/user/bob', '/settings', '/bookmarks',
+                    '/inbox'):
+            self.assertNotIn('name="content_warning"', self.get_html(url),
+                             url)
+
+    def test_no_other_template_builds_a_content_warning_input(self):
+        # The warning gate of a post (post/body/_warning.html) shows the text
+        # and must not add a second input beside the one in index.html.
+        templates = os.path.join(ROOT, 'app', 'templates')
+        found = []
+        for folder, _, names in os.walk(templates):
+            for name in names:
+                path = os.path.join(folder, name)
+                with open(path, encoding='utf-8') as handle:
+                    text = handle.read()
+                if 'form.content_warning(' in text \
+                        or 'name="content_warning"' in text:
+                    found.append(os.path.relpath(path, templates))
+        self.assertEqual(found, ['index.html'])
 
     def test_a_content_warning_is_stored_trimmed(self):
         response = self.client.post('/index', data={
@@ -750,9 +1076,9 @@ class PostRenderTests(WebCase):
                 Post(body='bob hides this', user_id=self.bob_id,
                      language='en', hidden=True)])
             db.session.commit()
-        self.overrides = {name: '' for name in EMPTY_FRAGMENTS}
-        self.overrides['post/actions/_translate.html'] = \
-            LEGACY_TRANSLATE_BLOCK
+        # Only the original _post.html is swapped in, and only while the legacy
+        # side renders: the split side reads the real files of the repo.
+        self.overrides = {}
         self.app.jinja_loader = ChoiceLoader([
             DictLoader(self.overrides), self.app.jinja_loader])
         self.clients = {'alice': self.client, 'root': self.sign_in('root')}
@@ -846,8 +1172,10 @@ class CliTests(WebCase):
         self.assertEqual(result.output.splitlines(), ['digest', 'trending'])
 
     def test_jobs_run_runs_the_named_job_and_prints_its_counts(self):
-        with mock.patch('app.jobs.run_job',
-                        return_value={'sent': 2, 'failed': 0}) as run:
+        with mock.patch('app.jobs.list_jobs',
+                        return_value=['digest', 'trending']), \
+                mock.patch('app.jobs.run_job',
+                           return_value={'sent': 2, 'failed': 0}) as run:
             result = self.runner.invoke(args=['jobs', 'run', 'digest'])
         self.assertEqual(result.exit_code, 0, result.output)
         run.assert_called_once_with('digest')
@@ -855,16 +1183,28 @@ class CliTests(WebCase):
                          ['sent: 2', 'failed: 0'])
 
     def test_jobs_run_says_so_when_there_is_no_result(self):
-        with mock.patch('app.jobs.run_job', return_value=None):
+        with mock.patch('app.jobs.list_jobs', return_value=['digest']), \
+                mock.patch('app.jobs.run_job', return_value=None):
             result = self.runner.invoke(args=['jobs', 'run', 'digest'])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn('digest: no result', result.output)
 
-    def test_jobs_run_refuses_an_unknown_name(self):
-        with mock.patch('app.jobs.run_job', side_effect=KeyError('nope')):
+    def test_jobs_run_refuses_a_name_that_is_not_listed(self):
+        with mock.patch('app.jobs.list_jobs', return_value=['digest']), \
+                mock.patch('app.jobs.run_job') as run:
             result = self.runner.invoke(args=['jobs', 'run', 'nope'])
         self.assertEqual(result.exit_code, 2)
         self.assertIn('there is no job named nope', result.output)
+        run.assert_not_called()
+
+    def test_a_key_error_inside_a_job_is_not_a_missing_job(self):
+        with mock.patch('app.jobs.list_jobs', return_value=['digest']), \
+                mock.patch('app.jobs.run_job',
+                           side_effect=KeyError('week_key')):
+            result = self.runner.invoke(args=['jobs', 'run', 'digest'])
+        self.assertIsInstance(result.exception, KeyError)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertNotIn('there is no job named', result.output)
 
     def test_backfill_tags_prints_the_counts(self):
         with mock.patch('app.feed.tags.backfill_tags',
@@ -976,6 +1316,10 @@ class MigrationCase(unittest.TestCase):
                          {'ix_post_tag_tag_id': ['tag_id']})
         self.assertEqual(indexes['post_like'],
                          {'ix_post_like_post_id': ['post_id']})
+        self.assertEqual(indexes['post']['ix_post_article_id'],
+                         ['article_id'])
+        self.assertEqual(indexes['article']['ix_article_companion_post_id'],
+                         ['companion_post_id'])
         self.assertEqual(foreign_keys['post']['fk_post_article_id_article'],
                          (['article_id'], 'article'))
         self.assertEqual(foreign_keys['user']['fk_user_owner_id_user'],
@@ -997,17 +1341,55 @@ class MigrationCase(unittest.TestCase):
             'VALUES (1, \'hello\', :now, 1)',
             'INSERT INTO usage_counter (scope, subject_id, bucket) '
             'VALUES (\'translate\', 1, \'2026-12-07T10\')',
-            'INSERT INTO digest (user_id, week_key, token, created_at) '
-            'VALUES (1, \'2026-W49\', \'tok\', :now)',
-            'INSERT INTO article (author_id, slug, created_at, updated_at) '
-            'VALUES (1, \'a-post\', :now, :now)',
-            'INSERT INTO agent (owner_id, user_id, name, created_at) '
-            'VALUES (1, 1, \'helper\', :now)',
+            'INSERT INTO digest (user_id, week_key, token) '
+            'VALUES (1, \'2026-W49\', \'tok\')',
+            'INSERT INTO article (author_id, slug) '
+            'VALUES (1, \'a-post\')',
+            'INSERT INTO agent (owner_id, user_id, name) '
+            'VALUES (1, 1, \'helper\')',
             'INSERT INTO practice_room (user_id, role, level, language, '
-            'length, created_at, last_activity_at) VALUES '
-            '(1, \'engineer\', \'junior\', \'en\', \'short\', :now, :now)',
-            'INSERT INTO practice_report (room_id, created_at) '
-            'VALUES (1, :now)')
+            'length) VALUES '
+            '(1, \'engineer\', \'junior\', \'en\', \'short\')',
+            'INSERT INTO practice_report (room_id) VALUES (1)',
+            'INSERT INTO post_like (user_id, post_id) VALUES (1, 1)',
+            'INSERT INTO tag (id, name) VALUES (1, \'cats\')',
+            'INSERT INTO tag_follow (user_id, tag_id) VALUES (1, 1)',
+            'INSERT INTO muted_term (user_id, kind, value) '
+            'VALUES (1, \'word\', \'spam\')',
+            'INSERT INTO article_cta_click (article_id) VALUES (1)',
+            'INSERT INTO article_revision (article_id, number) VALUES (1, 1)',
+            'INSERT INTO post_edit (post_id, version, body) '
+            'VALUES (1, 1, \'hello\')',
+            'INSERT INTO post_translation (post_id, lang, text) '
+            'VALUES (1, \'es\', \'hola\')',
+            'INSERT INTO digest_open (digest_id) VALUES (1)',
+            'INSERT INTO digest_click (digest_id, link_n) VALUES (1, 1)',
+            'INSERT INTO cta_domain (domain) VALUES (\'example.com\')',
+            'INSERT INTO content_plan (user_id, brief, status) '
+            'VALUES (1, \'a brief\', \'ready\')',
+            'INSERT INTO for_you_run (user_id) VALUES (1)',
+            'INSERT INTO affinity (user_id, kind, ref_id) '
+            'VALUES (1, \'author\', 1)',
+            'INSERT INTO tag_summary (tag_id, text) VALUES (1, \'cats\')',
+            'INSERT INTO user_mute (user_id, muted_user_id) VALUES (1, 1)',
+            'INSERT INTO practice_share (room_id, token) '
+            'VALUES (1, \'share\')',
+            'INSERT INTO trending_entry (rank, tag_id, score, post_count) '
+            'VALUES (1, 1, 1.0, 1)',
+            'INSERT INTO gemini_call (feature, duration_ms, outcome) '
+            'VALUES (\'translate\', 10, \'ok\')')
+        for table in ('digest', 'article', 'agent', 'practice_room',
+                      'practice_report', 'post_like', 'tag_follow',
+                      'muted_term', 'article_cta_click', 'article_revision',
+                      'post_edit', 'post_translation', 'digest_open',
+                      'digest_click', 'cta_domain', 'content_plan', 'for_you_run', 'affinity',
+                      'tag_summary', 'user_mute', 'practice_share',
+                      'trending_entry', 'gemini_call'):
+            for column in self.timestamp_columns(table):
+                self.assertRegex(
+                    self.select_row(
+                        'SELECT "%s" FROM %s' % (column, table))[0],
+                    r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d', (table, column))
         self.assertEqual(self.select_row(
             'SELECT timezone, show_cw_always, digest_enabled, digest_day, '
             'is_bot, practice_quota, owner_id, preferred_language, '
@@ -1033,6 +1415,114 @@ class MigrationCase(unittest.TestCase):
         self.assertEqual(self.select_row(
             'SELECT status, attempts, skills_json FROM practice_report'),
             ('pending', 0, '[]'))
+
+    def timestamp_columns(self, table):
+        """The NOT NULL timestamp columns of `table` that the model gives a
+        database default."""
+        return [column.name for column in db.metadata.tables[table].columns
+                if isinstance(column.type, sa.DateTime)
+                and not column.nullable]
+
+    def test_every_not_null_timestamp_has_a_server_default(self):
+        self.migrate_to(FEED_HEAD)
+        _, columns, _, _, _ = self.inspect()
+        for name in NEW_TABLES:
+            for column in columns[name].values():
+                if isinstance(column['type'], sa.DateTime) \
+                        and not column['nullable']:
+                    self.assertIsNotNone(column['default'],
+                                         (name, column['name']))
+
+    def test_the_long_messages_are_text_columns(self):
+        self.migrate_to(FEED_HEAD)
+        _, columns, _, _, _ = self.inspect()
+        for table, column in TEXT_COLUMNS:
+            self.assertIsInstance(columns[table][column]['type'], sa.Text,
+                                  (table, column))
+
+    def test_every_foreign_key_acts_on_delete_as_the_model_does(self):
+        self.migrate_to(FEED_HEAD)
+        with self.app.app_context():
+            db.engine.dispose()
+            inspector = sa.inspect(db.engine)
+            reflected = {name: {f['name']: f['options'].get('ondelete')
+                                for f in inspector.get_foreign_keys(name)}
+                         for name in NEW_TABLES + ('user', 'post')}
+        added = {'user': ('fk_user_owner_id_user',),
+                 'post': ('fk_post_article_id_article',)}
+        for name in NEW_TABLES + ('user', 'post'):
+            for constraint in db.metadata.tables[name].foreign_key_constraints:
+                if name in added and constraint.name not in added[name]:
+                    continue
+                self.assertIn(constraint.name, reflected[name], name)
+                self.assertEqual(reflected[name][constraint.name],
+                                 constraint.ondelete,
+                                 (name, constraint.name))
+        for name in NEW_TABLES:
+            for fk_name, action in reflected[name].items():
+                self.assertIn(action, ('CASCADE', 'SET NULL'),
+                              (name, fk_name))
+        self.assertEqual(reflected['user']['fk_user_owner_id_user'],
+                         'SET NULL')
+        self.assertEqual(reflected['post']['fk_post_article_id_article'],
+                         'SET NULL')
+
+    def delete_with_foreign_keys_on(self, *statements):
+        with self.app.app_context():
+            db.engine.dispose()
+            with db.engine.connect() as connection:
+                connection.exec_driver_sql('PRAGMA foreign_keys=ON')
+                for statement in statements:
+                    params = {'now': NOW_TEXT} if ':now' in statement else {}
+                    connection.execute(sa.text(statement), params)
+                connection.commit()
+
+    def seed_rows(self):
+        self.run_sql(
+            'INSERT INTO "user" (id, username, email) VALUES '
+            '(1, \'alice\', \'alice@example.com\'), '
+            '(2, \'bob\', \'bob@example.com\')',
+            'INSERT INTO post (id, body, timestamp, user_id) '
+            'VALUES (1, \'hello\', :now, 1)',
+            'INSERT INTO tag (id, name, trend_blocked_by_id) '
+            'VALUES (1, \'cats\', 2)',
+            'INSERT INTO post_tag (post_id, tag_id) VALUES (1, 1)',
+            'INSERT INTO post_like (user_id, post_id) VALUES (2, 1)',
+            'INSERT INTO tag_follow (user_id, tag_id) VALUES (2, 1)',
+            'INSERT INTO article (id, author_id, slug, companion_post_id) '
+            'VALUES (1, 2, \'big-news\', 1)',
+            'UPDATE post SET article_id = 1 WHERE id = 1',
+            'INSERT INTO cta_domain (domain, added_by_id) '
+            'VALUES (\'example.com\', 2)')
+
+    def test_a_post_can_be_deleted_from_the_migrated_schema(self):
+        self.migrate_to(FEED_HEAD)
+        self.seed_rows()
+        self.delete_with_foreign_keys_on('DELETE FROM post WHERE id = 1')
+        self.assertEqual(self.select_row(
+            'SELECT (SELECT count(*) FROM post_tag), '
+            '(SELECT count(*) FROM post_like), '
+            '(SELECT companion_post_id FROM article WHERE id = 1), '
+            '(SELECT count(*) FROM tag)'), (0, 0, None, 1))
+
+    def test_an_article_can_be_deleted_from_the_migrated_schema(self):
+        self.migrate_to(FEED_HEAD)
+        self.seed_rows()
+        self.delete_with_foreign_keys_on('DELETE FROM article WHERE id = 1')
+        self.assertEqual(self.select_row(
+            'SELECT article_id FROM post WHERE id = 1'), (None,))
+
+    def test_a_user_can_be_deleted_from_the_migrated_schema(self):
+        self.migrate_to(FEED_HEAD)
+        self.seed_rows()
+        self.delete_with_foreign_keys_on('DELETE FROM "user" WHERE id = 2')
+        self.assertEqual(self.select_row(
+            'SELECT (SELECT count(*) FROM post_like), '
+            '(SELECT count(*) FROM tag_follow), '
+            '(SELECT count(*) FROM article), '
+            '(SELECT trend_blocked_by_id FROM tag WHERE id = 1), '
+            '(SELECT added_by_id FROM cta_domain), '
+            '(SELECT count(*) FROM post)'), (0, 0, 0, None, None, 1))
 
     def test_downgrade_drops_what_it_added_and_keeps_the_rows(self):
         self.migrate_to(AI_HEAD)

@@ -39,25 +39,34 @@ def like_counts_by_post(post_ids):
     return dict(rows.all())
 
 
-def usernames_by_id(user_ids):
+def authors_by_id(user_ids):
+    """The users with these ids, in one query."""
     if not user_ids:
         return {}
-    rows = db.session.execute(
-        sa.select(User.id, User.username).where(User.id.in_(user_ids)))
-    return dict(rows.all())
+    users = db.session.scalars(sa.select(User).where(User.id.in_(user_ids)))
+    return {user.id: user for user in users}
+
+
+def bot_of(author, owners):
+    """{'owner': username} for a bot account, None for a person."""
+    if not author.is_bot:
+        return None
+    owner = owners.get(author.owner_id)
+    return {'owner': owner.username if owner else None}
 
 
 def post_dicts(posts, viewer=None):
-    """post_dict for each of `posts`, with the tags, likes and bot owners read
-    in one query each rather than one per post."""
+    """post_dict for each of `posts`, with the tags, likes, authors and bot
+    owners read in one query each rather than one per post."""
     posts = list(posts)
     if not posts:
         return []
     post_ids = [post.id for post in posts]
     tags = tag_names_by_post(post_ids)
     likes = like_counts_by_post(post_ids)
-    owners = usernames_by_id({post.author.owner_id for post in posts
-                              if post.author.is_bot and post.author.owner_id})
+    authors = authors_by_id({post.user_id for post in posts})
+    owners = authors_by_id({author.owner_id for author in authors.values()
+                            if author.is_bot and author.owner_id})
     return [{
         'id': post.id,
         'body': post.body,
@@ -66,13 +75,12 @@ def post_dicts(posts, viewer=None):
         'gif_url': post.gif_url,
         'content_warning': post.content_warning,
         'user_id': post.user_id,
-        'username': post.author.username,
+        'username': authors[post.user_id].username,
         'tags': tags.get(post.id, []),
         'like_count': likes.get(post.id, 0),
         'edited_at': iso_z(post.edited_at),
         'article_id': post.article_id,
-        'bot': {'owner': owners.get(post.author.owner_id)}
-        if post.author.is_bot else None,
+        'bot': bot_of(authors[post.user_id], owners),
     } for post in posts]
 
 
