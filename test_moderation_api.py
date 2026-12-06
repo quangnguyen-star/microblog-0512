@@ -313,7 +313,8 @@ class ModerationApiCase(unittest.TestCase):
         self.assertEqual(set(item), {
             'post_id', 'body', 'author', 'moderation_status',
             'report_count', 'reasons', 'oldest_report_at', 'age_hours',
-            'overdue', 'escalated'})
+            'overdue', 'escalated', 'ai'})
+        self.assertEqual(item['ai']['status'], 'not_scored')
         self.assertEqual(item['post_id'], post_id)
         self.assertEqual(item['body'], 'post by author')
         self.assertEqual(item['author'], {'id': self.ids['author'],

@@ -5,6 +5,11 @@
     <p><a href="{{ url_for('main.moderation_queue') }}">{{ _('Back to the queue') }}</a></p>
     {% include 'moderation/_post_card.html' %}
 
+    <h2 class="h4">{{ _('AI suggestion') }}</h2>
+    <div class="mb-4">
+        {% include 'moderation/_ai_score.html' %}
+    </div>
+
     <h2 class="h4">{{ _('Open reports') }}</h2>
     {% if reports %}
     <ul class="list-group mb-4">
@@ -60,4 +65,5 @@
     {% else %}
     <p data-testid="no-open-reports">{{ _('This post has no open reports.') }}</p>
     {% endif %}
+    <script src="{{ url_for('static', filename='moderation_scores.js') }}" defer></script>
 {% endblock %}

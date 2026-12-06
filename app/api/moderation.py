@@ -12,6 +12,7 @@ from app.moderation import ModerationError
 from app.moderation.appeals import decide_appeal, reviewable_appeals
 from app.moderation.decisions import decide_reports
 from app.moderation.reports import queue_rows
+from app.moderation.scores import score_for_post, score_view
 from app.pagination import requested_page
 
 
@@ -40,9 +41,9 @@ def get_appeal_or_404(appeal_id):
     return db.get_or_404(Appeal, appeal_id)
 
 
-def collection_dict(items, serialize, endpoint):
+def collection_dict(items, serialize, endpoint, **link_args):
     """The items/_meta/_links shape of to_collection_dict, paged by hand over
-    a Python list."""
+    a Python list. `link_args` are repeated in every link."""
     page = requested_page()
     per_page = min(max(request.args.get('per_page', 10, type=int), 1), 100)
     total = len(items)
@@ -57,11 +58,12 @@ def collection_dict(items, serialize, endpoint):
             'total_items': total
         },
         '_links': {
-            'self': url_for(endpoint, page=page, per_page=per_page),
-            'next': url_for(endpoint, page=page + 1, per_page=per_page)
-            if page < pages else None,
-            'prev': url_for(endpoint, page=page - 1, per_page=per_page)
-            if page > 1 else None
+            'self': url_for(endpoint, page=page, per_page=per_page,
+                            **link_args),
+            'next': url_for(endpoint, page=page + 1, per_page=per_page,
+                            **link_args) if page < pages else None,
+            'prev': url_for(endpoint, page=page - 1, per_page=per_page,
+                            **link_args) if page > 1 else None
         }
     }
 
@@ -77,7 +79,8 @@ def queue_item(row):
         'oldest_report_at': iso(row.oldest_report_at),
         'age_hours': row.age_hours,
         'overdue': row.overdue,
-        'escalated': row.escalated
+        'escalated': row.escalated,
+        'ai': row.ai
     }
 
 
@@ -97,8 +100,19 @@ def appeal_item(appeal):
 @bp.route('/moderation/queue', methods=['GET'])
 @token_auth.login_required
 def get_moderation_queue():
-    rows = queue_rows(token_auth.current_user())
-    return collection_dict(rows, queue_item, 'api.get_moderation_queue')
+    sort = request.args.get('sort', 'age')
+    rows = queue_rows(token_auth.current_user(), sort)
+    link_args = {} if sort == 'age' else {'sort': sort}
+    return collection_dict(rows, queue_item, 'api.get_moderation_queue',
+                           **link_args)
+
+
+@bp.route('/moderation/scores/<int:post_id>', methods=['GET'])
+@token_auth.login_required
+def get_moderation_score(post_id):
+    require_moderator()
+    post = get_post_or_404(post_id)
+    return {'post_id': post.id, **score_view(score_for_post(post.id))}
 
 
 @bp.route('/moderation/posts/<int:id>/decision', methods=['POST'])

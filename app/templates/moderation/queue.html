@@ -3,6 +3,10 @@
 {% block content %}
     <h1>{{ _('Moderation') }}</h1>
     {% if rows %}
+    <nav class="mb-3" aria-label="{{ _('Sort the queue') }}">
+        <a class="btn btn-sm btn-outline-secondary{% if sort == 'score' %} active{% endif %}" href="{{ url_for('main.moderation_queue', sort='score') }}" data-testid="queue-sort-score"{% if sort == 'score' %} aria-current="true"{% endif %}>{{ _('Sort by highest score') }}</a>
+        <a class="btn btn-sm btn-outline-secondary{% if sort != 'score' %} active{% endif %}" href="{{ url_for('main.moderation_queue') }}" data-testid="queue-sort-age"{% if sort != 'score' %} aria-current="true"{% endif %}>{{ _('Sort by age') }}</a>
+    </nav>
     <div class="table-responsive">
         <table class="table align-middle">
             <thead>
@@ -13,6 +17,7 @@
                     <th scope="col">{{ _('Reports') }}</th>
                     <th scope="col">{{ _('Oldest report') }}</th>
                     <th scope="col">{{ _('Status') }}</th>
+                    <th scope="col">{{ _('AI suggestion') }}</th>
                     <th scope="col"><span class="visually-hidden">{{ _('Actions') }}</span></th>
                 </tr>
             </thead>
@@ -37,6 +42,9 @@
                         {% if row.escalated %}
                         <span class="badge text-bg-warning" data-testid="queue-escalated-{{ row.post.id }}">{{ _('Escalated') }}</span>
                         {% endif %}
+                    </td>
+                    <td style="min-width: 16rem; max-width: 24rem;">
+                        {% with post=row.post, ai=row.ai %}{% include 'moderation/_ai_score.html' %}{% endwith %}
                     </td>
                     <td class="text-end">
                         <a class="btn btn-sm btn-primary" href="{{ url_for('main.moderation_post', post_id=row.post.id) }}" data-testid="queue-review-{{ row.post.id }}">{{ _('Review') }}</a>
@@ -92,4 +100,5 @@
         {% include 'moderation/_message_queue.html' %}
     </section>
     {% endif %}
+    <script src="{{ url_for('static', filename='moderation_scores.js') }}" defer></script>
 {% endblock %}

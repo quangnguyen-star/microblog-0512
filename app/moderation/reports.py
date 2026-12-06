@@ -11,8 +11,11 @@ from app.models import AuditLog, Post, Report, User
 from app.moderation import ModerationError, utcnow
 from app.moderation.rules import (
     AUTO_HIDE_REPORTS, REPORT_NOTE_MAX, REPORT_REASONS, TARGET_HOURS)
+from app.moderation.scores import score_view, scores_for_posts
 
 REPORTABLE_STATUSES = ('visible', 'restored')
+QUEUE_SORTS = ('age', 'score')
+SUGGESTION_RANK = {'remove': 0, 'warn': 1, 'dismiss': 2}
 
 
 @dataclass
@@ -24,6 +27,7 @@ class QueueRow:
     oldest_report_at: datetime
     overdue: bool
     escalated: bool
+    ai: dict
 
     @property
     def age_hours(self):
@@ -86,9 +90,35 @@ def report_post(reporter, post, reason, note=None):
     return report
 
 
-def queue_rows(viewer):
+def highest_score(ai):
+    """The top score among the criteria that were scored, or None."""
+    scored = [criterion['score'] for criterion in ai['criteria'].values()
+              if criterion['status'] == 'scored']
+    return max(scored) if scored else None
+
+
+def score_sort_key(row):
+    """Highest scored criterion first, then remove, warn, dismiss and no
+    suggestion, then the oldest report. A row with no score goes after every
+    scored one, in age order."""
+    age = (row.oldest_report_at, row.post.id)
+    top = highest_score(row.ai)
+    if top is None:
+        return (1, 0, 0) + age
+    return (0, -top, SUGGESTION_RANK.get(row.ai['suggestion'], 3)) + age
+
+
+def queue_rows(viewer, sort='age'):
+    """The open reports grouped by post, as QueueRow.
+
+    `sort` is 'age' (oldest report first) or 'score' (highest AI score first,
+    see score_sort_key); anything else is a 400. The scores of the whole
+    queue are read in one query and only shown: they never filter a row.
+    """
     if not viewer.can_moderate():
         raise ModerationError(403, _l('Only moderators can see the queue.'))
+    if sort not in QUEUE_SORTS:
+        raise ModerationError(400, _l('Sort the queue by age or by score.'))
     query = (
         sa.select(Report).join(Report.post)
         .where(Report.status == 'open', Post.user_id != viewer.id)
@@ -99,6 +129,7 @@ def queue_rows(viewer):
 
     overdue_after = timedelta(hours=TARGET_HOURS)
     now = utcnow()
+    stored = scores_for_posts(list(by_post))
     rows = []
     for reports in by_post.values():
         escalated = any(r.escalated_at is not None for r in reports)
@@ -110,6 +141,10 @@ def queue_rows(viewer):
             post=post, author=post.author,
             reasons=Counter(r.reason for r in reports), count=len(reports),
             oldest_report_at=oldest, overdue=now - oldest > overdue_after,
-            escalated=escalated))
-    rows.sort(key=lambda row: (row.oldest_report_at, row.post.id))
+            escalated=escalated,
+            ai=score_view(stored.get(post.id))))
+    if sort == 'score':
+        rows.sort(key=score_sort_key)
+    else:
+        rows.sort(key=lambda row: (row.oldest_report_at, row.post.id))
     return rows

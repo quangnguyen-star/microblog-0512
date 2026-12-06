@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% macro count(testid, value) -%}
+    <span data-testid="{{ testid }}">{{ value }}</span>
+{%- endmacro %}
+
+{% macro agreement(testid, stat) -%}
+    <span data-testid="{{ testid }}">{% if stat.rate is none %}{{ _('n/a') }}{% else %}{{ _('%(agreed)d of %(total)d (%(percent)d%%)', agreed=stat.agreed, total=stat.total, percent=(stat.rate * 100)|round|int) }}{% endif %}</span>
+{%- endmacro %}
+
+{% macro figures(r, prefix) %}
+    <h2 class="h4">{{ _('Rubric version %(version)d', version=r.version) }}</h2>
+    <table class="table table-sm">
+        <tbody>
+            <tr>
+                <th scope="row" class="fw-normal">{{ _('Decisions in range') }}</th>
+                <td class="text-end">{{ count(prefix ~ 'calib-decisions', r.decisions) }}</td>
+            </tr>
+            <tr>
+                <th scope="row" class="fw-normal">{{ _('Scored by the AI') }}</th>
+                <td class="text-end">{{ count(prefix ~ 'calib-scored', r.scored) }}</td>
+            </tr>
+            <tr>
+                <th scope="row" class="fw-normal">{{ _('Not scored') }}</th>
+                <td class="text-end">{{ count(prefix ~ 'calib-not-scored', r.not_scored) }}</td>
+            </tr>
+            <tr>
+                <th scope="row" class="fw-normal">{{ _('Criteria dropped') }}</th>
+                <td class="text-end">{{ count(prefix ~ 'calib-dropped-total', r.criteria_dropped.total) }}</td>
+            </tr>
+            {% for name in criteria %}
+            <tr>
+                <th scope="row" class="fw-normal ps-4">{{ criterion_labels[name] }}</th>
+                <td class="text-end">{{ count(prefix ~ 'calib-dropped-' ~ name, r.criteria_dropped[name]) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h3 class="h5">{{ _('Agreement with moderators') }}</h3>
+    <table class="table table-sm">
+        <tbody>
+            <tr>
+                <th scope="row" class="fw-normal">{{ _('Overall suggestion') }}</th>
+                <td class="text-end">{{ agreement(prefix ~ 'calib-agreement-overall', r.agreement.overall) }}</td>
+            </tr>
+            {% for name in criteria %}
+            <tr>
+                <th scope="row" class="fw-normal ps-4">{{ criterion_labels[name] }}</th>
+                <td class="text-end">{{ agreement(prefix ~ 'calib-agreement-' ~ name, r.agreement.per_criterion[name]) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h3 class="h5">{{ _('Suggested against decided') }}</h3>
+    <table class="table table-sm text-center">
+        <caption>{{ _('Rows are what the AI suggested, columns what moderators decided.') }}</caption>
+        <thead>
+            <tr>
+                <th scope="col"><span class="visually-hidden">{{ _('AI suggested') }}</span></th>
+                {% for decided in actions %}
+                <th scope="col">{{ action_labels[decided] }}</th>
+                {% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for suggested in actions %}
+            <tr>
+                <th scope="row">{{ action_labels[suggested] }}</th>
+                {% for decided in actions %}
+                <td>{{ count(prefix ~ 'confusion-' ~ suggested ~ '-' ~ decided, r.confusion[suggested][decided]) }}</td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+{% endmacro %}
+
+{% block content %}
+    <h1>{{ _('AI calibration') }}</h1>
+    <p class="text-muted">{{ _('How often the AI suggestion matched what moderators decided, for decisions made between the two dates (both included, UTC). Counts and links only: no post text and no names.') }}</p>
+
+    <form method="get" action="{{ url_for('main.ai_calibration') }}" class="row g-3 align-items-end mb-4">
+        <div class="col-sm-6 col-lg-2">
+            <label for="calibration-from" class="form-label">{{ _('From') }}</label>
+            <input type="date" class="form-control" id="calibration-from" name="from" value="{{ values.from }}">
+        </div>
+        <div class="col-sm-6 col-lg-2">
+            <label for="calibration-to" class="form-label">{{ _('To') }}</label>
+            <input type="date" class="form-control" id="calibration-to" name="to" value="{{ values.to }}">
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label for="calibration-version" class="form-label">{{ _('Rubric version') }}</label>
+            <select class="form-select" id="calibration-version" name="version">
+                {% for v in versions %}
+                <option value="{{ v.id }}"{% if v.id|string == values.version %} selected{% endif %}>{{ _('Version %(version)d', version=v.id) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label for="calibration-compare" class="form-label">{{ _('Compare with') }}</label>
+            <select class="form-select" id="calibration-compare" name="compare">
+                <option value=""{% if not compare %} selected{% endif %}>{{ _('No comparison') }}</option>
+                {% for v in versions %}
+                <option value="{{ v.id }}"{% if v.id|string == compare %} selected{% endif %}>{{ _('Version %(version)d', version=v.id) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="calibration-apply">{{ _('Show') }}</button>
+        </div>
+    </form>
+
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="calibration-error">{{ error }}</div>
+    {% else %}
+    <div class="row">
+        <div class="{% if comparison %}col-lg-6{% else %}col-12{% endif %}">
+            {{ figures(report, '') }}
+        </div>
+        {% if comparison %}
+        <div class="col-lg-6">
+            {{ figures(comparison, 'cmp-') }}
+        </div>
+        {% endif %}
+    </div>
+
+    <h2 class="h4 mt-3">{{ _('Recent disagreements') }}</h2>
+    <p class="text-muted">{{ _('The %(limit)d newest decisions that differ from what the AI suggested.', limit=disagreement_limit) }}</p>
+    {% if report.recent_disagreements %}
+    <ul class="list-group mb-4" data-testid="disagreements">
+        {% for d in report.recent_disagreements %}
+        <li class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2" data-testid="disagreement-{{ d.decision_id }}">
+            <span>
+                {{ _('The AI suggested %(suggested)s, moderators decided %(decided)s.', suggested=action_labels[d.suggested]|lower, decided=action_labels[d.decided]|lower) }}
+                <time class="text-muted" datetime="{{ d.decided_at }}">{{ d.decided_at|replace('T', ' ') }}</time>
+            </span>
+            <a href="{{ d.url }}">{{ _('Review post %(id)d', id=d.post_id) }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="disagreements-empty">{{ _('No disagreements in this range.') }}</p>
+    {% endif %}
+    {% endif %}
+{% endblock %}

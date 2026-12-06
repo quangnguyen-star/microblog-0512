@@ -1,0 +1,44 @@
+{# The AI suggestion for `post`: `ai` is its score_view dict. Only a suggestion, never a decision. #}
+{% if ai.status == 'queued' %}
+    {% set status_text = _('Queued for scoring') %}
+    {% set status_class = 'text-bg-light border' %}
+{% elif ai.status != 'scored' %}
+    {% set status_text = _('Not scored') %}
+    {% set status_class = 'text-bg-light border' %}
+{% elif ai.suggestion == 'remove' %}
+    {% set status_text = _('Suggestion: Remove') %}
+    {% set status_class = 'text-bg-danger' %}
+{% elif ai.suggestion == 'warn' %}
+    {% set status_text = _('Suggestion: Warn') %}
+    {% set status_class = 'text-bg-warning' %}
+{% elif ai.suggestion == 'dismiss' %}
+    {% set status_text = _('Suggestion: Dismiss') %}
+    {% set status_class = 'text-bg-secondary' %}
+{% else %}
+    {% set status_text = _('No suggestion') %}
+    {% set status_class = 'text-bg-light border' %}
+{% endif %}
+<div data-ai-score>
+    <span class="badge {{ status_class }}" data-testid="ai-status-{{ post.id }}">{{ status_text }}</span>
+    {% if ai.status == 'scored' %}
+    {% set criteria, segments = ai_score_parts(post, ai) %}
+    <div class="d-flex flex-wrap gap-1 mt-2" role="group" aria-label="{{ _('Scores per criterion') }}">
+        {% for name, label, criterion in criteria %}
+        <button type="button" class="btn btn-sm btn-outline-secondary" aria-pressed="false" data-criterion="{{ name }}" data-testid="ai-chip-{{ post.id }}-{{ name }}">{% if criterion.status == 'scored' %}{{ label }} {{ criterion.score }}{% else %}{{ label }} {{ _('Not scored') }}{% endif %}</button>
+        {% endfor %}
+    </div>
+    <p class="text-break mt-2 mb-1" data-testid="ai-text-{{ post.id }}">
+        {%- for text, names in segments -%}
+        {%- for name in names %}<mark class="ai-evidence bg-transparent text-reset p-0" data-criterion="{{ name }}" data-testid="ai-evidence-{{ post.id }}-{{ name }}">{% endfor -%}
+        {{ text }}
+        {%- for name in names %}</mark>{% endfor -%}
+        {%- endfor -%}
+    </p>
+    {% for name, label, criterion in criteria if criterion.rationale %}
+    <div class="ai-rationale small mb-1" data-criterion="{{ name }}">
+        <span class="fw-semibold">{{ label }}</span>
+        <p class="text-break mb-0" data-testid="ai-rationale-{{ post.id }}-{{ name }}">{{ criterion.rationale }}</p>
+    </div>
+    {% endfor %}
+    {% endif %}
+</div>

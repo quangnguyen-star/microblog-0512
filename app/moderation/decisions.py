@@ -9,6 +9,7 @@ from app.moderation.reports import clean_note
 from app.moderation.rules import (
     BLOCK_DAYS, DECISION_ACTIONS, REPORT_REASONS, WARN_LIMIT,
     WARN_WINDOW_DAYS)
+from app.moderation.scores import score_for_post, scoring_enabled
 
 REPORT_STATUS_AFTER = {
     'dismiss': 'dismissed', 'remove': 'actioned', 'warn': 'actioned'}
@@ -60,6 +61,24 @@ def block_after_warnings(author, post, now):
                     until=until.isoformat())
 
 
+def ai_snapshot(post, action):
+    """What the scoring assistant suggested, as Decision fields.
+
+    Only a scored row counts, and only while scoring is on. The row is read
+    and copied: it is never written, and nothing here changes what the
+    decision does.
+    """
+    empty = {'ai_score_id': None, 'ai_suggestion': None, 'ai_agreed': None}
+    if not scoring_enabled():
+        return empty
+    row = score_for_post(post.id)
+    if row is None or row.status != 'scored':
+        return empty
+    agreed = None if row.suggestion is None else row.suggestion == action
+    return {'ai_score_id': row.id, 'ai_suggestion': row.suggestion,
+            'ai_agreed': agreed}
+
+
 def decide_reports(moderator, post, action, reason=None, note=None):
     if not moderator.can_moderate():
         raise ModerationError(
@@ -84,7 +103,8 @@ def decide_reports(moderator, post, action, reason=None, note=None):
 
     now = utcnow()
     decision = Decision(post=post, moderator=moderator, action=action,
-                        reason=reason, note=note)
+                        reason=reason, note=note,
+                        **ai_snapshot(post, action))
     db.session.add(decision)
     db.session.flush()
     closed = close_open_reports(post, decision, now)

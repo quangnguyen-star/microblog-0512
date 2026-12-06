@@ -108,8 +108,8 @@ Audit immutability is enforced by ORM flush listeners and by having no edit or d
 | --- | --- | --- |
 | `main.report_post` | GET and POST `/post/<id>/report` | The report form for a signed-in user. |
 | `main.appeal_post` | POST `/post/<id>/appeal` | Files an appeal for the author of a removed post. |
-| `main.moderation_queue` | GET `/moderation` | The queue, for moderators. It also lists the appeals the viewer may review, and is the only web entry to appeals. For admins it ends with a "Message reports" section. |
-| `main.moderation_post` | GET and POST `/moderation/post/<id>` | One reported post and the decision form. |
+| `main.moderation_queue` | GET `/moderation` | The queue, for moderators, oldest report first or, with `?sort=score` (an unknown value means age), highest AI score first. Each row shows the AI suggestion. It also lists the appeals the viewer may review, and is the only web entry to appeals. For admins it ends with a "Message reports" section. |
+| `main.moderation_post` | GET and POST `/moderation/post/<id>` | One reported post, its AI suggestion and the decision form. |
 | `main.moderation_appeal` | GET and POST `/moderation/appeal/<id>` | One appeal and the outcome form. |
 | `main.report_message` | GET and POST `/messages/message/<id>/report` | The report form for the recipient of a direct message. |
 | `main.message_reports` | GET `/moderation/messages` | The reported messages, for admins only. |
@@ -119,6 +119,7 @@ Audit immutability is enforced by ORM flush listeners and by having no edit or d
 | `main.grant_moderator`, `main.revoke_moderator` | POST `/user/<username>/make_moderator` and `/remove_moderator` | Change the role. Admin only. |
 | `main.audit_log` | GET `/audit` | The audit log with filters, for admins. |
 | `main.transparency` | GET `/transparency` | Public monthly counts from `monthly_stats()`: reports by reason, decisions by outcome, share decided within `TARGET_HOURS`, median hours to a decision, appeals received and restored. It holds no names and no post text. |
+| `main.ai_calibration` | GET `/admin/calibration` | Admins only. How often the AI suggestion matched the decisions made between two dates, from `calibration_report()`: scored and not scored counts, criteria dropped, agreement overall and per criterion, a grid of suggested against decided, and the 20 newest disagreements as links. `from`, `to`, `version` and `compare` are query fields; a chosen `compare` version is shown in a second column over the same decisions. A bad date or version re-renders the form with the message and status 400. It writes nothing and shows no post text and no names. |
 
 ## API endpoints
 
@@ -127,12 +128,14 @@ All of these are under `/api` and need a bearer token from `POST /api/tokens`. A
 | Endpoint | Success | Errors |
 | --- | --- | --- |
 | `POST /api/posts/<id>/report` with `{reason, note?}` | 201 `{id, post_id, reason, note, status, created_at}` | 400 bad reason or note, 403 own post, 404 missing or not reportable, 409 already reported |
-| `GET /api/moderation/queue` | 200 paged items `{post_id, body, author {id, username}, moderation_status, report_count, reasons {reason: count}, oldest_report_at, age_hours, overdue, escalated}` | 403 not a moderator |
+| `GET /api/moderation/queue` with `?sort=age` (default) or `?sort=score` | 200 paged items `{post_id, body, author {id, username}, moderation_status, report_count, reasons {reason: count}, oldest_report_at, age_hours, overdue, escalated, ai}`, where `ai` is the score view below. The sort is applied before paging | 400 any other sort, 403 not a moderator |
+| `GET /api/moderation/scores/<id>` | 200 `{post_id, status, rubric_version, prompt_version, scored_at, suggestion, max_score, criteria}`. `status` is `not_scored` (also for every post while `GEMINI_API_KEY` is unset), `queued` or `scored`; `criteria` has `spam`, `harassment`, `false_information` and `adult_content`, each `{status, score, rationale, evidence [{start, end}], reason}` | 403 not a moderator, 404 |
 | `POST /api/moderation/posts/<id>/decision` with `{action, reason?, note?}` | 200 `{post_id, action, post_status, reports_closed}` | 400 bad input, 403 not a moderator, own post, or escalated for a non-admin, 404, 409 no open reports |
 | `POST /api/posts/<id>/appeal` with `{note}` | 201 `{id, post_id, status, created_at}` | 400 empty or too long note, 403 not the author, 404, 409 not removed, already appealed or window closed |
 | `GET /api/moderation/appeals` | 200 paged open appeals the caller may review, items `{id, post_id, body, note, created_at, removal_reason, removal_note}` | 403 not a moderator |
 | `POST /api/moderation/appeals/<id>/decision` with `{outcome}` | 200 `{id, status, post_status}` | 400 bad outcome, 403 the remover, the appellant or a non-moderator, 404, 409 already decided |
 | `GET /api/notifications` | 200 paged notices of the caller, newest first, items `{id, kind, post_id, data, created_at, read}` | |
+| `GET /api/admin/calibration?from=&to=&version=` (dates `YYYY-MM-DD`) | 200 `{version, from, to, decisions, scored, not_scored, criteria_dropped {total, <criterion>}, agreement {overall, per_criterion {<criterion>}} with each entry as {agreed, total, rate}, confusion {suggested: {decided: n}}, recent_disagreements [{decision_id, post_id, suggested, decided, decided_at, url}]}`. Both dates are included, in UTC; the defaults are today and 29 days before, and the current version. `rate` is rounded to 2 places and null when `total` is 0 | 400 bad date, reversed range or unknown version, 403 not an admin |
 
 The paged lists have the usual `items`, `_meta` and `_links`, with `per_page` defaulting to 10 and capped at 100. The queue and the appeal list are paged in Python over the service's list, the notices in SQL. `GET /api/notifications` does not mark notices read.
 
@@ -145,3 +148,13 @@ The paged lists have the usual `items`, `_meta` and `_links`, with `per_page` de
 Every change is a conditional update that touches only rows still in the old state, so running the sweep twice, or from two processes at once, does the work once. That is why the scheduler can safely run in more than one process.
 
 `create_app()` calls `start_scheduler(app)`, which starts one daemon thread per process that runs the sweep every `MODERATION_SWEEP_SECONDS` seconds. The setting defaults to 900, which is 15 minutes. The thread sleeps one interval before its first sweep. A value of 0 or less, or `TESTING`, turns it off, and a second start in the same process does nothing. A short-lived command such as `flask db upgrade` exits before the first sweep. An `rq worker` does not sweep in practice either: `app/tasks.py` calls `create_app()` when imported, but rq 1.15 imports it only inside the forked work-horse child that runs a job, never in the long-lived worker process, so the thread starts in each job's child and dies with it before its first sweep (a job would have to outlast the interval). That is harmless. A failed sweep is logged by exception class name only and the loop carries on. `flask moderation-sweep` runs the sweep once from the command line and prints the three counts `unblocked`, `overdue_posts` and `escalated_reports`.
+
+## AI suggestions in the queue
+
+The queue and the post page show what the scoring assistant suggested, and nothing more: a score never hides, removes or warns, and `decide_reports` does the same with and without one. `score_view()` in `app/moderation/scores.py` is the one shape shown, and `queue_rows()` reads the scores of the whole queue with a single `scores_for_posts()` call.
+
+`queue_rows(viewer, sort)` takes `age` (oldest report first, the default) or `score`; anything else is a `ModerationError` 400. The score order puts the highest scored criterion first, breaks ties by the suggestion (remove, warn, dismiss, none) and then by the oldest open report, and puts every post that is not scored, queued or shown as not scored while the key is unset, after the scored ones in age order.
+
+When `decide_reports` runs with scoring on and the post's newest row is `scored`, the new decision keeps `ai_score_id`, `ai_suggestion` and `ai_agreed` (true or false when there was a suggestion, `NULL` when the suggestion was empty). With the key unset, no row or a row that is not scored, all three stay `NULL`.
+
+`app/templates/moderation/_ai_score.html` is the partial both pages share. The status line is `ai-status-<post id>`; a scored post adds one chip button per criterion (`ai-chip-<post id>-<criterion>`), the text cut by `highlight_segments()` with a `mark` per highlighted segment (`ai-evidence-<post id>-<criterion>`) and each rationale (`ai-rationale-<post id>-<criterion>`). Without JavaScript every rationale is visible; `app/static/moderation_scores.js` then lets one chip at a time highlight its evidence and show its rationale. Rationales and text are always escaped.
