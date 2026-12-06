@@ -84,7 +84,7 @@ These keys have a default, so none is required in any environment. They are read
 | `AGENTS_JOB_SECONDS` | 60 | Seconds between runs of the agent drafting job. |
 | `PRACTICE_JOB_SECONDS` | 60 | Seconds between runs of the practice interview job. |
 
-A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. Until the platform card (M0N-100) lands, `app/jobs.py` is a stub: no job is registered or runs on its own, and `flask jobs list` and `flask jobs run <name>` raise `NotImplementedError`.
+A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. `docs/ai-platform.md` describes the scheduler.
 
 ## Seeding
 
