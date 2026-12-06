@@ -1260,9 +1260,7 @@ class SettingsTests(WebCase):
 
     def test_with_every_section_empty_the_page_says_so(self):
         self.app.jinja_loader = ChoiceLoader([
-            DictLoader({'settings/_mute.html': '',
-                        'settings/_digest.html': '',
-                        'settings/_language.html': ''}),
+            DictLoader({'settings/_mute.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)

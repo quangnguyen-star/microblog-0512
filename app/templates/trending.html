@@ -3,7 +3,7 @@
 {% block content %}
     <h1>{{ _('Trending') }}</h1>
     {% if computed_at %}
-    <p class="text-body-secondary" data-testid="trending-computed-at">{{ _('Computed') }} {{ moment(computed_at).format('lll') }}</p>
+    <p class="text-body-secondary" data-testid="trending-computed-at">{{ _('Computed %(when)s', when=moment(computed_at).format('lll')) }}</p>
     {% else %}
     <p class="text-body-secondary" data-testid="trending-not-computed">{{ _('The trending list has not been computed yet. It is updated every few minutes.') }}</p>
     {% endif %}
