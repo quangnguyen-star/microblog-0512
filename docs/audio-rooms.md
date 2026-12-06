@@ -1,0 +1,155 @@
+# Audio rooms
+
+A signed-in user can host a live audio room: schedule it for later or start it at once, put speakers and co-hosts on stage, and let listeners raise a hand to ask to speak. The core lives in `app/rooms/`: `rules.py` holds the limits and the state table, `service.py` the services, and `jobs.py` the `rooms_tick` job. The JSON API (`app/api/audio_rooms.py`) is a thin caller of the services, which raise `RoomError(status, message)` for a refusal. It is a subclass of `RetryableError` (`app/services.py`), and the API turns it into `error_response(status, message)`. The Live web pages, the room chat, the signalling and the recap belong to other cards and are not described here.
+
+## Workflow and states
+
+A room has one of four statuses, stored in `AudioRoom.status`. `TRANSITIONS` in `app/rooms/rules.py` is the table of the moves a room can make.
+
+| Status | Meaning | Can go to |
+| --- | --- | --- |
+| `scheduled` | Has a start time and is not open yet. Only its stage and the people who asked to be told can do anything with it. | `live`, `cancelled` |
+| `live` | Open. Listeners join, raise a hand and are put on stage. | `ended` |
+| `ended` | Over. It keeps its page, and everyone in it has left. | nothing |
+| `cancelled` | Called off, or never started. It keeps its page. | nothing |
+
+1. A user schedules a room with a title, up to three tags, an audience and a start time up to 14 days ahead, or starts one at once. The host is the room's only host and is on stage from the start.
+2. The host starts a scheduled room (`scheduled` to `live`). Starting at once creates the room already live. The host's followers, and the users who asked to be told, get a `room_started` notice, once.
+3. The host ends a live room (`live` to `ended`). Every member leaves it, their raised hands are lowered and the join tokens of the room (`audio_room_token`) stop working.
+4. The host cancels a scheduled room (`scheduled` to `cancelled`). The users who asked to be told get a `room_cancelled` notice, once.
+5. The `rooms_tick` job cancels a scheduled room that is 30 minutes late, and ends a live room whose host and co-hosts have not been seen for 5 minutes. See The job.
+
+A move the table does not allow is a 409 that names the room's state: `This room is <state>, so it cannot be <started|ended|cancelled>.` Every move is one conditional UPDATE on the old status under a lock on the room row, so two requests for the same room take turns and the loser gets that 409. `end_reason` says why a room is over: `host` or `no_staff` for an ended room, `host` or `not_started` for a cancelled one.
+
+## Rules
+
+**UTC times.** Times are stored as naive UTC and returned as timezone-aware ISO 8601 strings. `starts_at` is an ISO 8601 string; one without a zone is read as UTC, one with a zone is converted. It must not be more than a minute in the past (a start a moment ago still counts as now, for a client whose clock is a little off) or more than 14 days ahead.
+
+**Limits.** All of these are in `app/rooms/rules.py`, except the tag name.
+
+| Name | Value | Meaning |
+| --- | --- | --- |
+| `TITLE_MAX` | 80 | Longest title, after trimming. A title is required, and it cannot contain a control character (a NUL included): that is a 400, not a database error. |
+| `TAGS_MAX` | 3 | Most tags. Two spellings of one tag count once. |
+| tag name | 2 to 30 | Letters, digits or underscores, the same `tag_name_of` as a post's tags (`app/feed/tags.py`): one leading `#` dropped, lower-case. A room stores and returns the tags in that form, so `#Jazz` is `jazz`. Any other tag is a 400. |
+| `SCHEDULE_DAYS_MAX` | 14 | Most days ahead a room can be scheduled. |
+| `START_GRACE` | 1 minute | How far in the past a start time can be. |
+| `COHOSTS_MAX` | 2 | Most co-hosts. |
+| `SPEAKERS_MAX` | 10 | Most speakers. The 11th invite is a 409. |
+| `LISTENERS_MAX` | 500 | Most listeners. The 501st to join sees the 409 `Room is full`. |
+| `LATE_CANCEL_AFTER` | 30 minutes | How late a scheduled room can be before the job cancels it. |
+| `STAFF_ABSENT_AFTER` | 5 minutes | How long a live room can go without its host or a co-host before the job ends it. |
+| `TICK_BATCH` | 200 | Most rooms one run of the job moves in each of its two steps. |
+| `TICK_BUDGET_SECONDS` | 240 | How long one run of the job keeps starting rooms. The first step stops at half of it, so the second always has at least half. |
+
+Only an active member counts towards a limit: a member is active while `left_at` and `removed_at` are both empty. The host does not count as a co-host, speaker or listener. A speaker or co-host who leaves goes back to listener first, so a role is never held by someone who is gone, and the change is audited.
+
+**Roles.** A user in a room is the `host`, a `cohost` (appointed by the host), a `speaker` or a `listener`. The host, co-hosts and speakers are the stage. The host and the co-hosts are the staff.
+
+| Action | Who can | Notes |
+| --- | --- | --- |
+| Start, end, cancel | The host | |
+| Invite a speaker | The host or a co-host | The user need not be in the room yet, and the room can still be scheduled. A new role clears the raised hand and the mute. |
+| Appoint a co-host | The host | Through `invite` with `role: "cohost"`. A co-host cannot appoint one, or demote one. |
+| Mute or unmute a speaker | The host or a co-host | Only the host can mute a co-host. A listener cannot be muted. |
+| Move to listener | The host or a co-host | Only the host can move a co-host. The 409 `Room is full` when there are already 500 listeners. |
+| Remove | The host or a co-host | Only the host can remove a co-host, and nobody the host. A removed user is out for good: inviting them is a 409, and rejoining is a 403 for a user who can still see the room. A removed user who cannot (a non-follower of a followers-only room, say) gets the 404 that anyone else who cannot see it gets. |
+| Raise a hand | A listener in the room | Raising it again changes nothing. A user on stage cannot (409). |
+| Lower a hand | The user, or the host or a co-host | Lowering one that is not raised changes nothing. |
+
+An invite to the role the user already has changes nothing. The invite is a 409 for a user who blocked, or is blocked by, anyone on stage (the host included). A block with a listener does not matter.
+
+**Who can see what.** A public room is open to every signed-in user. A followers-only room is a 404 to everyone else on every read and write (get, list, join, interest and the rest), so that its existence is not told. It is open to:
+
+- the host;
+- a current follower of the host;
+- a speaker or co-host the host has on stage, who was not removed.
+
+Having once joined is not enough: a listener who stops following loses the room, and so does a speaker who left or was moved back to listener. A user in a block with the host, whichever of the two made it, gets the 404 even if they follow the host or were put on stage. Ended and cancelled rooms can still be read by anyone who could see them.
+
+**Leaving is always allowed.** A user who holds a member row can leave whether or not they can see the room any more: a listener who stopped following, a speaker or co-host who is not a follower, a user in a block with the host. Their place counts towards the limits (500 listeners, 10 speakers, 2 co-hosts), so they must be able to give it up. Leaving does not look at the visibility, it is idempotent (a second leave is a 200 too), and the answer is the detail only when the caller can still see the room. When they cannot, it is `{"id": <id>, "left": true}` and nothing else, so it tells nothing about the room. A user who was never in the room and cannot see it gets the 404 as everywhere else.
+
+**Order of the checks.** A service checks in this order: 404, 403, 409, then 400. Raising and lowering a hand check the state first, so a room that is not live is the 409 that names its state (`This room is ended.`) and never the 403 `Join the room first.`, even for a user who had left it.
+
+**Ids.** An id that cannot match a row, one below 1 or above 2^63 - 1, is a 404 and never a database error.
+
+**Presence.** A live room is attended while its host or a co-host is around. `last_staff_seen_at` is set when the room goes live and is refreshed by a state poll (`GET /api/audio-rooms/<id>`) of a live room by the host or an active co-host, and by the host or a co-host joining. A poll or a join by a speaker or a listener does not refresh it. The job ends a live room whose `last_staff_seen_at` (the start of the room when it was never set) is 5 minutes old or more: 5 minutes ago ends it, 4 minutes does not.
+
+**Notification rules.** A notice goes to a user at most once per change.
+
+- Starting sends `room_started` to the host's followers and to the users who asked to be told. Not to the host, and not to a user in a block with the host, whichever of the two made it. The claim on `followers_notified_at` is a conditional UPDATE, so only the request that wins it sends.
+- Cancelling, by the host or by the job, sends `room_cancelled` to the users who asked to be told. Not to a user in a block with the host, whichever of the two made it. Only the request that wins the status change sends, so a second run of the job on the same room sends nothing.
+- A notice carries the title, the host and the page of the room, so for a followers-only room both notices go only to a user who can still see it: a current follower, or a speaker or co-host who was not removed. A user who asked to be told and then stopped following is told nothing. The interest row stays (and is marked as told), so the rule is checked when the notice is sent, by the same condition in both: `told_clause` in `app/rooms/service.py`.
+- An invite to the stage sends `room_invite` to a user who was not on stage, and removing a user sends `room_removed` to them.
+- A start or a cancel writes all its notices with one `INSERT ... SELECT`, however many users there are, so the request does not hold a row per recipient and no statement has a long list of ids. Each user who asked to be told is marked as told in the same transaction.
+
+## Notice kinds
+
+All of them carry `{room_id, title, text, url}`, with `url` the site-relative page of the room, `/live/<id>`. They are listed in `app/moderation/rules.py` with the other kinds, and `/inbox` shows the `text` and links the `url`.
+
+| Kind | Sentence | Extra data | Sent when |
+| --- | --- | --- | --- |
+| `room_started` | `<host> is live: <title>` | `host_id` | The room goes live, to the followers and the users who asked to be told. |
+| `room_cancelled` | `The room "<title>" was cancelled.` | | The room is cancelled, to the users who asked to be told. |
+| `room_invite` | `<name> invited you to speak in "<title>".` or `<name> invited you to co-host "<title>".` | `role` | A user who was not on stage is invited. |
+| `room_removed` | `You were removed from the room "<title>".` | | A user is removed. |
+
+`room_recap_ready` is the recap card's.
+
+## Audit actions
+
+Each is a row of `AuditLog` with `target_type` `audioroom` and `target_id` the room's id. Its `actor_id` is the user who acted, or `null` when the job did.
+
+| Action | Detail | Written when |
+| --- | --- | --- |
+| `room_started` | | A room goes live. |
+| `room_ended` | `reason`: `host` or `no_staff` | A live room ends. |
+| `room_cancelled` | `reason`: `host` or `not_started` | A scheduled room is cancelled. |
+| `room_role_changed` | `user_id`, `from_role`, `to_role`, and `reason` `left` or `moved` when the user left or was moved back | An invite, a move to listener, or a speaker or co-host who leaves. |
+| `room_muted`, `room_unmuted` | `user_id` | A mute or an unmute that changes the flag. |
+| `room_member_removed` | `user_id`, `role` | A user is removed. |
+
+A request that changes nothing (a mute already in place, an invite to the role the user has, removing a user who was removed) writes no row.
+
+## API endpoints
+
+All of these are under `/api` and need a bearer token from `POST /api/tokens`. A request without one gets 401. A refusal has the shape `{"error": "<status text>", "message": "<reason>"}`. Timestamps are timezone-aware ISO 8601 strings. A body must be a JSON object, and `user_id` an integer (a bool or a string is a 400).
+
+| Endpoint | Success | Errors |
+| --- | --- | --- |
+| `GET /api/audio-rooms?status=&page=&per_page=` | 200 paged rooms the caller can see | 400 `status` is not `scheduled`, `live`, `ended` or `cancelled` |
+| `POST /api/audio-rooms` with `{title, tags?, audience?, starts_at}` or `{title, tags?, audience?, start_now: true}` | 201 the detail of the new room | 400 any invalid field, a body that is not an object, or both or neither of `starts_at` and `start_now` |
+| `GET /api/audio-rooms/<id>` | 200 the detail | 404 unknown id, or a followers-only room the caller cannot see |
+| `POST /api/audio-rooms/<id>/start`, `/end`, `/cancel` | 200 the detail | 403 not the host, 409 the room is not in a state that can make the move (names it) |
+| `POST /api/audio-rooms/<id>/join` | 200 the detail | 403 the caller was removed and can still see the room, 404 the caller cannot see the room (a removed non-follower of a followers-only room included), 409 the room is not live, or `Room is full` |
+| `POST /api/audio-rooms/<id>/leave` | 200 the detail, or `{id, left: true}` when the caller can no longer see the room | 404 the caller has never been in the room and cannot see it |
+| `POST /api/audio-rooms/<id>/hand` | 200 the detail | 403 the caller is not in the room, 409 the room is not live (names it) or the caller is on stage |
+| `DELETE /api/audio-rooms/<id>/hand?user_id=` | 200 the detail | 400 `user_id` is not a whole number, 403 not in the room, or not staff when `user_id` is another user, 404 that user is not in the room, 409 the room is not live (names it) |
+| `POST /api/audio-rooms/<id>/invite` with `{user_id, role}` | 200 the detail | 400 `role` is not `speaker` or `cohost`, 403 not staff, or a co-host appointing one, 404 unknown user, 409 the room is over, the user is the host or was removed, 10 speakers or 2 co-hosts already, or a block with someone on stage |
+| `POST /api/audio-rooms/<id>/mute`, `/unmute` with `{user_id}` | 200 the detail | 403 not staff, or the target is the host or a co-host and the caller is not the host, 404 the user is not in the room, 409 the room is not live or the user is a listener |
+| `POST /api/audio-rooms/<id>/move-to-listener` with `{user_id}` | 200 the detail | 403 as for mute, 404, 409 the room is over, the user is a listener already, or `Room is full` |
+| `POST /api/audio-rooms/<id>/remove` with `{user_id}` | 200 the detail | 403 as for mute, 404 the user was never in the room, 409 the room is over |
+| `POST /api/audio-rooms/<id>/interest`, `DELETE /api/audio-rooms/<id>/interest` | 200 `{interested}` | 404, 409 on POST when the room is not scheduled |
+
+`DELETE .../hand` lowers the caller's own hand when it has no `user_id`. A staff member names another user in the `user_id` query parameter, or in a JSON field. The query parameter must match `-?[0-9]{1,19}` whole: anything else (a sign other than a minus, spaces, a non-ASCII digit, a number of 20 or more digits) is a 400, and a whole number that no member has is a 404. An id that is not a room, and a followers-only room the caller cannot see, is a 404 on every route.
+
+An item of the list is `{id, title, tags, audience, status, starts_at, started_at, ended_at, cancelled_at, end_reason, host {id, username}, counts {cohosts, speakers, listeners, hands}, _links {self}}`. A time that has not happened is `null`. `counts` are active members, so the host is in none of them. The detail adds `members`, the active members as `[{user {id, username}, role, muted, hand_raised}]` with the stage first (host, co-hosts, speakers) and then the listeners in the order they joined, `hands`, the raised hands as `[{user, raised_at}]` in the order they went up, `my_role` (`null` when the caller is not in the room), `my_hand_raised` and `interested`.
+
+The list holds the live rooms first and then the scheduled ones, soonest first. With `status=ended` or `cancelled` it holds only those, newest start first, and with `scheduled` or `live` only those. It is paged with `db.paginate` in the usual `items`, `_meta` and `_links` shape. `per_page` defaults to 10 and is held between 1 and 100, a page past the end has no items, and the links keep the filter. Rooms the caller cannot see are not in it, and not in `_meta.total_items` either.
+
+## The job
+
+`rooms_tick(now=None)` in `app/rooms/jobs.py` does two things in this order. Each room is its own transaction: it is locked, checked again and moved by a conditional UPDATE, so a room that was cancelled, started or ended since it was listed is skipped. It returns a dict with four keys:
+
+| Key | Step | Counts |
+| --- | --- | --- |
+| `cancelled` | Cancels the scheduled rooms whose start was 30 minutes ago or more (`LATE_CANCEL_AFTER`), with end reason `not_started`. A room 29 minutes late is left alone. | The rooms it cancelled. |
+| `notified` | Tells the users who asked to be told about each room it cancelled, once each. | The `room_cancelled` notices it sent. |
+| `ended` | Ends the live rooms whose staff were last seen 5 minutes ago or more (`STAFF_ABSENT_AFTER`; see Presence), with end reason `no_staff`. | The rooms it ended. |
+| `failed` | A room that raised. It is logged by room id and exception class only, and left for the next run. | The rooms that failed. |
+
+Running the job twice, or from two processes at once, does the work once: a second run finds nothing to do, and each interested user is told once.
+
+**A run is bounded.** One run moves at most `TICK_BATCH` (200) rooms in each step, in id order, and starts no room once it has run for `TICK_BUDGET_SECONDS` (240) seconds, which is well under the job lease. The first step (cancelling) stops starting rooms at half of that, 120 seconds into the run, and the second (ending) at the full 240, measured from the start of the run. A slow first step therefore cannot starve the second: the second has at least half the budget, and all of what the first did not use. A room that fails does not use up the batch, so rooms that keep failing cannot keep the others waiting. A room that fails every time is not given up on: each run tries it again, logs it and counts it in `failed`, until it can be moved or something else moves it. What a run leaves is picked up by the next, every `ROOMS_TICK_JOB_SECONDS` (60) seconds, and a run that stopped at its limit says so in the log. A test passes its own `clock`, a function that returns seconds, to `rooms_tick(now, clock=...)`; the scheduler passes none.
+
+The job scheduler runs it under the name `rooms_tick` every `ROOMS_TICK_JOB_SECONDS` seconds (see `docs/environments.md`), and `flask jobs run rooms_tick` runs it once and prints the four counts.
