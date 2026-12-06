@@ -2,12 +2,15 @@
 
 get_summary returns the tag_summary row while it is under an hour old and
 otherwise asks Gemini for a new one from the latest 30 visible posts of the
-tag. The prompt carries post bodies only: no @handle, link or email address,
-and no post that sits behind a content warning (its text is hidden in
-listings, so it is not sent anywhere either). An answer that names a user is
-thrown away. A failure is never cached, and a tag whose answer failed or was
-thrown away is not asked again for a minute. A summary takes 30 to 50 seconds
-to come back, so a caller that waits on it needs a working state of its own.
+tag that still have text once their links, email addresses and @handles are
+taken out (it looks at up to 90 posts to find them). The prompt carries post
+bodies only, and no post that sits behind a content warning (its text is
+hidden in listings, so it is not sent anywhere either). An answer that names a
+user is thrown away. A failure is never cached, and a tag whose answer failed
+or was thrown away is not asked again for a minute. Once the hour's budget of
+summaries is spent, no tag is asked until the next hour. A summary takes 30 to
+50 seconds to come back, so a caller that waits on it needs a working state of
+its own.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -26,6 +29,7 @@ from app.ttl_cache import TTLCache
 FEATURE = 'tag_summary'
 PROMPT_VERSION = 'p1'
 POST_LIMIT = 30
+FETCH_LIMIT = 3 * POST_LIMIT
 MIN_POSTS = 3
 MIN_AUTHORS = 2
 WORD_LIMIT = 60
@@ -52,6 +56,7 @@ PROMPT = (
 _generating = set()
 _changed = threading.Condition()
 cooldown = TTLCache(COOLDOWN, max_entries=500)
+spent_buckets = TTLCache(TTL.total_seconds(), max_entries=4)
 
 
 @dataclass(frozen=True)
@@ -86,10 +91,12 @@ def fresh_summary(tag_id):
 
 
 def latest_posts(tag_id):
-    """The (body, username) of the latest POST_LIMIT posts with the tag that
+    """The (body, username) of the latest FETCH_LIMIT posts with the tag that
     are not hidden, for everyone, newest first, as plain values. A post with
     a content warning is left out: a listing shows its text only behind the
-    warning, so it is not sent to Gemini either."""
+    warning, so it is not sent to Gemini either. That is three times what
+    goes into a prompt, because a post that is only a link or a handle has
+    nothing left to send (see prompt_posts)."""
     return db.session.execute(
         sa.select(Post.body, User.username)
         .join(User, User.id == Post.user_id)
@@ -99,7 +106,7 @@ def latest_posts(tag_id):
                sa.or_(Post.content_warning.is_(None),
                       sa.func.trim(Post.content_warning) == ''))
         .order_by(Post.timestamp.desc(), Post.id.desc())
-        .limit(POST_LIMIT)).all()
+        .limit(FETCH_LIMIT)).all()
 
 
 def clean_body(body):
@@ -110,6 +117,23 @@ def clean_body(body):
     for pattern in (URL, EMAIL, HANDLE):
         text = pattern.sub(' ', text)
     return ' '.join(text.split())
+
+
+def prompt_posts(posts):
+    """The (clean body, username) of the first POST_LIMIT of `posts` that have
+    text left after clean_body, and the usernames of every post looked at, a
+    post with nothing left included: they are the names the answer must not
+    carry."""
+    sent = []
+    usernames = set()
+    for body, username in posts:
+        usernames.add(username)
+        body = clean_body(body)
+        if body:
+            sent.append((body, username))
+            if len(sent) == POST_LIMIT:
+                break
+    return sent, usernames
 
 
 def build_prompt(name, bodies):
@@ -209,29 +233,37 @@ def reject(tag_id, why):
                                tag_id, why)
 
 
+def budget_spent():
+    """Whether this process has seen the budget of the current hour spent. The
+    mark is keyed by the hour's bucket, so it ends by itself when the hour
+    rolls over."""
+    return bool(spent_buckets.get(usage.current_bucket('hour')))
+
+
 def generate(tag_id, name):
     """Ask Gemini for the summary of the tag and store it. None, with nothing
     stored, when the tag rests after a failed answer, there is no key, the
-    tag has fewer than MIN_POSTS posts by MIN_AUTHORS authors to summarise,
-    the hour's budget is spent, the call fails or runs out of time, or the
-    answer names a user or is empty.
+    hour's budget is known to be spent, the tag has fewer than MIN_POSTS posts
+    by MIN_AUTHORS authors to summarise, the budget turns out to be spent, the
+    call fails or runs out of time, or the answer names a user or is empty.
 
     Everything the prompt and the checks need is read first as plain values.
     usage.reserve commits the session, and so does gemini.call, so no
-    transaction is open while Gemini answers."""
-    if cooldown.get(tag_id) or not gemini.gemini_enabled():
+    transaction is open while Gemini answers. A reserve that finds the budget
+    spent marks the hour, so that no tag reads its posts or touches the
+    counter again until the next hour."""
+    if (cooldown.get(tag_id) or not gemini.gemini_enabled()
+            or budget_spent()):
         return None
-    posts = latest_posts(tag_id)
-    sent = [(clean_body(body), username) for body, username in posts]
-    sent = [(body, username) for body, username in sent if body]
+    sent, usernames = prompt_posts(latest_posts(tag_id))
     if (len(sent) < MIN_POSTS
             or len({username for _, username in sent}) < MIN_AUTHORS):
         return None
     prompt = build_prompt(name, [body for body, _ in sent])
-    usernames = {username for _, username in posts}
+    bucket = usage.current_bucket('hour')
     if not usage.reserve(FEATURE, 0, HOURLY_CAP, 'hour'):
+        spent_buckets.set(bucket, True)
         return None
-    db.session.rollback()
     try:
         result = gemini.call(
             prompt, feature=FEATURE, timeout=TIMEOUT,
@@ -273,7 +305,8 @@ def finish(tag_id):
 def make_summary(tag_id, name):
     """The summary of the tag, generated unless another thread is doing it.
     The session is rolled back first: a thread that waits must not hold a
-    connection while it does."""
+    connection while it does. summarise_tag has already refused a session
+    with staged rows, so this ends a transaction of reads."""
     db.session.rollback()
     if not begin(tag_id):
         return fresh_summary(tag_id)
@@ -281,6 +314,15 @@ def make_summary(tag_id, name):
         return fresh_summary(tag_id) or generate(tag_id, name)
     finally:
         finish(tag_id)
+
+
+def refuse_staged():
+    """Raise RuntimeError when the session holds an object that is new,
+    changed or deleted and not yet flushed. Nothing is touched."""
+    if db.session.new or db.session.dirty or db.session.deleted:
+        raise RuntimeError(
+            'summarise_tag needs a session with nothing staged: commit or '
+            'roll back first')
 
 
 def summarise_tag(tag):
@@ -291,10 +333,14 @@ def summarise_tag(tag):
     (they do not each try again). Returns None when the tag does not exist or
     no summary could be made.
 
-    Call it with nothing staged in the session: it rolls the session back
-    before it waits, and usage.reserve and gemini.call each COMMIT the
-    caller's session (the call row and the budget are written with whatever
-    else it holds)."""
+    Call it with nothing staged in the session. It raises RuntimeError, and
+    touches nothing, when the session has a new, changed or deleted object,
+    whether or not a summary is stored: a miss rolls the session back before
+    it waits, which would drop those rows, and a hit would keep them, so what
+    becomes of them would depend on the cache. Commit or roll back first. A
+    row already flushed to the open transaction is not seen: it is dropped on
+    a miss and kept on a hit."""
+    refuse_staged()
     found = find_tag(tag)
     if found is None:
         return None
