@@ -526,6 +526,20 @@ def drop_fence(report_id):
     db.session.commit()
 
 
+def forget_start(report_id):
+    """Clear when the last attempt started on the fence of the report
+    `report_id`, which an attempt that made no call (no time, no allowance)
+    gave back: the wait it had to sit out is over, since it got this far,
+    and the attempt that did not happen must not start a new one."""
+    db.session.execute(
+        sa.update(JobRun)
+        .where(JobRun.name == fence_name(report_id),
+               JobRun.locked_until.is_(None))
+        .values(last_started_at=None)
+        .execution_options(synchronize_session=False))
+    db.session.commit()
+
+
 def purge_fences(now):
     """Delete the fence rows of reports that are not pending (or are gone)
     and not held. A pending report keeps its row: it holds the start of its
@@ -564,6 +578,8 @@ def score_one(report_id, budget):
         jobs.release_lease(fence_name(report_id), fence, error)
     if outcome in ('scored', 'unavailable', 'failed'):
         drop_fence(report_id)
+    elif outcome in ('capped', 'deferred'):
+        forget_start(report_id)
     return outcome
 
 

@@ -2316,6 +2316,33 @@ class BackoffTests(ReportCase):
         scoring.retry_scoring(self.alice, room.id)
         self.assertEqual(self.run()['scored'], 1)
 
+    def test_a_given_back_attempt_does_not_start_a_new_wait(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        self.set_report(room, attempts=1)
+        row = self.report_of(room)
+        with self.serving():
+            self.assertEqual(
+                scoring.score_one(row.id, Budget(0, self.ticker)), 'deferred')
+        self.assertEqual(self.report_of(room).attempts, 1)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.run()['scored'], 1)
+        self.assertEqual(self.report_of(room).attempts, 2)
+
+    def test_an_attempt_held_back_by_the_allowance_starts_no_wait_either(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        self.set_report(room, attempts=1)
+        self.assertTrue(usage.reserve('practice_score', self.alice.id, 1,
+                                      'day'))
+        row = self.report_of(room)
+        with mock.patch.object(scoring, 'SCORE_CALLS_PER_DAY', 1), \
+                self.serving():
+            self.assertEqual(
+                scoring.score_one(row.id, Budget(240, self.ticker)), 'capped')
+        self.clock.advance(days=1)
+        self.assertEqual(self.run()['scored'], 1)
+
     def test_a_deferred_first_attempt_waits_for_nothing(self):
         room = self.finished_room()
         self.enable_gemini()
