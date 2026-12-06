@@ -205,18 +205,19 @@ STUB_MODULES = (
     'app.api.sponsor_stats', 'app.api.analytics',
     'app.api.analytics_exports', 'app.api.lists', 'app.api.collections',
     'app.api.list_suggest')
-# The job entry points: a function named after the job, in the module that
-# will own it.
+# The job entry points the platform registers (app/jobs.py), each in the
+# module that will own it.
 JOB_FUNCTIONS = (
-    ('app.rooms.jobs', 'rooms_tick'), ('app.rooms.recap', 'room_recaps'),
-    ('app.rooms.chat', 'chat_purge'), ('app.creator.jobs', 'renewals'),
-    ('app.creator.payouts', 'payouts'),
-    ('app.sponsor.offer_jobs', 'sponsor_offers'),
-    ('app.sponsor.pacing', 'sponsor_pacing'),
-    ('app.analytics.jobs', 'analytics_rollup'),
-    ('app.analytics.jobs', 'analytics_purge'),
-    ('app.analytics.exports', 'analytics_exports'),
-    ('app.analytics.insights', 'analytics_insights'))
+    ('app.rooms.jobs', 'rooms_tick'), ('app.rooms.recap', 'room_recaps_job'),
+    ('app.rooms.chat', 'chat_purge_job'),
+    ('app.creator.jobs', 'renewals_job'),
+    ('app.creator.payouts', 'payouts_job'),
+    ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
+    ('app.sponsor.pacing', 'sponsor_pacing_job'),
+    ('app.analytics.rollup', 'rollup_job'),
+    ('app.analytics.jobs', 'purge_job'),
+    ('app.analytics.exports', 'exports_job'),
+    ('app.analytics.insights', 'insights_job'))
 JOB_KEYS = (
     ('ROOMS_TICK_JOB_SECONDS', 60), ('ROOM_RECAPS_JOB_SECONDS', 60),
     ('CHAT_PURGE_JOB_SECONDS', 86400), ('RENEWALS_JOB_SECONDS', 3600),

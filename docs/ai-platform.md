@@ -33,7 +33,7 @@ A reserve creates the counter row with `INSERT ... ON CONFLICT DO NOTHING` and t
 
 `register_job(name, fn, seconds)` registers a job: `fn(now=None)` returns a dict of counts or `None`. It commits itself and must be safe to repeat, through conditional UPDATEs or UNIQUE keys: what the registry guarantees (below) is no overlap and about one run per interval, not exactly one. `fn` can also be a dotted path `module:attr`, imported when the job runs, and `seconds` can also be the name of a config key. The scheduler reads that key on every poll, so a change takes effect without a restart; it reads it once more at start to decide whether there is a job to run and how often to poll. Registering a name again replaces the job. A name is at most 32 characters, the width of `job_run.name`.
 
-Six jobs are registered, each with its interval key and entry point:
+Six jobs of the feed are registered, each with its interval key and entry point (the eleven jobs of the creator economy are in `docs/platform.md`):
 
 | Job | Key (default seconds) | Entry point |
 | --- | --- | --- |
