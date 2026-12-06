@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Post history') }}</h1>
+    <p><a href="{{ url_for('main.post_permalink', post_id=post.id) }}" data-testid="history-back">{{ _('Back to the post') }}</a></p>
+    {% if has_hidden %}
+    <p class="text-body-secondary" data-testid="history-hidden-note">
+        {{ _('Some versions have a content warning, so their text is not shown.') }}
+        <a href="{{ url_for('main.post_history_page', post_id=post.id, show=1) }}" data-testid="history-show-all">{{ _('Show all versions') }}</a>
+    </p>
+    {% endif %}
+    <ol class="list-unstyled">
+        {% for version in versions %}
+        <li class="card card-body mb-2" data-testid="history-version-{{ post.id }}-{{ version.version }}">
+            <div class="small text-body-secondary">
+                {{ _('Version %(number)d', number=version.version) }}
+                {% if version.current %}<span class="badge text-bg-primary" data-testid="history-current-{{ post.id }}-{{ version.version }}">{{ _('Current') }}</span>{% endif %}
+                <span class="ms-2">{{ moment(version.timestamp).format('LLL') }}</span>
+            </div>
+            {% if version.content_warning %}
+            <div>
+                <span class="badge text-bg-warning">{{ _('Content warning') }}</span>
+                <span data-testid="history-warning-{{ post.id }}-{{ version.version }}">{{ version.content_warning }}</span>
+            </div>
+            {% endif %}
+            {% if version.content_warning and not show_all %}
+            <div class="text-body-secondary">{{ _('This version is hidden by its content warning.') }}</div>
+            {% else %}
+            <div class="text-break" data-testid="history-body-{{ post.id }}-{{ version.version }}">{{ version.body }}</div>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+{% endblock %}

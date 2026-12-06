@@ -104,17 +104,17 @@ WEB_STUBS = (
     ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
     ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
-    ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
+    ('get', '/agents'), ('get', '/practice'))
 API_STUBS = (
     ('get', '/api/tags/python/posts'),
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
     ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
-    ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
-# post/actions/_like.html belongs to the likes card, so the legacy side includes
-# it where the split side does and the comparison still guards the rest.
+# post/actions/_like.html belongs to the likes card, post/actions/_translate.html
+# and post/body/_warning.html to the translation card: the legacy side includes
+# them where the split side does and the comparison still guards the rest.
 LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
@@ -131,23 +131,14 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
                 {{ _('%(username)s said %(when)s',
                     username=user_link, when=moment(post.timestamp).fromNow()) }}
                 <br>
-                <span id="post{{ post.id }}">{{ post.body }}</span>
+                {% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ post.body }}</span>
                 {% if post.gif_url %}
                 <div class="mt-2">
                     <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}
-                {% include 'post/actions/_like.html' %}{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
-                <br><br>
-                <span id="translation{{ post.id }}">
-                    <a href="javascript:translate(
-                                'post{{ post.id }}',
-                                'translation{{ post.id }}',
-                                '{{ post.language }}',
-                                '{{ g.locale }}');">{{ _('Translate') }}</a>
-                </span>
-                {% endif %}
+                {% include 'post/actions/_like.html' %}{% include 'post/actions/_translate.html' %}
                 {% if current_user.is_admin %}
                 <br><br>
                 {% if post.hidden %}
@@ -1078,7 +1069,8 @@ class PostFormTests(WebCase):
 
     def test_no_other_template_builds_a_content_warning_input(self):
         # The warning gate of a post (post/body/_warning.html) shows the text
-        # and must not add a second input beside the one in index.html.
+        # and must not add a second input beside the one in index.html. The
+        # only other field of that name is the author's edit form.
         templates = os.path.join(ROOT, 'app', 'templates')
         found = []
         for folder, _, names in os.walk(templates):
@@ -1089,7 +1081,7 @@ class PostFormTests(WebCase):
                 if 'form.content_warning(' in text \
                         or 'name="content_warning"' in text:
                     found.append(os.path.relpath(path, templates))
-        self.assertEqual(found, ['index.html'])
+        self.assertEqual(sorted(found), ['index.html', 'post_edit.html'])
 
     def test_a_content_warning_is_stored_trimmed(self):
         response = self.client.post('/index', data={
@@ -1192,7 +1184,6 @@ class PostRenderTests(WebCase):
 
     def setUp(self):
         super().setUp()
-        self.app.config['MS_TRANSLATOR_KEY'] = 'test-key'
         with self.app.app_context():
             root = User(username='root', email='root@example.com',
                         is_admin=True)
@@ -1249,7 +1240,7 @@ class PostRenderTests(WebCase):
     def test_the_comparison_covers_the_gif_translate_and_admin_branches(self):
         html = self.render('alice', '/explore')
         self.assertIn('data-testid="post-gif-', html)
-        self.assertIn('javascript:translate(', html)
+        self.assertIn('data-testid="translate-post-', html)
         self.assertIn('data-testid="report-post-', html)
         self.assertNotIn('bob hides this', html)
         html = self.render('root', '/explore')
@@ -1264,6 +1255,11 @@ class SettingsTests(WebCase):
         self.assertIn('/auth/login', response.headers['Location'])
 
     def test_with_every_section_empty_the_page_says_so(self):
+        self.app.jinja_loader = ChoiceLoader([
+            DictLoader({'settings/_mute.html': '',
+                        'settings/_digest.html': '',
+                        'settings/_language.html': ''}),
+            self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)
         self.assertIn('data-testid="settings-empty"', html)

@@ -1,10 +1,33 @@
-{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
+{%- set translate_lang = translate_target(post, current_user) -%}
+{%- set can_edit = post_editable(post, current_user) -%}
+{%- if translate_lang or can_edit or post.edited_at %}
                 <br><br>
-                <span id="translation{{ post.id }}">
-                    <a href="javascript:translate(
-                                'post{{ post.id }}',
-                                'translation{{ post.id }}',
-                                '{{ post.language }}',
-                                '{{ g.locale }}');">{{ _('Translate') }}</a>
+{%- if translate_lang %}
+                {{ post_ext_script() }}<span class="post-translate" data-post-translate="{{ post.id }}"
+                      data-url="{{ url_for('main.translate_post_text', post_id=post.id) }}"
+                      data-lang="{{ translate_lang }}"
+                      data-label-translate="{{ _('Translate') }}"
+                      data-label-original="{{ _('Show original') }}"
+                      data-label-translation="{{ _('Show translation') }}"
+                      data-label-unavailable="{{ _('Translation unavailable right now') }}"
+                      {% if warning_hides(post, current_user) %}hidden{% endif %}>
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="button" class="btn btn-link p-0 align-baseline" data-post-ext="translate"
+                            data-testid="translate-post-{{ post.id }}">{{ _('Translate') }}</button>
+                    <span class="small text-muted" role="status" data-translate-status hidden
+                          data-testid="translate-status-{{ post.id }}">{{ _('Translating...') }}</span>
+                    <span class="small text-muted" data-translate-label hidden
+                          data-testid="translated-by-ai-{{ post.id }}">{{ _('Translated by AI') }}</span>
+                    <span class="small text-danger" role="alert" data-translate-error hidden
+                          data-testid="translate-error-{{ post.id }}"></span>
                 </span>
-                {% endif %}
+{%- endif %}
+{%- if can_edit %}
+                <a class="small ms-2" href="{{ url_for('main.edit_post_page', post_id=post.id) }}"
+                   data-testid="edit-post-{{ post.id }}">{{ _('Edit') }}</a>
+{%- endif %}
+{%- if post.edited_at %}
+                <a class="small ms-2 text-muted" href="{{ url_for('main.post_history_page', post_id=post.id) }}"
+                   data-testid="post-edited-{{ post.id }}">{{ _('edited') }}</a>
+{%- endif %}
+{%- endif %}

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Edit post') }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="edit-error">{{ error }}</div>
+    {% endif %}
+    {% if form %}
+    <form action="" method="post">
+        {{ form.hidden_tag() }}
+        {%- for field, errors in form.errors.items() %}
+            {%- if form[field].widget.input_type == 'hidden' %}
+                {%- for message in errors %}
+        <div class="text-danger small mb-2" role="alert">{{ message }}</div>
+                {%- endfor %}
+            {%- endif %}
+        {%- endfor %}
+        <div class="mb-3">
+            {{ form.body.label(class='form-label') }}
+            {{ form.body(class='form-control', rows=3, maxlength=140, autofocus=True, **{'data-testid': 'edit-body'}) }}
+            <div class="form-text" data-testid="edit-body-counter" data-counter-for="body">{{ (form.body.data or '')|length }} / 140</div>
+        </div>
+        <div class="mb-3">
+            {{ form.content_warning.label(class='form-label') }}
+            {{ form.content_warning(class='form-control', maxlength=60, **{'data-testid': 'edit-content-warning'}) }}
+        </div>
+        {{ form.submit(class='btn btn-primary', **{'data-testid': 'edit-save'}) }}
+        <a class="btn btn-link" href="{{ url_for('main.post_permalink', post_id=post.id) }}">{{ _('Cancel') }}</a>
+    </form>
+    <p class="text-body-secondary small mt-3">{{ _('A post can be edited for 30 minutes after it is posted.') }}</p>
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+    {% else %}
+    <p><a href="{{ url_for('main.post_permalink', post_id=post.id) }}" data-testid="edit-back">{{ _('Back to the post') }}</a></p>
+    {% endif %}
+{% endblock %}

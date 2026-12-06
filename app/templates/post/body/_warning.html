@@ -1,0 +1,33 @@
+{%- set card_hides = warning_hides(post, current_user) -%}
+{%- if post.content_warning %}
+                <div class="mb-1" data-testid="content-warning-{{ post.id }}">
+                    <span class="badge text-bg-warning">{{ _('Content warning') }}</span>
+                    <span data-testid="content-warning-text-{{ post.id }}">{{ post.content_warning }}</span>
+{%- if card_hides %}
+                    {{ post_ext_script() }}<button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-post-ext="reveal"
+                            data-post="{{ post.id }}" data-url="{{ url_for('main.reveal_post', post_id=post.id) }}"
+                            data-label-failed="{{ _('The post could not be shown. Try again.') }}"
+                            data-testid="show-post-{{ post.id }}">{{ _('Show post') }}</button>
+                    <span class="small text-danger" role="alert" data-reveal-error hidden
+                          data-testid="show-post-error-{{ post.id }}"></span>
+{%- endif %}
+{%- if current_user.is_admin %}
+                    <form class="d-inline ms-2" method="post" action="{{ url_for('main.remove_content_warning', post_id=post.id) }}">
+                        {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                        <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="remove-warning-{{ post.id }}">{{ _('Remove warning') }}</button>
+                    </form>
+{%- endif %}
+                </div>
+{%- elif current_user.is_admin %}
+                <details class="small mb-1" data-testid="warning-controls-{{ post.id }}">
+                    <summary>{{ _('Add content warning') }}</summary>
+                    <form class="d-flex gap-2 mt-1" method="post" action="{{ url_for('main.add_content_warning', post_id=post.id) }}">
+                        {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                        <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                        <input type="text" class="form-control form-control-sm" name="warning" maxlength="60" required
+                               aria-label="{{ _('Warning text') }}" data-testid="warning-input-{{ post.id }}">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary text-nowrap" data-testid="add-warning-{{ post.id }}">{{ _('Add warning') }}</button>
+                    </form>
+                </details>
+{%- endif %}

@@ -1075,7 +1075,8 @@ class PostViewTests(ModelCase):
         bookmark = db.session.get(Bookmark, (self.bob.id, post.id))
         data = bookmark.to_dict()
         self.assertEqual(set(data), {'post_id', 'bookmarked_at', 'post'})
-        self.assertEqual(set(data['post']), self.JSON_KEYS)
+        self.assertEqual(set(data['post']),
+                         self.JSON_KEYS | {'content_warning'})
         with mock.patch('app.creator.gating.locked_for',
                         return_value=True), self.app.test_request_context():
             self.assertEqual(bookmark.to_dict()['post']['body'], LOCKED_TEXT)

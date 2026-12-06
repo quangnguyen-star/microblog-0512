@@ -531,7 +531,8 @@ class Bookmark(PaginatedAPIMixin, db.Model):
             'post_id': self.post_id,
             'bookmarked_at': self.timestamp.replace(
                 tzinfo=timezone.utc).isoformat(),
-            'post': post_json(self.post, self.user)
+            'post': {**post_json(self.post, self.user),
+                     'content_warning': self.post.content_warning}
         }
 
 
