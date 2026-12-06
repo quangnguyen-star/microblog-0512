@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Audit log') }}</h1>
+    <form class="row g-3 mb-4" method="get" action="{{ url_for('main.audit_log') }}">
+        <div class="col-md-3">
+            <label class="form-label" for="audit-moderator">{{ _('Moderator') }}</label>
+            <input class="form-control" type="text" id="audit-moderator" name="moderator" value="{{ filters.get('moderator', '') }}">
+        </div>
+        <div class="col-md-3">
+            <label class="form-label" for="audit-action">{{ _('Action') }}</label>
+            <select class="form-select" id="audit-action" name="action">
+                <option value="">{{ _('All actions') }}</option>
+                {% for action in actions %}
+                <option value="{{ action }}"{% if filters.get('action') == action %} selected{% endif %}>{{ action }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label" for="audit-from">{{ _('From') }}</label>
+            <input class="form-control" type="date" id="audit-from" name="from" value="{{ filters.get('from', '') }}">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label" for="audit-to">{{ _('To') }}</label>
+            <input class="form-control" type="date" id="audit-to" name="to" value="{{ filters.get('to', '') }}">
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+            <button type="submit" class="btn btn-primary">{{ _('Filter') }}</button>
+        </div>
+    </form>
+    {% if rows %}
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Time (UTC)') }}</th>
+                    <th scope="col">{{ _('Actor') }}</th>
+                    <th scope="col">{{ _('Action') }}</th>
+                    <th scope="col">{{ _('Post') }}</th>
+                    <th scope="col">{{ _('Target') }}</th>
+                    <th scope="col">{{ _('Detail') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                {% set log = row.log %}
+                <tr data-testid="audit-row-{{ log.id }}">
+                    <td><time datetime="{{ log.created_at.isoformat() }}">{{ log.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</time></td>
+                    <td>{% if log.actor %}{{ log.actor.username }}{% else %}{{ _('System') }}{% endif %}</td>
+                    <td>{{ log.action }}</td>
+                    <td>{% if log.post_id is not none %}{{ log.post_id }}{% endif %}</td>
+                    <td>{% if log.target_type %}{{ log.target_type }} {{ log.target_id }}{% endif %}</td>
+                    <td>{{ row.detail }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% set newer_label = _('Newer entries') %}
+    {% set older_label = _('Older entries') %}
+    {% include '_pagination.html' %}
+    {% elif filters %}
+    <p>{{ _('No audit entries match.') }}</p>
+    <p class="text-muted">{{ _('Clear or change the filters to see more of the log.') }}</p>
+    {% else %}
+    <p>{{ _('The audit log is empty.') }}</p>
+    <p class="text-muted">{{ _('Reports, moderation decisions and role changes will be recorded here.') }}</p>
+    {% endif %}
+{% endblock %}

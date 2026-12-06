@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Users') }}</h1>
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('User') }}</th>
+                    <th scope="col">{{ _('Roles') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Actions') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for user in users %}
+                <tr data-testid="user-row-{{ user.id }}">
+                    <td><a href="{{ url_for('main.user', username=user.username) }}">{{ user.username }}</a></td>
+                    <td>
+                        {% if user.is_admin %}
+                        <span class="badge text-bg-primary" data-testid="badge-admin-{{ user.id }}">{{ _('Admin') }}</span>
+                        {% endif %}
+                        {% if user.is_moderator %}
+                        <span class="badge text-bg-info" data-testid="badge-moderator-{{ user.id }}">{{ _('Moderator') }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        {% if not user.is_admin %}
+                        {% if user.is_moderator %}
+                        <form class="d-inline" method="post" action="{{ url_for('main.revoke_moderator', username=user.username) }}">
+                            {{ form.csrf_token(id=False) if form.csrf_token }}
+                            <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="remove-moderator-{{ user.id }}">{{ _('Remove moderator') }}</button>
+                        </form>
+                        {% else %}
+                        <form class="d-inline" method="post" action="{{ url_for('main.grant_moderator', username=user.username) }}">
+                            {{ form.csrf_token(id=False) if form.csrf_token }}
+                            <button type="submit" class="btn btn-sm btn-outline-primary" data-testid="make-moderator-{{ user.id }}">{{ _('Make moderator') }}</button>
+                        </form>
+                        {% endif %}
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% set newer_label = _('Previous users') %}
+    {% set older_label = _('Next users') %}
+    {% include '_pagination.html' %}
+{% endblock %}
