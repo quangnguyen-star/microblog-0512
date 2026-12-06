@@ -13,6 +13,9 @@ import jwt
 import redis
 import rq
 from app import db, login
+from app.moderation import utcnow
+from app.moderation.rules import (
+    APPEAL_NOTE_MAX, AUDIT_ACTIONS, NOTICE_KINDS, REPORT_NOTE_MAX)
 from app.search import add_to_index, remove_from_index, query_index
 
 
@@ -115,6 +118,9 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     is_admin: so.Mapped[bool] = so.mapped_column(default=False,
                                                  server_default=sa.false())
     country: so.Mapped[Optional[str]] = so.mapped_column(sa.String(2))
+    is_moderator: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    posting_blocked_until: so.Mapped[Optional[datetime]]
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -151,6 +157,18 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             sa.select(User.id).where(User.id != self.id).limit(1))
         if other_user_id is None:
             self.is_admin = True
+
+    def can_moderate(self):
+        return bool(self.is_admin or self.is_moderator)
+
+    def is_posting_blocked(self):
+        return (self.posting_blocked_until is not None
+                and self.posting_blocked_until > utcnow())
+
+    def unread_notice_count(self):
+        query = sa.select(sa.func.count()).select_from(Notice).where(
+            Notice.user_id == self.id, Notice.read_at.is_(None))
+        return db.session.scalar(query)
 
     def avatar(self, size):
         digest = md5(self.email.lower().encode('utf-8')).hexdigest()
@@ -353,8 +371,15 @@ class Post(SearchableMixin, db.Model):
     hidden: so.Mapped[bool] = so.mapped_column(default=False,
                                                server_default=sa.false())
     gif_url: so.Mapped[Optional[str]] = so.mapped_column(sa.String(512))
+    moderation_status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='visible', server_default='visible')
+    removal_decision_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('decision.id', use_alter=True,
+                      name='fk_post_removal_decision_id_decision'))
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
+    removal_decision: so.Mapped[Optional['Decision']] = so.relationship(
+        foreign_keys=[removal_decision_id], post_update=True)
 
     @classmethod
     def visible_to(cls, viewer):
@@ -449,3 +474,157 @@ class Task(db.Model):
     def get_progress(self):
         job = self.get_rq_job()
         return job.meta.get('progress', 0) if job is not None else 100
+
+
+class Decision(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Post.id))
+    moderator_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    action: so.Mapped[str] = so.mapped_column(sa.String(16))
+    reason: so.Mapped[Optional[str]] = so.mapped_column(sa.String(32))
+    note: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+
+    post: so.Mapped[Post] = so.relationship(foreign_keys=[post_id])
+    moderator: so.Mapped[User] = so.relationship()
+
+
+class Report(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('reporter_id', 'post_id',
+                            name='uq_report_reporter_id_post_id'),
+        sa.Index('ix_report_post_id_status', 'post_id', 'status'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Post.id))
+    reporter_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    reason: so.Mapped[str] = so.mapped_column(sa.String(32))
+    note: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(REPORT_NOTE_MAX))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='open', server_default='open')
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    decided_at: so.Mapped[Optional[datetime]]
+    decision_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Decision.id))
+    overdue_flagged_at: so.Mapped[Optional[datetime]]
+    escalated_at: so.Mapped[Optional[datetime]]
+
+    post: so.Mapped[Post] = so.relationship()
+    reporter: so.Mapped[User] = so.relationship()
+    decision: so.Mapped[Optional[Decision]] = so.relationship()
+
+
+class Warning(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    decision_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Decision.id))
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+
+    user: so.Mapped[User] = so.relationship()
+    decision: so.Mapped[Optional[Decision]] = so.relationship()
+
+
+class Appeal(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('post_id', name='uq_appeal_post_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Post.id))
+    author_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    removal_decision_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Decision.id))
+    note: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(APPEAL_NOTE_MAX))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='open', server_default='open')
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    decided_at: so.Mapped[Optional[datetime]]
+    decided_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id))
+
+    post: so.Mapped[Post] = so.relationship()
+    author: so.Mapped[User] = so.relationship(foreign_keys=[author_id])
+    removal_decision: so.Mapped[Optional[Decision]] = so.relationship()
+    decided_by: so.Mapped[Optional[User]] = so.relationship(
+        foreign_keys=[decided_by_id])
+
+
+class Notice(PaginatedAPIMixin, db.Model):
+    __table_args__ = (
+        sa.Index('ix_notice_user_id_read_at', 'user_id', 'read_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(User.id))
+    kind: so.Mapped[str] = so.mapped_column(sa.String(32))
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id))
+    data_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='{}', server_default='{}')
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    read_at: so.Mapped[Optional[datetime]]
+
+    user: so.Mapped[User] = so.relationship()
+    post: so.Mapped[Optional[Post]] = so.relationship()
+
+    @classmethod
+    def send(cls, user, kind, post=None, **data):
+        if kind not in NOTICE_KINDS:
+            raise ValueError(f'unknown notice kind: {kind!r}')
+        notice = cls(user=user, kind=kind, post=post,
+                     data_json=json.dumps(data))
+        db.session.add(notice)
+        return notice
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'kind': self.kind,
+            'post_id': self.post_id,
+            'data': json.loads(self.data_json),
+            'created_at': self.created_at.replace(
+                tzinfo=timezone.utc).isoformat(),
+            'read': self.read_at is not None
+        }
+
+
+class AuditLog(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        index=True, default=utcnow)
+    actor_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id))
+    action: so.Mapped[str] = so.mapped_column(sa.String(32))
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id))
+    target_type: so.Mapped[Optional[str]] = so.mapped_column(sa.String(32))
+    target_id: so.Mapped[Optional[int]]
+    detail_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='{}', server_default='{}')
+
+    actor: so.Mapped[Optional[User]] = so.relationship()
+    post: so.Mapped[Optional[Post]] = so.relationship()
+
+    @classmethod
+    def record(cls, actor, action, post=None, target=None, **detail):
+        if action not in AUDIT_ACTIONS:
+            raise ValueError(f'unknown audit action: {action!r}')
+        entry = cls(actor=actor, action=action, post=post,
+                    detail_json=json.dumps(detail))
+        if target is not None:
+            if target.id is None:
+                db.session.add(target)
+                db.session.flush()
+            entry.target_type = type(target).__name__.lower()
+            entry.target_id = target.id
+        db.session.add(entry)
+        return entry
+
+
+def refuse_audit_log_change(mapper, connection, target):
+    raise ValueError('the audit log is append-only')
+
+
+db.event.listen(AuditLog, 'before_update', refuse_audit_log_change)
+db.event.listen(AuditLog, 'before_delete', refuse_audit_log_change)
