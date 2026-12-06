@@ -23,7 +23,9 @@ BLOCK_DAYS = 7
 # The data a notice carries: post_removed has {reason, note}, posting_blocked
 # has {until} as a naive-UTC isoformat string, the event kinds have
 # {event_id, title, starts_at} with starts_at as a naive-UTC isoformat string,
-# message_removed has {reason, note}, every other kind has {}.
+# message_removed has {reason, note}, every other kind has {}. The feed and
+# creator kinds carry whatever their card puts in, and the inbox shows a
+# generic line for each.
 NOTICE_KINDS = (
     'post_removed',
     'post_restored',
@@ -42,6 +44,11 @@ NOTICE_KINDS = (
     'message_warned',
     'message_report_actioned',
     'message_report_dismissed',
+    'article_returned_to_draft',
+    'agent_paused',
+    'content_warning_added',
+    'content_warning_removed',
+    'practice_report_ready',
 )
 
 AUDIT_ACTIONS = (
@@ -67,6 +74,30 @@ AUDIT_ACTIONS = (
     'rescore_started',
     'rescore_paused',
     'rescore_resumed',
+    'tag_blocked',
+    'tag_unblocked',
+    'cta_domain_added',
+    'cta_domain_removed',
+    'article_published',
+    'article_unpublished',
+    'article_returned_draft',
+    'agent_created',
+    'agent_deleted',
+    'agent_draft_created',
+    'agent_draft_approved',
+    'agent_draft_edited',
+    'agent_draft_rejected',
+    'agent_draft_expired',
+    'agent_draft_skipped',
+    'agent_post_published',
+    'agent_post_deleted',
+    'agent_paused',
+    'agent_resumed',
+    'agent_cleared',
+    'content_warning_added',
+    'content_warning_removed',
+    'post_edited',
+    'practice_quota_set',
 )
 
 # The AI scoring assistant only suggests: nothing here hides, removes or warns.

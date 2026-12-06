@@ -1,0 +1,918 @@
+#!/usr/bin/env python
+from datetime import datetime
+import importlib
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
+from flask_babel import lazy_gettext as _l
+from flask_login import AnonymousUserMixin
+from flask_migrate import upgrade, downgrade
+from jinja2 import ChoiceLoader, DictLoader
+import sqlalchemy as sa
+from app import create_app, db
+from app.api.errors import handle_service_error
+from app.feed.serialize import post_dict, post_page
+from app.feed.signals import SIGNAL_KINDS, record_signal
+from app.feed.visibility import feed_filter
+from app.models import (
+    Article, MutedTerm, Notice, Post, PostLike, PostTag, Tag, User, UserBlock,
+    UserMute)
+from app.moderation.rules import AUDIT_ACTIONS, NOTICE_KINDS
+from app.services import ServiceError
+from config import Config
+
+MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          'migrations')
+AI_HEAD = 'f3b8c2e47a19'
+FEED_HEAD = 'a5c9e2b73d18'
+NOW_TEXT = '2026-12-07 10:30:15.000000'
+
+NEW_TABLES = (
+    'gemini_call', 'usage_counter', 'job_run', 'post_like', 'user_mute',
+    'tag', 'post_tag', 'tag_follow', 'muted_term', 'trending_entry',
+    'tag_summary', 'affinity', 'for_you_entry', 'for_you_run', 'digest',
+    'digest_link', 'digest_open', 'digest_click', 'article', 'article_slug',
+    'article_revision', 'article_tag', 'cta_domain', 'content_plan',
+    'author_cadence', 'article_view', 'article_read', 'article_cta_click',
+    'agent', 'agent_draft', 'post_translation', 'post_edit', 'practice_room',
+    'practice_turn', 'practice_report', 'practice_share')
+USER_COLUMNS = (
+    'timezone', 'preferred_language', 'show_cw_always', 'digest_enabled',
+    'digest_day', 'practice_quota', 'is_bot', 'owner_id', 'avatar_gif_url')
+POST_COLUMNS = ('content_warning', 'edited_at', 'article_id')
+POST_KEYS = {
+    'id', 'body', 'timestamp', 'language', 'gif_url', 'content_warning',
+    'user_id', 'username', 'tags', 'like_count', 'edited_at', 'article_id',
+    'bot'}
+NEW_NOTICE_TEXTS = {
+    'article_returned_to_draft': 'Your article was returned to draft.',
+    'agent_paused': 'One of your agents was paused.',
+    'content_warning_added': 'A content warning was added to your post.',
+    'content_warning_removed': 'A content warning was removed from your post.',
+    'practice_report_ready': 'Your practice interview report is ready.',
+}
+NEW_AUDIT_ACTIONS = (
+    'tag_blocked', 'tag_unblocked', 'cta_domain_added', 'cta_domain_removed',
+    'article_published', 'article_unpublished', 'article_returned_draft',
+    'agent_created', 'agent_deleted', 'agent_draft_created',
+    'agent_draft_approved', 'agent_draft_edited', 'agent_draft_rejected',
+    'agent_draft_expired', 'agent_draft_skipped', 'agent_post_published',
+    'agent_post_deleted', 'agent_paused', 'agent_resumed', 'agent_cleared',
+    'content_warning_added', 'content_warning_removed', 'post_edited',
+    'practice_quota_set')
+STUB_MODULES = (
+    'app.gemini', 'app.usage', 'app.jobs',
+    'app.feed.signals', 'app.feed.likes', 'app.feed.tags', 'app.feed.mutes',
+    'app.feed.timelines', 'app.feed.trending', 'app.feed.summary',
+    'app.feed.ranking', 'app.feed.for_you',
+    'app.digest', 'app.digest.service', 'app.digest.tracking',
+    'app.digest.metrics', 'app.digest.jobs',
+    'app.articles', 'app.articles.service', 'app.articles.slugs',
+    'app.articles.seo', 'app.articles.publish', 'app.articles.planner',
+    'app.articles.cadence', 'app.articles.analytics',
+    'app.agents', 'app.agents.service', 'app.agents.guards',
+    'app.agents.audit', 'app.agents.drafting', 'app.agents.checks',
+    'app.agents.inbox', 'app.agents.publishing', 'app.agents.activity',
+    'app.posts_ext', 'app.posts_ext.translation', 'app.posts_ext.warnings',
+    'app.posts_ext.edits',
+    'app.practice', 'app.practice.rooms', 'app.practice.interview',
+    'app.practice.bank', 'app.practice.plan', 'app.practice.scoring',
+    'app.practice.report', 'app.practice.share', 'app.practice.quota',
+    'app.practice.summary', 'app.practice.jobs',
+    'app.main.tag_routes', 'app.main.feed_routes', 'app.main.digest_routes',
+    'app.main.like_routes', 'app.main.article_routes',
+    'app.main.article_public_routes', 'app.main.plan_routes',
+    'app.main.analytics_routes', 'app.main.agent_routes',
+    'app.main.post_routes', 'app.main.practice_routes',
+    'app.api.likes', 'app.api.tags', 'app.api.feed', 'app.api.digest',
+    'app.api.articles', 'app.api.content_plans', 'app.api.article_stats',
+    'app.api.agents', 'app.api.translation', 'app.api.post_edits',
+    'app.api.rooms', 'app.api.practice_admin')
+PART_ERRORS = (
+    ('app.feed', 'FeedError'), ('app.digest', 'DigestError'),
+    ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
+    ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
+WEB_STUBS = (
+    ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
+    ('get', '/d/token/1'), ('post', '/post/1/like'), ('get', '/articles'),
+    ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
+    ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
+API_STUBS = (
+    ('post', '/api/posts/1/like'), ('get', '/api/tags/python/posts'),
+    ('get', '/api/feed/for-you'), ('get', '/api/digest'),
+    ('get', '/api/articles'), ('get', '/api/content-plans'),
+    ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
+    ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
+    ('get', '/api/rooms'), ('get', '/api/practice/quota'))
+
+
+class TestConfig(Config):
+    TESTING = True
+    SERVER_NAME = None
+    SQLALCHEMY_DATABASE_URI = 'sqlite://'
+    ELASTICSEARCH_URL = None
+    WTF_CSRF_ENABLED = False
+
+
+class ModelCase(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        self.app_context = self.app.app_context()
+        self.app_context.push()
+        db.create_all()
+        self.alice = self.add_user('alice')
+        self.bob = self.add_user('bob')
+        self.carol = self.add_user('carol')
+        db.session.commit()
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        self.app_context.pop()
+
+    def add_user(self, username, **fields):
+        user = User(username=username, email=username + '@example.com',
+                    **fields)
+        user.set_password('cat')
+        db.session.add(user)
+        return user
+
+    def add_post(self, author, body, **fields):
+        post = Post(body=body, author=author, **fields)
+        db.session.add(post)
+        db.session.commit()
+        return post
+
+    def add_tag(self, name, *posts):
+        tag = Tag(name=name)
+        db.session.add(tag)
+        db.session.flush()
+        for post in posts:
+            db.session.add(PostTag(post_id=post.id, tag_id=tag.id))
+        db.session.commit()
+        return tag
+
+
+class SchemaTests(ModelCase):
+    def test_every_new_table_is_a_model(self):
+        for name in NEW_TABLES:
+            self.assertIn(name, db.metadata.tables)
+
+    def test_new_user_columns_default_to_the_quiet_values(self):
+        self.assertEqual(self.alice.timezone, 'UTC')
+        self.assertIsNone(self.alice.preferred_language)
+        self.assertFalse(self.alice.show_cw_always)
+        self.assertFalse(self.alice.digest_enabled)
+        self.assertEqual(self.alice.digest_day, 1)
+        self.assertIsNone(self.alice.practice_quota)
+        self.assertFalse(self.alice.is_bot)
+        self.assertIsNone(self.alice.owner_id)
+        self.assertIsNone(self.alice.avatar_gif_url)
+
+    def test_new_post_columns_default_to_none(self):
+        post = self.add_post(self.alice, 'hello')
+        self.assertIsNone(post.content_warning)
+        self.assertIsNone(post.edited_at)
+        self.assertIsNone(post.article_id)
+
+    def test_a_user_without_a_password_hash_never_checks_out(self):
+        user = User(username='nopass', email='nopass@example.com')
+        self.assertIsNone(user.password_hash)
+        self.assertFalse(user.check_password('anything'))
+        self.assertFalse(user.check_password(''))
+        self.assertTrue(self.alice.check_password('cat'))
+        self.assertFalse(self.alice.check_password('dog'))
+
+    def test_avatar_is_the_gif_when_there_is_one(self):
+        self.assertIn('gravatar.com', self.alice.avatar(70))
+        self.alice.avatar_gif_url = 'https://media.giphy.com/media/x/g.gif'
+        self.assertEqual(self.alice.avatar(70),
+                         'https://media.giphy.com/media/x/g.gif')
+
+    def test_a_like_is_kept_once_per_pair(self):
+        post = self.add_post(self.alice, 'hello')
+        like = sa.insert(PostLike).values(user_id=self.bob.id,
+                                          post_id=post.id)
+        db.session.execute(like)
+        db.session.commit()
+        with self.assertRaises(sa.exc.IntegrityError):
+            db.session.execute(like)
+        db.session.rollback()
+
+    def test_a_mute_is_kept_once_per_pair(self):
+        mute = sa.insert(UserMute).values(user_id=self.bob.id,
+                                          muted_user_id=self.alice.id)
+        db.session.execute(mute)
+        db.session.commit()
+        with self.assertRaises(sa.exc.IntegrityError):
+            db.session.execute(mute)
+        db.session.rollback()
+
+    def test_a_tag_name_is_unique(self):
+        self.add_tag('python')
+        db.session.add(Tag(name='python'))
+        with self.assertRaises(sa.exc.IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+    def test_the_new_notice_kinds_and_audit_actions_are_known(self):
+        for kind in NEW_NOTICE_TEXTS:
+            self.assertIn(kind, NOTICE_KINDS)
+        for action in NEW_AUDIT_ACTIONS:
+            self.assertIn(action, AUDIT_ACTIONS)
+        self.assertEqual(len(set(NOTICE_KINDS)), len(NOTICE_KINDS))
+        self.assertEqual(len(set(AUDIT_ACTIONS)), len(AUDIT_ACTIONS))
+        self.assertTrue(all(len(kind) <= 32 for kind in NOTICE_KINDS))
+        self.assertTrue(all(len(action) <= 32 for action in AUDIT_ACTIONS))
+
+
+class FeedFilterTests(ModelCase):
+    def listed(self, viewer, **kwargs):
+        query = sa.select(Post.id).where(
+            *feed_filter(viewer, **kwargs)).order_by(Post.id)
+        return db.session.scalars(query).all()
+
+    def mute(self, user, kind, value):
+        db.session.add(MutedTerm(user_id=user.id, kind=kind, value=value))
+        db.session.commit()
+
+    def test_strict_leaves_out_hidden_posts_even_for_an_admin(self):
+        self.alice.is_admin = True
+        shown = self.add_post(self.bob, 'shown')
+        hidden = self.add_post(self.bob, 'hidden', hidden=True)
+        self.assertEqual(self.listed(self.alice), [shown.id])
+        self.assertEqual(self.listed(self.alice, strict=True), [shown.id])
+        self.assertEqual(self.listed(self.carol), [shown.id])
+        self.assertNotIn(hidden.id, self.listed(self.bob))
+
+    def test_not_strict_keeps_visible_to_so_an_admin_sees_hidden_posts(self):
+        self.alice.is_admin = True
+        shown = self.add_post(self.bob, 'shown')
+        hidden = self.add_post(self.bob, 'hidden', hidden=True)
+        self.assertEqual(self.listed(self.alice, strict=False),
+                         [shown.id, hidden.id])
+        self.assertEqual(self.listed(self.carol, strict=False), [shown.id])
+
+    def test_a_muted_word_hides_a_post_whatever_its_case(self):
+        self.mute(self.alice, 'word', 'Python')
+        loud = self.add_post(self.bob, 'I LOVE PYTHON so much')
+        inside = self.add_post(self.bob, 'monty pythonesque')
+        quiet = self.add_post(self.bob, 'I love cats')
+        self.assertEqual(self.listed(self.alice), [quiet.id])
+        self.assertEqual(self.listed(self.alice, mutes=False),
+                         [loud.id, inside.id, quiet.id])
+
+    def test_a_muted_word_is_the_viewers_own(self):
+        self.mute(self.alice, 'word', 'python')
+        post = self.add_post(self.bob, 'python tips')
+        self.assertEqual(self.listed(self.alice), [])
+        self.assertEqual(self.listed(self.carol), [post.id])
+        self.assertEqual(self.listed(self.bob), [post.id])
+
+    def test_a_percent_or_underscore_in_a_muted_word_is_plain_text(self):
+        self.mute(self.alice, 'word', '50%')
+        self.mute(self.alice, 'word', 'a_c')
+        literal = self.add_post(self.bob, 'half price: 50% off')
+        wildcard = self.add_post(self.bob, '500 items')
+        spelled = self.add_post(self.bob, 'abc and a_c')
+        other = self.add_post(self.bob, 'abc only')
+        self.assertEqual(self.listed(self.alice), [wildcard.id, other.id])
+        self.assertEqual(self.listed(self.alice, mutes=False),
+                         [literal.id, wildcard.id, spelled.id, other.id])
+
+    def test_a_muted_tag_hides_the_posts_that_carry_it(self):
+        tagged = self.add_post(self.bob, 'a post about cats')
+        untagged = self.add_post(self.bob, 'cats are great')
+        elsewhere = self.add_post(self.bob, 'a post about dogs')
+        self.add_tag('cats', tagged)
+        self.add_tag('dogs', elsewhere)
+        self.mute(self.alice, 'tag', 'Cats')
+        self.assertEqual(self.listed(self.alice), [untagged.id, elsewhere.id])
+        self.assertEqual(self.listed(self.alice, mutes=False),
+                         [tagged.id, untagged.id, elsewhere.id])
+
+    def test_a_muted_user_hides_their_posts(self):
+        db.session.add(UserMute(user_id=self.alice.id,
+                                muted_user_id=self.bob.id))
+        db.session.commit()
+        from_bob = self.add_post(self.bob, 'from bob')
+        from_carol = self.add_post(self.carol, 'from carol')
+        self.assertEqual(self.listed(self.alice), [from_carol.id])
+        self.assertEqual(self.listed(self.alice, mutes=False),
+                         [from_bob.id, from_carol.id])
+        self.assertEqual(self.listed(self.carol),
+                         [from_bob.id, from_carol.id])
+
+    def test_a_block_hides_posts_in_both_directions(self):
+        db.session.add(UserBlock(blocker_id=self.alice.id,
+                                 blocked_id=self.bob.id))
+        db.session.commit()
+        from_alice = self.add_post(self.alice, 'from alice')
+        from_bob = self.add_post(self.bob, 'from bob')
+        from_carol = self.add_post(self.carol, 'from carol')
+        everything = [from_alice.id, from_bob.id, from_carol.id]
+        self.assertEqual(self.listed(self.alice, blocks=True),
+                         [from_alice.id, from_carol.id])
+        self.assertEqual(self.listed(self.bob, blocks=True),
+                         [from_bob.id, from_carol.id])
+        self.assertEqual(self.listed(self.carol, blocks=True), everything)
+
+    def test_blocks_are_left_alone_unless_asked_for(self):
+        db.session.add(UserBlock(blocker_id=self.alice.id,
+                                 blocked_id=self.bob.id))
+        db.session.commit()
+        from_bob = self.add_post(self.bob, 'from bob')
+        self.assertEqual(self.listed(self.alice), [from_bob.id])
+        self.assertEqual(self.listed(self.alice, blocks=False), [from_bob.id])
+
+    def test_the_companion_of_an_unpublished_article_is_left_out(self):
+        companion = self.add_post(self.alice, 'Big news')
+        other = self.add_post(self.alice, 'Something else')
+        article = Article(author_id=self.alice.id, title='Big news',
+                          slug='big-news', companion_post_id=companion.id)
+        db.session.add(article)
+        db.session.commit()
+        for status in ('draft', 'scheduled', 'unpublished'):
+            article.status = status
+            db.session.commit()
+            self.assertEqual(self.listed(self.bob), [other.id], status)
+            self.assertEqual(self.listed(self.alice, strict=False),
+                             [other.id], status)
+        article.status = 'published'
+        db.session.commit()
+        self.assertEqual(self.listed(self.bob), [companion.id, other.id])
+
+    def test_an_anonymous_viewer_gets_no_mutes_or_blocks(self):
+        post = self.add_post(self.bob, 'hello')
+        self.add_post(self.bob, 'hidden', hidden=True)
+        self.mute(self.alice, 'word', 'hello')
+        for viewer in (None, AnonymousUserMixin()):
+            self.assertEqual(self.listed(viewer, blocks=True), [post.id])
+
+
+class SerializeTests(ModelCase):
+    def test_a_post_has_exactly_the_frozen_keys(self):
+        post = self.add_post(self.alice, 'hello')
+        self.assertEqual(set(post_dict(post)), POST_KEYS)
+        self.assertEqual(set(post_dict(post, self.bob)), POST_KEYS)
+
+    def test_a_plain_post_reads_as_quiet_values(self):
+        post = self.add_post(self.alice, 'hello', language='en')
+        post.timestamp = datetime(2026, 12, 7, 9, 30, 0)
+        db.session.commit()
+        self.assertEqual(post_dict(post), {
+            'id': post.id, 'body': 'hello', 'timestamp': '2026-12-07T09:30:00Z',
+            'language': 'en', 'gif_url': None, 'content_warning': None,
+            'user_id': self.alice.id, 'username': 'alice', 'tags': [],
+            'like_count': 0, 'edited_at': None, 'article_id': None,
+            'bot': None})
+
+    def test_tags_likes_warning_and_edit_time_are_filled_in(self):
+        post = self.add_post(self.alice, 'hello #python #apps',
+                             content_warning='spoilers')
+        post.edited_at = datetime(2026, 12, 7, 10, 0, 0)
+        self.add_tag('python', post)
+        self.add_tag('apps', post)
+        db.session.add_all([PostLike(user_id=self.bob.id, post_id=post.id),
+                            PostLike(user_id=self.carol.id, post_id=post.id)])
+        db.session.commit()
+        data = post_dict(post)
+        self.assertEqual(data['tags'], ['apps', 'python'])
+        self.assertEqual(data['like_count'], 2)
+        self.assertEqual(data['content_warning'], 'spoilers')
+        self.assertEqual(data['edited_at'], '2026-12-07T10:00:00Z')
+
+    def test_a_bot_names_its_owner(self):
+        bot = self.add_user('helper', is_bot=True, owner_id=self.alice.id)
+        db.session.commit()
+        post = self.add_post(bot, 'beep')
+        self.assertEqual(post_dict(post)['bot'], {'owner': 'alice'})
+
+    def test_an_article_companion_names_its_article(self):
+        article = Article(author_id=self.alice.id, title='T', slug='t')
+        db.session.add(article)
+        db.session.commit()
+        post = self.add_post(self.alice, 'T', article_id=article.id)
+        self.assertEqual(post_dict(post)['article_id'], article.id)
+
+    def test_post_page_has_the_paginated_shape(self):
+        posts = [self.add_post(self.alice, f'post {n}') for n in range(3)]
+        query = sa.select(Post).order_by(Post.id)
+        with self.app.test_request_context():
+            first = post_page(query, 1, 2, 'api.get_users', self.bob)
+            second = post_page(query, 2, 2, 'api.get_users', self.bob)
+        self.assertEqual(set(first), {'items', '_meta', '_links'})
+        self.assertEqual(first['_meta'], {
+            'page': 1, 'per_page': 2, 'total_pages': 2, 'total_items': 3})
+        self.assertEqual([item['id'] for item in first['items']],
+                         [posts[0].id, posts[1].id])
+        self.assertEqual(set(first['items'][0]), POST_KEYS)
+        self.assertEqual(first['_links']['self'],
+                         '/api/users?page=1&per_page=2')
+        self.assertEqual(first['_links']['next'],
+                         '/api/users?page=2&per_page=2')
+        self.assertIsNone(first['_links']['prev'])
+        self.assertEqual([item['id'] for item in second['items']],
+                         [posts[2].id])
+        self.assertIsNone(second['_links']['next'])
+        self.assertEqual(second['_links']['prev'],
+                         '/api/users?page=1&per_page=2')
+
+
+class SeamTests(unittest.TestCase):
+    def test_the_api_answers_a_service_error_as_its_message(self):
+        app = create_app(TestConfig)
+        with app.test_request_context():
+            body, status = handle_service_error(
+                ServiceError(409, _l('That was already done.')))
+        self.assertEqual(status, 409)
+        self.assertEqual(body, {'error': 'That was already done.'})
+
+    def test_each_part_has_its_own_service_error(self):
+        for module, name in PART_ERRORS:
+            error = getattr(importlib.import_module(module), name)
+            self.assertTrue(issubclass(error, ServiceError), name)
+            self.assertEqual(error(404, 'missing').status, 404)
+
+    def test_every_stub_module_imports(self):
+        for name in STUB_MODULES:
+            importlib.import_module(name)
+
+    def test_stub_functions_raise_not_implemented(self):
+        from app import gemini, jobs, usage
+        from app.agents.drafting import agents_tick
+        from app.articles.publish import articles_job
+        from app.digest.jobs import digest_tick
+        from app.feed.for_you import for_you_job
+        from app.feed.tags import backfill_tags
+        from app.feed.trending import trending_job
+        from app.practice.jobs import practice_job
+        from app.practice.rooms import sweep_idle
+        from app.practice.scoring import score_pending
+        calls = [
+            gemini.gemini_enabled,
+            lambda: gemini.call('hello', feature='test'),
+            lambda: gemini.generate_json('hello', dict, feature='test'),
+            lambda: usage.reserve('translate', 1, 30, 'hour'),
+            lambda: usage.used('translate', 1, 'hour'),
+            lambda: jobs.register_job('trending', trending_job, 300),
+            lambda: jobs.run_job('trending'),
+            jobs.list_jobs, trending_job, for_you_job, digest_tick,
+            articles_job, agents_tick, practice_job, sweep_idle,
+            score_pending, backfill_tags]
+        for call in calls:
+            with self.assertRaises(NotImplementedError):
+                call()
+
+    def test_the_scheduler_start_and_the_signal_are_harmless_no_ops(self):
+        from app import jobs
+        self.assertIsNone(jobs.start_job_scheduler(None))
+        self.assertEqual(SIGNAL_KINDS, ('follow_author', 'like', 'bookmark',
+                                        'show_less', 'follow_tag'))
+        self.assertIsNone(record_signal(1, 'like', post=None, tag_ids=(2,)))
+
+    def test_create_app_starts_the_scheduler_and_loads_the_tag_module(self):
+        with mock.patch('app.jobs.start_job_scheduler') as start:
+            app = create_app(TestConfig)
+        start.assert_called_once_with(app)
+        self.assertIn('app.feed.tags', sys.modules)
+
+    def test_the_config_has_the_job_ticks_and_the_base_url(self):
+        self.assertEqual(
+            (Config.TRENDING_JOB_SECONDS, Config.FOR_YOU_JOB_SECONDS,
+             Config.DIGEST_JOB_SECONDS, Config.ARTICLES_JOB_SECONDS,
+             Config.AGENTS_JOB_SECONDS, Config.PRACTICE_JOB_SECONDS),
+            (300, 600, 60, 60, 60, 60))
+        self.assertEqual(Config.PUBLIC_BASE_URL, 'http://localhost:5000')
+
+
+class WebCase(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        with self.app.app_context():
+            db.create_all()
+            alice = User(username='alice', email='alice@example.com')
+            alice.set_password('cat')
+            bob = User(username='bob', email='bob@example.com')
+            bob.set_password('cat')
+            db.session.add_all([alice, bob])
+            db.session.commit()
+            self.alice_id = alice.id
+            self.bob_id = bob.id
+        self.client = self.sign_in('alice')
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def sign_in(self, username):
+        client = self.app.test_client()
+        response = client.post('/auth/login', data={'username': username,
+                                                    'password': 'cat'})
+        self.assertEqual(response.status_code, 302)
+        return client
+
+    def get_html(self, url, client=None):
+        response = (client or self.client).get(url)
+        self.assertEqual(response.status_code, 200)
+        return response.get_data(as_text=True)
+
+    def count_posts(self):
+        with self.app.app_context():
+            return db.session.scalar(
+                sa.select(sa.func.count()).select_from(Post))
+
+
+class InboxTests(WebCase):
+    def test_every_new_notice_kind_has_its_own_line(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            for kind in NEW_NOTICE_TEXTS:
+                Notice.send(alice, kind)
+            db.session.commit()
+        html = self.get_html('/inbox')
+        for text in NEW_NOTICE_TEXTS.values():
+            self.assertIn(text, html)
+        self.assertNotIn('You have a new notification.', html)
+
+
+class PostFormTests(WebCase):
+    def test_the_home_page_offers_the_content_warning_field(self):
+        html = self.get_html('/index')
+        self.assertIn('name="content_warning"', html)
+        self.assertIn('Content warning (optional)', html)
+
+    def test_a_content_warning_is_stored_trimmed(self):
+        response = self.client.post('/index', data={
+            'post': 'hello there', 'content_warning': '  spoilers  '})
+        self.assertEqual(response.status_code, 302)
+        with self.app.app_context():
+            post = db.session.scalar(sa.select(Post))
+            self.assertEqual(post.content_warning, 'spoilers')
+
+    def test_a_post_without_a_content_warning_stores_none(self):
+        for data in ({'post': 'one'}, {'post': 'two', 'content_warning': ''},
+                     {'post': 'three', 'content_warning': '   '}):
+            self.assertEqual(self.client.post('/index', data=data)
+                             .status_code, 302)
+        with self.app.app_context():
+            warnings = db.session.scalars(sa.select(Post.content_warning))
+            self.assertEqual(list(warnings), [None, None, None])
+
+    def test_a_content_warning_over_sixty_characters_is_refused(self):
+        response = self.client.post('/index', data={
+            'post': 'hello there', 'content_warning': 'x' * 61})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('is-invalid', response.get_data(as_text=True))
+        self.assertEqual(self.count_posts(), 0)
+
+    def test_a_content_warning_of_sixty_characters_is_kept(self):
+        response = self.client.post('/index', data={
+            'post': 'hello there', 'content_warning': 'x' * 60})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.count_posts(), 1)
+
+    def test_the_home_feed_still_lists_the_followed_posts(self):
+        self.client.post('/index', data={'post': 'my own post'})
+        html = self.get_html('/index')
+        self.assertIn('my own post', html)
+
+
+class PageStructureTests(WebCase):
+    def add_bob_post(self, **fields):
+        with self.app.app_context():
+            post = Post(body='bob says hello', user_id=self.bob_id, **fields)
+            db.session.add(post)
+            db.session.commit()
+            return post.id
+
+    def test_a_post_still_renders_its_body_gif_and_report_link(self):
+        post_id = self.add_bob_post(
+            gif_url='https://media.giphy.com/media/x/giphy.gif')
+        html = self.get_html('/explore')
+        self.assertIn('<span id="post%d">bob says hello</span>' % post_id,
+                      html)
+        self.assertIn('data-testid="post-gif-%d"' % post_id, html)
+        self.assertIn('data-testid="report-post-%d"' % post_id, html)
+        self.assertIn('data-testid="bookmark-toggle-%d"' % post_id, html)
+
+    def test_the_slot_fragments_exist(self):
+        templates = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 'app', 'templates')
+        for name in (
+                'post/_body.html', 'post/_badges.html', 'post/_actions.html',
+                'post/_why.html', 'post/actions/_like.html',
+                'post/actions/_translate.html', 'post/body/_tags.html',
+                'post/body/_warning.html', 'post/badges/_article.html',
+                'post/badges/_bot.html', 'profile/_badges.html',
+                'profile/_actions.html', 'profile/actions/_mute.html',
+                '_feed_tabs.html', 'settings.html', 'settings/_mute.html',
+                'settings/_digest.html', 'settings/_language.html'):
+            self.assertTrue(os.path.exists(os.path.join(templates, name)),
+                            name)
+
+    def test_a_profile_still_renders(self):
+        html = self.get_html('/user/bob')
+        self.assertIn('bob', html)
+        self.assertIn('Follow', html)
+
+    def test_the_nav_links_come_once_after_events(self):
+        html = self.get_html('/explore')
+        order = [html.index('data-testid="%s"' % name) for name in (
+            'nav-events', 'nav-trending', 'nav-articles', 'nav-agents',
+            'nav-practice', 'nav-transparency')]
+        self.assertEqual(order, sorted(order))
+        for name in ('nav-trending', 'nav-articles', 'nav-agents',
+                     'nav-practice', 'nav-settings'):
+            self.assertEqual(html.count('data-testid="%s"' % name), 1, name)
+        for href in ('/trending', '/articles', '/agents', '/practice',
+                     '/settings'):
+            self.assertIn('href="%s"' % href, html)
+
+    def test_a_signed_out_visitor_sees_none_of_the_new_links(self):
+        html = self.app.test_client().get('/auth/login').get_data(
+            as_text=True)
+        for name in ('nav-trending', 'nav-articles', 'nav-agents',
+                     'nav-practice', 'nav-settings'):
+            self.assertNotIn(name, html)
+
+
+class SettingsTests(WebCase):
+    def test_a_signed_out_visitor_is_sent_to_login(self):
+        response = self.app.test_client().get('/settings')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/auth/login', response.headers['Location'])
+
+    def test_with_every_section_empty_the_page_says_so(self):
+        html = self.get_html('/settings')
+        self.assertIn('<h1>Settings</h1>', html)
+        self.assertIn('data-testid="settings-empty"', html)
+        for key in ('mute', 'digest', 'language'):
+            self.assertNotIn('data-testid="settings-%s"' % key, html)
+
+    def test_a_section_with_content_gets_its_own_block(self):
+        self.app.jinja_loader = ChoiceLoader([
+            DictLoader({'settings/_mute.html': '<h2>Muted things</h2>'}),
+            self.app.jinja_loader])
+        html = self.get_html('/settings')
+        self.assertIn('data-testid="settings-mute"', html)
+        self.assertIn('<h2>Muted things</h2>', html)
+        self.assertNotIn('data-testid="settings-empty"', html)
+        self.assertNotIn('data-testid="settings-digest"', html)
+
+
+class StubRouteTests(WebCase):
+    def test_every_web_stub_answers_501(self):
+        for method, url in WEB_STUBS:
+            response = getattr(self.client, method)(url)
+            self.assertEqual(response.status_code, 501, url)
+
+    def test_every_api_stub_answers_a_json_501(self):
+        client = self.app.test_client()
+        for method, url in API_STUBS:
+            response = getattr(client, method)(url)
+            self.assertEqual(response.status_code, 501, url)
+            self.assertEqual(response.get_json(),
+                             {'error': 'Not Implemented'}, url)
+
+
+class CliTests(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.runner = self.app.test_cli_runner()
+
+    def test_jobs_list_prints_what_the_registry_returns(self):
+        with mock.patch('app.jobs.list_jobs',
+                        return_value=['digest', 'trending']):
+            result = self.runner.invoke(args=['jobs', 'list'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output.splitlines(), ['digest', 'trending'])
+
+    def test_jobs_run_runs_the_named_job_and_prints_its_counts(self):
+        with mock.patch('app.jobs.run_job',
+                        return_value={'sent': 2, 'failed': 0}) as run:
+            result = self.runner.invoke(args=['jobs', 'run', 'digest'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        run.assert_called_once_with('digest')
+        self.assertEqual(result.output.splitlines(),
+                         ['sent: 2', 'failed: 0'])
+
+    def test_jobs_run_says_so_when_there_is_no_result(self):
+        with mock.patch('app.jobs.run_job', return_value=None):
+            result = self.runner.invoke(args=['jobs', 'run', 'digest'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('digest: no result', result.output)
+
+    def test_jobs_run_refuses_an_unknown_name(self):
+        with mock.patch('app.jobs.run_job', side_effect=KeyError('nope')):
+            result = self.runner.invoke(args=['jobs', 'run', 'nope'])
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn('there is no job named nope', result.output)
+
+    def test_backfill_tags_prints_the_counts(self):
+        with mock.patch('app.feed.tags.backfill_tags',
+                        return_value={'tagged': 4}):
+            result = self.runner.invoke(args=['backfill-tags'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output.splitlines(), ['tagged: 4'])
+
+
+class MigrationCase(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        uri = 'sqlite:///' + os.path.join(self.directory.name, 'migration.db')
+
+        class MigrationConfig(TestConfig):
+            SQLALCHEMY_DATABASE_URI = uri
+
+        self.app = create_app(MigrationConfig)
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        self.directory.cleanup()
+
+    def migrate_to(self, revision):
+        with self.app.app_context():
+            db.engine.dispose()
+            upgrade(directory=MIGRATIONS, revision=revision)
+
+    def migrate_down_to(self, revision):
+        with self.app.app_context():
+            db.engine.dispose()
+            downgrade(directory=MIGRATIONS, revision=revision)
+
+    def run_sql(self, *statements):
+        with self.app.app_context():
+            db.engine.dispose()
+            with db.engine.begin() as conn:
+                for statement in statements:
+                    params = {'now': NOW_TEXT} if ':now' in statement else {}
+                    conn.execute(sa.text(statement), params)
+
+    def select_row(self, statement):
+        with self.app.app_context():
+            db.engine.dispose()
+            with db.engine.begin() as conn:
+                return tuple(conn.execute(sa.text(statement)).one())
+
+    def inspect(self):
+        with self.app.app_context():
+            db.engine.dispose()
+            inspector = sa.inspect(db.engine)
+            tables = set(inspector.get_table_names())
+            columns = {name: {c['name']: c
+                              for c in inspector.get_columns(name)}
+                       for name in tables}
+            indexes = {name: {i['name']: i['column_names']
+                              for i in inspector.get_indexes(name)}
+                       for name in tables}
+            uniques = {name: {u['name']: u['column_names']
+                              for u in inspector.get_unique_constraints(name)}
+                       for name in tables}
+            foreign_keys = {
+                name: {f['name']: (f['constrained_columns'],
+                                   f['referred_table'])
+                       for f in inspector.get_foreign_keys(name)}
+                for name in tables}
+            return tables, columns, indexes, uniques, foreign_keys
+
+    def test_there_is_a_single_head_on_top_of_the_ai_revision(self):
+        config = AlembicConfig()
+        config.set_main_option('script_location', MIGRATIONS)
+        script = ScriptDirectory.from_config(config)
+        self.assertEqual(script.get_heads(), [FEED_HEAD])
+        self.assertEqual(script.get_revision(FEED_HEAD).down_revision,
+                         AI_HEAD)
+
+    def test_upgrade_creates_every_table_and_column(self):
+        self.migrate_to(AI_HEAD)
+        tables, columns, _, _, _ = self.inspect()
+        for name in NEW_TABLES:
+            self.assertNotIn(name, tables)
+        self.migrate_to(FEED_HEAD)
+        tables, columns, _, _, _ = self.inspect()
+        for name in NEW_TABLES:
+            self.assertIn(name, tables)
+            self.assertEqual(set(columns[name]),
+                             set(db.metadata.tables[name].columns.keys()),
+                             name)
+        for name in USER_COLUMNS:
+            self.assertIn(name, columns['user'])
+        for name in POST_COLUMNS:
+            self.assertIn(name, columns['post'])
+
+    def test_the_constraints_indexes_and_foreign_keys_are_named(self):
+        self.migrate_to(FEED_HEAD)
+        _, _, indexes, uniques, foreign_keys = self.inspect()
+        self.assertEqual(uniques['tag'], {'uq_tag_name': ['name']})
+        self.assertEqual(uniques['digest'], {
+            'uq_digest_token': ['token'],
+            'uq_digest_user_id_week_key': ['user_id', 'week_key']})
+        self.assertEqual(uniques['agent_draft'], {
+            'uq_agent_draft_agent_id_slot_key': ['agent_id', 'slot_key']})
+        self.assertEqual(uniques['muted_term'], {
+            'uq_muted_term_user_id_kind_value':
+                ['user_id', 'kind', 'value']})
+        self.assertEqual(indexes['post_tag'],
+                         {'ix_post_tag_tag_id': ['tag_id']})
+        self.assertEqual(indexes['post_like'],
+                         {'ix_post_like_post_id': ['post_id']})
+        self.assertEqual(foreign_keys['post']['fk_post_article_id_article'],
+                         (['article_id'], 'article'))
+        self.assertEqual(foreign_keys['user']['fk_user_owner_id_user'],
+                         (['owner_id'], 'user'))
+        self.assertEqual(
+            foreign_keys['article']['fk_article_companion_post_id_post'],
+            (['companion_post_id'], 'post'))
+        self.assertEqual(
+            foreign_keys['practice_turn'],
+            {'fk_practice_turn_room_id_practice_room':
+                 (['room_id'], 'practice_room')})
+
+    def test_the_server_defaults_match_the_model(self):
+        self.migrate_to(FEED_HEAD)
+        self.run_sql(
+            'INSERT INTO "user" (id, username, email) '
+            'VALUES (1, \'alice\', \'alice@example.com\')',
+            'INSERT INTO post (id, body, timestamp, user_id) '
+            'VALUES (1, \'hello\', :now, 1)',
+            'INSERT INTO usage_counter (scope, subject_id, bucket) '
+            'VALUES (\'translate\', 1, \'2026-12-07T10\')',
+            'INSERT INTO digest (user_id, week_key, token, created_at) '
+            'VALUES (1, \'2026-W49\', \'tok\', :now)',
+            'INSERT INTO article (author_id, slug, created_at, updated_at) '
+            'VALUES (1, \'a-post\', :now, :now)',
+            'INSERT INTO agent (owner_id, user_id, name, created_at) '
+            'VALUES (1, 1, \'helper\', :now)',
+            'INSERT INTO practice_room (user_id, role, level, language, '
+            'length, created_at, last_activity_at) VALUES '
+            '(1, \'engineer\', \'junior\', \'en\', \'short\', :now, :now)',
+            'INSERT INTO practice_report (room_id, created_at) '
+            'VALUES (1, :now)')
+        self.assertEqual(self.select_row(
+            'SELECT timezone, show_cw_always, digest_enabled, digest_day, '
+            'is_bot, practice_quota, owner_id, preferred_language, '
+            'avatar_gif_url FROM "user"'),
+            ('UTC', 0, 0, 1, 0, None, None, None, None))
+        self.assertEqual(self.select_row(
+            'SELECT content_warning, edited_at, article_id FROM post'),
+            (None, None, None))
+        self.assertEqual(self.select_row('SELECT count FROM usage_counter'),
+                         (0,))
+        self.assertEqual(self.select_row('SELECT status FROM digest'),
+                         ('sending',))
+        self.assertEqual(self.select_row(
+            'SELECT title, body_md, status, companion_held FROM article'),
+            ('', '', 'draft', 0))
+        self.assertEqual(self.select_row(
+            'SELECT persona, avoid_json, hashtags_json, schedule_json, '
+            'mode, status, approved_count FROM agent'),
+            ('', '[]', '[]', '{}', 'human', 'active', 0))
+        self.assertEqual(self.select_row(
+            'SELECT status, source, skills_json FROM practice_room'),
+            ('open', 'ai', '[]'))
+        self.assertEqual(self.select_row(
+            'SELECT status, attempts, skills_json FROM practice_report'),
+            ('pending', 0, '[]'))
+
+    def test_downgrade_drops_what_it_added_and_keeps_the_rows(self):
+        self.migrate_to(AI_HEAD)
+        self.run_sql(
+            'INSERT INTO "user" (id, username, email) '
+            'VALUES (1, \'alice\', \'alice@example.com\')',
+            'INSERT INTO post (id, body, timestamp, user_id) '
+            'VALUES (1, \'hello\', :now, 1)')
+        self.migrate_to(FEED_HEAD)
+        self.migrate_down_to(AI_HEAD)
+        tables, columns, _, _, _ = self.inspect()
+        for name in NEW_TABLES:
+            self.assertNotIn(name, tables)
+        for name in USER_COLUMNS:
+            self.assertNotIn(name, columns['user'])
+        for name in POST_COLUMNS:
+            self.assertNotIn(name, columns['post'])
+        self.assertEqual(self.select_row('SELECT username FROM "user"'),
+                         ('alice',))
+        self.assertEqual(self.select_row('SELECT body FROM post'),
+                         ('hello',))
+
+    def test_upgrade_after_a_downgrade_works_again(self):
+        self.migrate_to(FEED_HEAD)
+        self.migrate_down_to(AI_HEAD)
+        self.migrate_to(FEED_HEAD)
+        tables, columns, _, _, _ = self.inspect()
+        for name in NEW_TABLES:
+            self.assertIn(name, tables)
+        for name in USER_COLUMNS:
+            self.assertIn(name, columns['user'])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

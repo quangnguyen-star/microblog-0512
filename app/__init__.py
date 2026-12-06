@@ -102,8 +102,12 @@ def create_app(config_class=None):
     start_events_scheduler(app)
     from app.messaging.retention import start_purge_scheduler
     start_purge_scheduler(app)
+    from app.jobs import start_job_scheduler
+    start_job_scheduler(app)
 
     return app
 
 
 from app import models
+# imported so the session listener this module defines is attached
+from app.feed import tags

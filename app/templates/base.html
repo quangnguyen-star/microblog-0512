@@ -33,6 +33,18 @@
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.events') }}" data-testid="nav-events">{{ _('Events') }}</a>
             </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.trending') }}" data-testid="nav-trending">{{ _('Trending') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.articles') }}" data-testid="nav-articles">{{ _('Articles') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.agents') }}" data-testid="nav-agents">{{ _('Agents') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.practice') }}" data-testid="nav-practice">{{ _('Practice') }}</a>
+            </li>
             {% endif %}
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.transparency') }}" data-testid="nav-transparency">{{ _('Transparency') }}</a>
@@ -100,6 +112,9 @@
             </li>
             <li class="nav-item">
               <a class="nav-link" aria-current="page" href="{{ url_for('main.user', username=current_user.username) }}">{{ _('Profile') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.settings') }}" data-testid="nav-settings">{{ _('Settings') }}</a>
             </li>
             <li class="nav-item">
               <a class="nav-link" aria-current="page" href="{{ url_for('auth.logout') }}">{{ _('Logout') }}</a>

@@ -54,6 +54,14 @@ class Config:
     EVENTS_JOB_SECONDS = int(os.environ.get('EVENTS_JOB_SECONDS') or 300)
     MESSAGE_PURGE_HOUR_UTC = int(
         os.environ.get('MESSAGE_PURGE_HOUR_UTC') or 3)
+    PUBLIC_BASE_URL = os.environ.get('PUBLIC_BASE_URL') or \
+        'http://localhost:5000'
+    TRENDING_JOB_SECONDS = int(os.environ.get('TRENDING_JOB_SECONDS') or 300)
+    FOR_YOU_JOB_SECONDS = int(os.environ.get('FOR_YOU_JOB_SECONDS') or 600)
+    DIGEST_JOB_SECONDS = int(os.environ.get('DIGEST_JOB_SECONDS') or 60)
+    ARTICLES_JOB_SECONDS = int(os.environ.get('ARTICLES_JOB_SECONDS') or 60)
+    AGENTS_JOB_SECONDS = int(os.environ.get('AGENTS_JOB_SECONDS') or 60)
+    PRACTICE_JOB_SECONDS = int(os.environ.get('PRACTICE_JOB_SECONDS') or 60)
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     POSTS_PER_PAGE = 25
 

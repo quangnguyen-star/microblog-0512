@@ -13,46 +13,11 @@
                 {% endset %}
                 {{ _('%(username)s said %(when)s',
                     username=user_link, when=moment(post.timestamp).fromNow()) }}
+                {% include 'post/_badges.html' %}
                 <br>
-                <span id="post{{ post.id }}">{{ post.body }}</span>
-                {% if post.gif_url %}
-                <div class="mt-2">
-                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
-                </div>
-                {% endif %}
-                {% include 'events/_event_card.html' %}
-                {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
-                <br><br>
-                <span id="translation{{ post.id }}">
-                    <a href="javascript:translate(
-                                'post{{ post.id }}',
-                                'translation{{ post.id }}',
-                                '{{ post.language }}',
-                                '{{ g.locale }}');">{{ _('Translate') }}</a>
-                </span>
-                {% endif %}
-                {% if current_user.is_admin %}
-                <br><br>
-                {% if post.hidden %}
-                <span class="badge text-bg-secondary">{{ _('Hidden') }}</span>
-                {% endif %}
-                <form class="d-inline" method="post" action="{{ url_for('main.unhide_post' if post.hidden else 'main.hide_post', post_id=post.id) }}">
-                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
-                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
-                    {% if post.hidden %}
-                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unhide-post-{{ post.id }}">{{ _('Unhide') }}</button>
-                    {% else %}
-                    <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="hide-post-{{ post.id }}">{{ _('Hide') }}</button>
-                    {% endif %}
-                </form>
-                {% endif %}
-                {% if current_user.is_authenticated and post.user_id != current_user.id and not post.hidden and post.moderation_status in ('visible', 'restored') %}
-                <br>
-                <a class="small" href="{{ url_for('main.report_post', post_id=post.id) }}" data-testid="report-post-{{ post.id }}">{{ _('Report') }}</a>
-                {% endif %}
-                {% if moderation is defined and post.id in moderation %}
-                {% include '_post_moderation.html' %}
-                {% endif %}
+                {% include 'post/_body.html' %}
+                {% include 'post/_actions.html' %}
+                {% include 'post/_why.html' %}
             </td>
             {% if bookmarked_ids is defined and (not post.hidden or current_user.is_admin) %}
             {% set is_bookmarked = post.id in bookmarked_ids %}

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Settings') }}</h1>
+    {% set mute_section %}{% include 'settings/_mute.html' %}{% endset %}
+    {% set digest_section %}{% include 'settings/_digest.html' %}{% endset %}
+    {% set language_section %}{% include 'settings/_language.html' %}{% endset %}
+    {% set sections = [('mute', mute_section), ('digest', digest_section), ('language', language_section)] %}
+    {% for key, section in sections if section|trim %}
+    <section class="mb-4" data-testid="settings-{{ key }}">
+        {{ section }}
+    </section>
+    {% else %}
+    <p class="text-body-secondary" data-testid="settings-empty">{{ _('There are no settings to change yet.') }}</p>
+    {% endfor %}
+{% endblock %}

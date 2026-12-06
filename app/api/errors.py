@@ -2,6 +2,7 @@ from werkzeug.http import HTTP_STATUS_CODES
 from werkzeug.exceptions import HTTPException
 from app.api import bp
 from app.moderation import ModerationError
+from app.services import ServiceError
 
 
 def error_response(status_code, message=None):
@@ -23,3 +24,8 @@ def handle_exception(e):
 @bp.errorhandler(ModerationError)
 def handle_moderation_error(e):
     return error_response(e.status, str(e.message))
+
+
+@bp.errorhandler(ServiceError)
+def handle_service_error(e):
+    return {'error': str(e.message)}, e.status

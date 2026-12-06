@@ -78,6 +78,29 @@ def commit_bookmark_change():
         db.session.rollback()
 
 
+def create_post_from_form(form):
+    """Save the post a validated PostForm describes and return it."""
+    try:
+        language = detect(form.post.data)
+    except LangDetectException:
+        language = ''
+    post = Post(body=form.post.data, author=current_user,
+                language=language, gif_url=form.gif_url.data or None,
+                event_id=form.event_id.data,
+                content_warning=form.content_warning.data or None)
+    db.session.add(post)
+    db.session.commit()
+    return post
+
+
+def home_posts_page(page):
+    """One page of the posts the home feed shows the current user."""
+    return db.paginate(
+        current_user.following_posts(include_hidden=current_user.is_admin),
+        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
+        error_out=False)
+
+
 @bp.route('/', methods=['GET', 'POST'])
 @bp.route('/index', methods=['GET', 'POST'])
 @login_required
@@ -88,22 +111,11 @@ def index():
         return redirect(url_for('main.index'))
     form = None if blocked_message else PostForm()
     if form is not None and form.validate_on_submit():
-        try:
-            language = detect(form.post.data)
-        except LangDetectException:
-            language = ''
-        post = Post(body=form.post.data, author=current_user,
-                    language=language, gif_url=form.gif_url.data or None,
-                    event_id=form.event_id.data)
-        db.session.add(post)
-        db.session.commit()
+        create_post_from_form(form)
         flash(_('Your post is now live!'))
         return redirect(url_for('main.index'))
     page = requested_page()
-    posts = db.paginate(
-        current_user.following_posts(include_hidden=current_user.is_admin),
-        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
-        error_out=False)
+    posts = home_posts_page(page)
     out_of_range = last_page_redirect('main.index', page, posts.total)
     if out_of_range:
         return out_of_range

@@ -2,6 +2,7 @@
 
 {% block content %}
     <h1>{{ _('Hi, %(username)s!', username=current_user.username) }}</h1>
+    {% include '_feed_tabs.html' %}
     {% if form %}
     <form action="" method="post">
         {{ form.hidden_tag() }}
@@ -16,6 +17,13 @@
             {{ form.post.label(class='form-label') }}
             {{ form.post(class='form-control' + (' is-invalid' if form.post.errors else ''), autofocus=True) }}
             {%- for error in form.post.errors %}
+            <div class="invalid-feedback">{{ error }}</div>
+            {%- endfor %}
+        </div>
+        <div class="mb-3">
+            {{ form.content_warning.label(class='form-label') }}
+            {{ form.content_warning(class='form-control' + (' is-invalid' if form.content_warning.errors else ''), maxlength=60) }}
+            {%- for error in form.content_warning.errors %}
             <div class="invalid-feedback">{{ error }}</div>
             {%- endfor %}
         </div>
