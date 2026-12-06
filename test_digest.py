@@ -30,6 +30,7 @@ class TestConfig(Config):
     ELASTICSEARCH_URL = None
     WTF_CSRF_ENABLED = False
     PUBLIC_BASE_URL = BASE
+    GEMINI_API_KEY = None
 
 
 class Crash(BaseException):
@@ -58,11 +59,19 @@ class DigestBase(unittest.TestCase):
         self.bob = self.add_user('bob')
         self.posts = [self.add_post(author, body) for author, body in zip(
             [self.amy, self.bob] * 3, BODIES)]
-        self.holiday_on = self.patch(holidays, 'holiday_on',
+        self.holiday_on = self.patch(holidays, 'holiday_on', autospec=True,
                                      return_value=None)
-        self.gemini_enabled = self.patch(gemini, 'gemini_enabled',
-                                         return_value=False)
-        self.generate_json = self.patch(gemini, 'generate_json')
+        # gemini_enabled, GeminiError and GeminiUnavailable are the real
+        # ones; only generate_json, which needs the network, is replaced, by
+        # an autospec so a call that does not fit its signature fails here.
+        self.reply = None
+        self.prompts = []
+        self.open_transactions = []
+        self.generate_json = self.patch(gemini, 'generate_json',
+                                        autospec=True,
+                                        side_effect=self.ask_gemini)
+        # rank_for_user is the ranking card's and is not in
+        # app/feed/ranking.py yet, so there is nothing to autospec.
         self.rank_for_user = self.patch(ranking, 'rank_for_user',
                                         create=True, return_value=[])
 
@@ -124,17 +133,26 @@ class DigestBase(unittest.TestCase):
         self.tick()
         return reader, self.digest_of(reader)
 
+    def ask_gemini(self, prompt, validate, **kwargs):
+        """What gemini.generate_json does to its caller, minus the network:
+        it commits the session, which expires every object the caller holds,
+        and then answers with `self.reply` run through `validate`, or raises
+        it when it is an exception."""
+        self.prompts.append((prompt, kwargs))
+        self.open_transactions.append(db.session.in_transaction())
+        db.session.commit()
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        return validate(self.reply)
+
+    def set_key(self):
+        self.app.config['GEMINI_API_KEY'] = 'test-key'
+
     def summary(self, text, post_ids):
         """Make Gemini answer every summary request with `text` and
-        `post_ids`, run through the validation the service passes in."""
-        self.gemini_enabled.return_value = True
-        self.prompts = []
-
-        def answer(prompt, validate, **kwargs):
-            self.prompts.append((prompt, kwargs))
-            return validate({'summary': text, 'post_ids': post_ids})
-
-        self.generate_json.side_effect = answer
+        `post_ids`."""
+        self.set_key()
+        self.reply = {'summary': text, 'post_ids': post_ids}
 
 
 class WeekKeyTest(unittest.TestCase):
@@ -569,6 +587,12 @@ class SummaryTest(DigestBase):
             self.assertIn(body, prompt)
         self.assertNotIn('sixth post', prompt)
 
+    def test_no_transaction_is_open_while_gemini_is_called(self):
+        self.add_reader()
+        self.summary('Posts by @amy.', [self.posts[0].id])
+        self.tick()
+        self.assertEqual(self.open_transactions, [False])
+
     def test_an_author_may_be_named_in_plain_words_and_in_any_case(self):
         first = self.posts[0].id
         for index, text in enumerate(
@@ -607,7 +631,7 @@ class SummaryTest(DigestBase):
         self.assertEqual(self.digest_of(reader).summary_status, 'unavailable')
 
     def test_a_failure_goes_out_without_a_summary(self):
-        self.gemini_enabled.return_value = True
+        self.set_key()
         cases = (
             (gemini.GeminiError('timeout'), 'failed'),
             (gemini.GeminiError('bad_schema'), 'failed'),
@@ -616,7 +640,7 @@ class SummaryTest(DigestBase):
         for index, (error, status) in enumerate(cases):
             with self.subTest(repr(error)):
                 reader = self.add_reader(f'reader{index}')
-                self.generate_json.side_effect = error
+                self.reply = error
                 with mock.patch.object(self.app.logger, 'warning'):
                     result, messages = self.tick()
                 self.assertEqual(result, counts(sent=1))

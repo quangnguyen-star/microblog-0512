@@ -161,10 +161,14 @@ def summarise(user, posts):
     try:
         if not gemini.gemini_enabled():
             return None, 'unavailable'
+        prompt, user_id = summary_prompt(user, posts), user.id
+        # The call commits the session, which expires these objects, and can
+        # take a minute: take what it needs from them now, and commit first so
+        # no transaction is held open across it.
+        db.session.commit()
         answer = gemini.generate_json(
-            summary_prompt(user, posts), validate_summary,
-            feature=SUMMARY_FEATURE, user_id=user.id,
-            prompt_version=SUMMARY_VERSION)
+            prompt, validate_summary, feature=SUMMARY_FEATURE,
+            user_id=user_id, prompt_version=SUMMARY_VERSION)
     except gemini.GeminiUnavailable:
         return None, 'unavailable'
     except Exception as exc:

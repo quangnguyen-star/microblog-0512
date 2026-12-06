@@ -922,7 +922,6 @@ class SeamTests(unittest.TestCase):
             importlib.import_module(name)
 
     def test_stub_functions_raise_not_implemented(self):
-        from app import gemini, jobs, usage
         from app.agents.drafting import agents_tick
         from app.articles.publish import articles_job
         from app.feed.for_you import for_you_job
@@ -932,23 +931,15 @@ class SeamTests(unittest.TestCase):
         from app.practice.rooms import sweep_idle
         from app.practice.scoring import score_pending
         calls = [
-            gemini.gemini_enabled,
-            lambda: gemini.call('hello', feature='test'),
-            lambda: gemini.generate_json('hello', dict, feature='test'),
-            lambda: usage.reserve('translate', 1, 30, 'hour'),
-            lambda: usage.used('translate', 1, 'hour'),
-            lambda: jobs.register_job('trending', trending_job, 300),
-            lambda: jobs.run_job('trending'),
-            jobs.list_jobs, trending_job, for_you_job,
-            articles_job, agents_tick, practice_job, sweep_idle,
-            score_pending, backfill_tags]
+            trending_job, for_you_job, articles_job, agents_tick,
+            practice_job, sweep_idle, score_pending, backfill_tags]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
 
     def test_the_scheduler_start_and_the_signal_are_harmless_no_ops(self):
         from app import jobs
-        self.assertIsNone(jobs.start_job_scheduler(None))
+        self.assertIsNone(jobs.start_job_scheduler(create_app(TestConfig)))
         self.assertEqual(SIGNAL_KINDS, ('follow_author', 'like', 'bookmark',
                                         'show_less', 'follow_tag'))
         self.assertIsNone(record_signal(1, 'like', post=None, tag_ids=(2,)))

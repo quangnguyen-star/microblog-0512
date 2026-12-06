@@ -1,5 +1,5 @@
 import os
-from flask import Blueprint
+from flask import Blueprint, current_app
 import click
 from sqlalchemy.exc import SQLAlchemyError
 from app import jobs as job_registry
@@ -132,25 +132,41 @@ def jobs():
     pass
 
 
+def echo_time(moment):
+    """A job_run time as UTC to the second, or `-` when there is none."""
+    return moment.strftime('%Y-%m-%dT%H:%M:%SZ') if moment else '-'
+
+
 @jobs.command('list')
 def jobs_list():
-    """List the registered background jobs."""
-    for entry in job_registry.list_jobs():
-        click.echo(entry)
+    """List the registered background jobs with their interval in seconds (0:
+    it does not run on its own) and how the last run went."""
+    for job in job_registry.job_report(current_app):
+        click.echo(
+            f"{job['name']}  interval={job['seconds']}  "
+            f"last_started={echo_time(job['last_started_at'])}  "
+            f"last_finished={echo_time(job['last_finished_at'])}  "
+            f"last_error={job['last_error'] or '-'}")
 
 
 @jobs.command('run')
 @click.argument('name')
 def jobs_run(name):
-    """Run one background job once, now."""
+    """Run one background job once, now, whatever its interval."""
     if name not in job_registry.list_jobs():
         click.echo(f'Error: there is no job named {name}', err=True)
         raise click.exceptions.Exit(2)
-    result = job_registry.run_job(name)
-    if result is None:
-        click.echo(f'{name}: no result (it returned nothing, or another '
-                   'runner holds it)')
-    echo_result(result)
+    try:
+        ran, result = job_registry.attempt_job(name)
+    except Exception as exc:
+        click.echo(f'{name}: failed ({type(exc).__name__})', err=True)
+        raise click.exceptions.Exit(1)
+    if not ran:
+        click.echo(f'{name}: not run, another runner holds it')
+    elif not result:
+        click.echo(f'{name}: done, it returned no counts')
+    else:
+        echo_result(result)
 
 
 @bp.cli.command('backfill-tags')
