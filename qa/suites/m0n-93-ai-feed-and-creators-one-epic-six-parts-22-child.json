@@ -2133,6 +2133,25 @@
               "nth": 0
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "click the article title",
+          "target": {
+            "by": "text",
+            "name": "{{secret:QA_SEED_AF_ART_RENAMED_TITLE}}",
+            "exact": false,
+            "nth": 0
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the new address",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ART_NEW_SLUG}}",
+          "status": 200
         }
       ]
     },
@@ -2678,6 +2697,17 @@
               "exact": false,
               "nth": 0
             }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the label to the owner",
+          "target": {
+            "by": "text",
+            "name": "Bot · run by @{{secret:QA_SEED_AF_AG_OWNER}}",
+            "exact": false,
+            "nth": 0
           }
         },
         {
@@ -3346,10 +3376,10 @@
           "op": "click",
           "intent": "reveal the post",
           "target": {
-            "by": "role",
-            "role": "button",
+            "by": "text",
             "name": "Show post",
-            "exact": false
+            "exact": false,
+            "nth": 0
           }
         },
         {
@@ -3468,10 +3498,10 @@
           "op": "click",
           "intent": "reveal the post",
           "target": {
-            "by": "role",
-            "role": "button",
+            "by": "text",
             "name": "Show post",
-            "exact": false
+            "exact": false,
+            "nth": 0
           }
         },
         {

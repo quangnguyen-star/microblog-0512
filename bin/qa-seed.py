@@ -1203,8 +1203,6 @@ def build_ai_feed(run_id, login_email):
     def tags_part():
         mutes = importlib.import_module('app.feed.mutes')
         values = {}
-        authors.extend(make_user(f'tg{number}') for number in range(3))
-        db.session.commit()
 
         new_tag = f'qaf{nonce}new'
         values.update(af_new_tag=new_tag, af_new_tag_typed=f'Qaf{nonce.upper()}New')
@@ -1566,6 +1564,9 @@ def build_ai_feed(run_id, login_email):
                                                               report=report_for()))
         return values
 
+    # The three authors every part writes posts with: made first, so one failed part never takes them along.
+    authors.extend(make_user(f'tg{number}') for number in range(3))
+    db.session.commit()
     for name, build in (('the tags', tags_part), ('trending', trending_part),
                         ('the tag summary', summary_part), ('the For-you feed', for_you_part),
                         ('the digest', digest_part), ('the articles', articles_part),
