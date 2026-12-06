@@ -4,27 +4,30 @@ The default is DEFAULT_QUOTA (3); `User.practice_quota` overrides it, and 0
 closes the door. A month is a calendar month in UTC and a room belongs to the
 month it was opened in. These rooms count:
 
-- an open room (created or in_progress) that has been active in the last 30
-  minutes: it is not abandoned yet;
-- a completed room whose report is not `failed`, one that is still being
-  scored and one completed without AI included.
+- an open room (created or in_progress) or one whose first question is
+  still being made, that has been active in the last 30 minutes: it is not
+  abandoned yet;
+- a completed room whose report is pending (still being scored) or ok.
 
-An abandoned room does not count, and neither does one that failed to score,
-so a user is never charged for a report they could not get.
+An abandoned room does not count, and neither does one whose report could
+not be had, `failed` or `unavailable` (the key is missing), so a user is
+never charged for a report they could not get.
 
-`check_quota` runs before `rooms.create_room`, which does not look at the
-quota itself. The two are not one transaction: two rooms opened by the same
-person at the same moment can both pass the check.
+`check_quota` is a read: the quick refusal for a page, and for a retry. What
+holds the quota is `rooms.create_room`, which calls `lock_quota` and stores
+the room that takes the slot before it asks Gemini for anything, so that two
+rooms opened by the same person at the same moment cannot both fit.
 """
 from datetime import datetime, timedelta
+import math
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
 from app import db
 from app.models import AuditLog, PracticeReport, PracticeRoom, User
 from app.moderation import utcnow
 from app.practice import (
-    COMPLETED, IDLE_MINUTES, OPEN_STATUSES, PracticeError)
-from app.practice.report import FAILED
+    COMPLETED, CREATING, FAILED, IDLE_MINUTES, OPEN_STATUSES, UNAVAILABLE,
+    PracticeError)
 
 DEFAULT_QUOTA = 3
 QUOTA_MAX = 1000
@@ -36,6 +39,18 @@ def month_bounds(now):
     following = start.replace(year=start.year + (start.month == 12),
                               month=start.month % 12 + 1)
     return start, following
+
+
+def seconds_until(moment, now):
+    """The whole seconds from `now` to `moment`, at least 1: what a refusal
+    sends as its retry_after."""
+    return max(1, math.ceil((moment - now).total_seconds()))
+
+
+def day_retry_after(now):
+    """The seconds until the UTC day of `now` is over."""
+    tomorrow = datetime(now.year, now.month, now.day) + timedelta(days=1)
+    return seconds_until(tomorrow, now)
 
 
 def limit_of(user):
@@ -51,11 +66,11 @@ def counted_rooms(now):
     start, following = month_bounds(now)
     idle_cutoff = now - timedelta(minutes=IDLE_MINUTES)
     counts = sa.or_(
-        sa.and_(PracticeRoom.status.in_(OPEN_STATUSES),
+        sa.and_(PracticeRoom.status.in_(OPEN_STATUSES + (CREATING,)),
                 PracticeRoom.last_activity_at > idle_cutoff),
         sa.and_(PracticeRoom.status == COMPLETED,
                 sa.or_(PracticeReport.status.is_(None),
-                       PracticeReport.status != FAILED)))
+                       PracticeReport.status.not_in((FAILED, UNAVAILABLE)))))
     return (sa.select(PracticeRoom.id, PracticeRoom.user_id)
             .outerjoin(PracticeReport,
                        PracticeReport.room_id == PracticeRoom.id)
@@ -87,15 +102,46 @@ def quota_status(user, now=None):
             'resets_at': iso(month_bounds(now)[1])}
 
 
+def refusal(limit, now):
+    """The 429 for a user who has used the `limit` rooms of the month of
+    `now`; its retry_after is the seconds to the start of the next month."""
+    following = month_bounds(now)[1]
+    return PracticeError(429, _l(
+        'You have used your %(limit)d practice rooms for this month. '
+        'Your quota starts again on %(date)s.',
+        limit=limit, date=following.strftime('%Y-%m-%d')),
+        retry_after=seconds_until(following, now))
+
+
 def check_quota(user, now=None):
-    """Raise PracticeError 429 when `user` has no room left this month."""
+    """Raise PracticeError 429 when `user` has no room left this month. It
+    only reads: `lock_quota` is the check that holds a slot."""
     now = now or utcnow()
     limit = limit_of(user)
     if rooms_used(user.id, now) >= limit:
-        raise PracticeError(429, _l(
-            'You have used your %(limit)d practice rooms for this month. '
-            'Your quota starts again on %(date)s.',
-            limit=limit, date=month_bounds(now)[1].strftime('%Y-%m-%d')))
+        raise refusal(limit, now)
+
+
+def lock_quota(user_id, now):
+    """Check the quota of the user `user_id` with the user's row locked, and
+    leave it locked: whatever else wants a room of this user waits until the
+    caller commits or rolls back, so the caller stores the room that takes
+    the slot in the same transaction and the next one counts it. On Postgres
+    the lock is what serialises two starts; SQLite takes turns by itself.
+
+    Raises PracticeError 429 (the transaction is rolled back, the lock
+    released) when no room is left this month, and 404 for a user that does
+    not exist."""
+    row = db.session.execute(
+        sa.select(User.practice_quota).where(User.id == user_id)
+        .with_for_update()).one_or_none()
+    if row is None:
+        db.session.rollback()
+        raise PracticeError(404, _l('This user does not exist.'))
+    limit = DEFAULT_QUOTA if row[0] is None else row[0]
+    if rooms_used(user_id, now) >= limit:
+        db.session.rollback()
+        raise refusal(limit, now)
 
 
 def clean_limit(limit):

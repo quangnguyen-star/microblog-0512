@@ -24,14 +24,10 @@ from sqlalchemy.dialects import postgresql, sqlite
 from app import db
 from app.models import PracticeReport
 from app.practice import (
-    ABANDONED, OPEN_STATUSES, SKILL_LABELS, PracticeError, rooms)
+    ABANDONED, FAILED, OK, OPEN_STATUSES, PENDING, SKILL_LABELS, UNAVAILABLE,
+    PracticeError, rooms)
 from app.practice.interview import CANDIDATE, INTERVIEWER, turns_of
 
-PENDING = 'pending'
-OK = 'ok'
-UNAVAILABLE = 'unavailable'
-FAILED = 'failed'
-STATUSES = (PENDING, OK, UNAVAILABLE, FAILED)
 MAX_ATTEMPTS = 3
 OVERALL_SCALE = 10
 

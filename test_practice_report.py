@@ -9,14 +9,17 @@ from unittest import mock
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from app import create_app, db, gemini, jobs, usage
+from app.main.notice_routes import notice_text
 from app.models import (
-    AuditLog, GeminiCall, Notice, Post, PracticeReport, PracticeRoom,
+    AuditLog, GeminiCall, JobRun, Notice, Post, PracticeReport, PracticeRoom,
     PracticeShare, PracticeTurn, User)
+from app.moderation.rules import NOTICE_KINDS
 from app.practice import (
     ABANDONED, PracticeError, interview, quota, report, rooms, scoring,
     share, summary)
 from app.practice.budget import Budget
 from app.practice.jobs import practice_job
+from app.services import RetryableError
 from config import Config
 
 FAKE_KEY = 'test-gemini-key'
@@ -28,7 +31,8 @@ ANSWER_TURNS = {2, 4, 6, 8, 10}
 CLOCKS = ('app.practice.rooms.utcnow', 'app.practice.interview.utcnow',
           'app.practice.quota.utcnow', 'app.practice.scoring.utcnow',
           'app.practice.share.utcnow', 'app.practice.jobs.utcnow',
-          'app.practice.summary.utcnow', 'app.usage.utcnow')
+          'app.practice.summary.utcnow', 'app.usage.utcnow',
+          'app.jobs.utcnow')
 
 
 class TestConfig(Config):
@@ -206,19 +210,38 @@ class ReportCase(unittest.TestCase):
         with self.app.test_request_context():
             return json.dumps(data, default=str)
 
-    def open_room(self, user=None, **overrides):
-        """A room from the bank: it is opened with no key, so that no
-        Gemini call is made for it whatever the test has set up."""
+    def room_fields(self, **overrides):
         fields = {'role': 'Backend engineer', 'level': 'mid',
                   'skills': list(SKILLS_OF_THREE), 'language': 'en',
                   'length': 5}
         fields.update(overrides)
+        return fields
+
+    def open_room(self, user=None, **overrides):
+        """A room from the bank: it is opened with no key, so that no
+        Gemini call is made for it whatever the test has set up."""
         key = self.app.config['GEMINI_API_KEY']
         self.app.config['GEMINI_API_KEY'] = None
         try:
-            return rooms.create_room(user or self.alice, **fields)
+            return rooms.create_room(
+                user or self.alice, **self.room_fields(**overrides))
         finally:
             self.app.config['GEMINI_API_KEY'] = key
+
+    def start_room(self, user=None, **overrides):
+        """A room opened with the key as it is now: when it is set, Gemini
+        is asked for the plan and the first question."""
+        return rooms.create_room(
+            user or self.alice, **self.room_fields(**overrides))
+
+    def count_rooms(self):
+        return db.session.scalar(
+            sa.select(sa.func.count()).select_from(PracticeRoom))
+
+    def failure_notices(self, user=None):
+        return db.session.scalars(sa.select(Notice).where(
+            Notice.user_id == (user or self.alice).id,
+            Notice.kind == 'practice_report_failed')).all()
 
     def answer_text(self):
         self.counter += 1
@@ -426,6 +449,7 @@ class ScoringTests(ReportCase):
             self.fake.script('nope', 'still nope')
             self.assertEqual(self.run()['retry'], 1)
             self.assertEqual(self.report_of(room).attempts, attempt)
+            self.clock.advance(minutes=5 * attempt)
         self.fake.script('nope', 'still nope')
         counts = self.run()
         row = self.report_of(room)
@@ -435,6 +459,7 @@ class ScoringTests(ReportCase):
         self.assertEqual(self.run()['scored'], 0)
         self.assertEqual(len(self.fake.calls), 6)
         self.assertEqual(self.notices(), [])
+        self.assertEqual(len(self.failure_notices()), 1)
 
     def test_an_http_error_is_not_repaired_and_costs_an_attempt(self):
         room = self.finished_room()
@@ -444,6 +469,7 @@ class ScoringTests(ReportCase):
         self.assertEqual(counts['retry'], 1)
         self.assertEqual(len(self.fake.calls), 1)
         self.assertEqual(self.report_of(room).attempts, 1)
+        self.clock.advance(minutes=5)
         self.assertEqual(self.run()['scored'], 1)
         self.assertEqual(self.report_of(room).status, 'ok')
 
@@ -508,11 +534,13 @@ class ScoringTests(ReportCase):
         self.enable_gemini()
         with mock.patch.object(
                 scoring, 'read_sheet', side_effect=RuntimeError('x')):
-            for _ in range(3):
+            for tries in (1, 2, 3):
                 self.run()
+                self.clock.advance(minutes=5 * tries)
             self.assertEqual(self.run()['recovered'], 1)
         row = self.report_of(room)
         self.assertEqual((row.status, row.attempts), ('failed', 3))
+        self.assertEqual(len(self.failure_notices()), 1)
 
     def test_a_room_with_no_answer_to_judge_asks_gemini_nothing(self):
         room = self.finished_room()
@@ -643,6 +671,9 @@ class RecoveryTests(ReportCase):
         self.assertEqual(counts['recovered'], 1)
         self.assertEqual(self.report_of(room).status, 'failed')
         self.assertEqual(self.fake.calls, [])
+        self.assertEqual(len(self.failure_notices()), 1)
+        self.assertEqual(self.run()['recovered'], 0)
+        self.assertEqual(len(self.failure_notices()), 1)
 
     def test_a_completed_room_with_no_report_gets_one(self):
         room = self.finished_room()
@@ -756,13 +787,44 @@ class ValidationTests(ReportCase):
         for rationale in (None, '', '   ', 5, ['x'], 'x' * 501,
                           'See https://example.com for more',
                           'Visit www.example.com', 'ftp://example.com/a',
-                          'javascript:alert(1)', 'mailto:me@example.com'):
+                          'javascript:alert(1)', 'mailto:me@example.com',
+                          'data:text/html;base64,PHA+', 'data:image/png'):
             with self.subTest(rationale=rationale):
                 self.bad(self.skill_entry(rationale=rationale))
         cleaned = scoring.validate_scores(
             self.skill_entry(rationale='x' * 500), SKILLS_OF_THREE,
             ANSWER_TURNS)
         self.assertEqual(len(cleaned['skills'][0]['rationale']), 500)
+
+    def test_a_bare_domain_is_a_link(self):
+        links = ('Go to evil.example/login now', 'bit.ly/x', 'Try bit.ly/abc',
+                 'evil.com', 'Visit evil.example', 'Mail a.b.c.xyz today',
+                 'Evil.example/Login', 'see t.me/abc', 'a-b.co/path?x=1',
+                 'sub.domain.org/a')
+        for text in links:
+            with self.subTest(text=text):
+                self.bad(self.skill_entry(rationale=text))
+                cleaned = self.check(strengths=[
+                    {'text': text, 'turns': [2]},
+                    {'text': 'Fine.', 'turns': [4]}])
+                self.assertEqual(cleaned['strengths'],
+                                 [{'text': 'Fine.', 'turns': [4]}])
+                self.assertIsNone(scoring.clean_text(text, 300))
+
+    def test_ordinary_text_with_dots_slashes_and_data_is_not_a_link(self):
+        texts = ('Used data: metrics and sales figures.',
+                 'Strong on data: pipelines.', 'Knows Node.js well.',
+                 'Node.js/Express and React/Redux.', 'Built ASP.NET services.',
+                 'e.g. a queue, i.e. a buffer.', 'Works on and/or off hours.',
+                 'About 2.5 years, 1.5x/month.', 'Explained the trade-off.Then '
+                 'moved on.', 'Spoke clearly. Then listened.')
+        for text in texts:
+            with self.subTest(text=text):
+                entry = self.skill_entry(rationale=text)
+                cleaned = scoring.validate_scores(
+                    entry, SKILLS_OF_THREE, ANSWER_TURNS)
+                self.assertEqual(cleaned['skills'][0]['rationale'], text)
+                self.assertEqual(scoring.clean_text(text, 300), text)
 
     def test_evidence_is_a_list_of_whole_turn_numbers(self):
         for evidence in (None, '2', 2, {'a': 2}, ['2'], [True], [2, 'x']):
@@ -904,18 +966,40 @@ class EndToEndEvidenceTests(ReportCase):
         self.assertEqual(self.say(teamwork['note']), 'Not enough evidence')
         self.assertIsNone(view['skills'][0]['note'])
 
-    def test_when_no_skill_has_evidence_the_overall_is_null(self):
+    def test_an_answer_with_no_evidence_in_any_skill_is_not_taken_as_ok(self):
         room = self.finished_room()
         self.enable_gemini()
         data = good_scoring()
         for entry in data['skills']:
-            entry['evidence'] = [99]
-        self.fake.script(json.dumps(data))
-        self.run()
+            entry['evidence'] = [1, 3, 5]
+        self.fake.script(json.dumps(data), json.dumps(data))
+        counts = self.run()
         row = self.report_of(room)
-        self.assertEqual(row.status, 'ok')
-        self.assertIsNone(row.overall)
-        self.assertIsNone(report.get_report(self.alice, room.id)['overall'])
+        self.assertEqual(counts['retry'], 1)
+        self.assertEqual(len(self.fake.calls), 2)
+        self.assertEqual((row.status, row.attempts), ('pending', 1))
+        self.assertEqual(row.skills_json, '[]')
+        self.assertEqual(self.notices(), [])
+        self.clock.advance(minutes=5)
+        self.assertEqual(self.run()['scored'], 1)
+        row = self.report_of(room)
+        self.assertEqual((row.status, row.overall, row.attempts),
+                         ('ok', 40, 2))
+
+    def test_the_repair_call_can_put_right_evidence_that_cites_no_answer(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        data = good_scoring()
+        for entry in data['skills']:
+            entry['evidence'] = [0, 1, 3]
+        self.fake.script(json.dumps(data))
+        counts = self.run()
+        row = self.report_of(room)
+        self.assertEqual(counts['scored'], 1)
+        self.assertEqual(len(self.fake.calls), 2)
+        self.assertEqual((row.status, row.overall), ('ok', 40))
+        self.assertEqual([row.outcome for row in self.gemini_rows()],
+                         ['bad_schema', 'ok'])
 
     def test_the_overall_is_the_mean_to_one_decimal(self):
         cases = [([5, 4, 4], 43), ([5, 5, 4], 47), ([4, 4, 4], 40),
@@ -1122,6 +1206,20 @@ class RetryTests(ReportCase):
         scoring.retry_scoring(self.alice, failed.id)
         self.assertEqual(self.report_of(failed).status, 'pending')
 
+    def test_an_unavailable_retry_needs_a_free_slot_too(self):
+        self.alice.practice_quota = 1
+        db.session.commit()
+        unavailable = self.finished_room()
+        self.run()
+        self.assertEqual(self.report_of(unavailable).status, 'unavailable')
+        self.open_room()
+        self.enable_gemini()
+        with self.assertRaises(PracticeError) as caught:
+            scoring.retry_scoring(self.alice, unavailable.id)
+        self.assertEqual(caught.exception.status, 429)
+        self.assertGreater(caught.exception.retry_after, 0)
+        self.assertEqual(self.report_of(unavailable).status, 'unavailable')
+
     def test_a_retry_that_lost_the_row_is_a_409(self):
         room = self.finished_room()
         self.set_report(room, status='failed', attempts=3)
@@ -1183,17 +1281,30 @@ class QuotaTests(ReportCase):
         self.clock.advance(minutes=31)
         self.assertEqual(quota.quota_status(self.alice)['used'], 0)
 
-    def test_a_completed_room_counts_whatever_the_state_of_its_report(self):
+    def test_a_completed_room_counts_while_its_report_is_pending_or_ok(self):
         room = self.finished_room()
-        for status in ('pending', 'ok', 'unavailable'):
+        for status in ('pending', 'ok'):
             with self.subTest(status=status):
                 self.set_report(room, status=status)
                 self.assertEqual(quota.quota_status(self.alice)['used'], 1)
 
-    def test_a_room_completed_without_ai_counts(self):
+    def test_a_report_that_could_not_be_had_does_not_count(self):
         room = self.finished_room()
+        for status in ('failed', 'unavailable'):
+            with self.subTest(status=status):
+                self.set_report(room, status=status)
+                self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+
+    def test_a_room_scored_with_no_key_is_not_charged(self):
+        rooms_ = [self.finished_room() for _ in range(3)]
+        self.refused()
         self.run()
-        self.assertEqual(self.report_of(room).status, 'unavailable')
+        self.assertEqual(
+            {self.report_of(room).status for room in rooms_},
+            {'unavailable'})
+        self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+        self.assertIsNone(quota.check_quota(self.alice))
+        self.set_report(rooms_[0], status='pending')
         self.assertEqual(quota.quota_status(self.alice)['used'], 1)
 
     def test_a_room_that_failed_to_score_does_not_count(self):
@@ -1208,7 +1319,8 @@ class QuotaTests(ReportCase):
         self.open_rooms(2)
         self.refused()
         self.enable_gemini()
-        for _ in range(3):
+        for minutes in (0, 5, 10):
+            self.clock.advance(minutes=minutes)
             self.fake.script('nope', 'still nope')
             self.run()
         self.assertEqual(db.session.scalar(
@@ -1574,8 +1686,14 @@ class SharePostTests(ReportCase):
         no_room = share.post_body('Engineer', 3.7, 'u' * 102)
         self.assertEqual(
             no_room, 'My practice interview report: 3.7/5 ' + 'u' * 102)
-        self.assertEqual(len(share.post_body('Engineer', 3.7, 'u' * 300)),
-                         140)
+        self.assertEqual(
+            share.post_body('Engineer', 3.7, 'u' * 104),
+            'My practice interview report: 3.7/5 ' + 'u' * 104)
+        for length in (105, 300):
+            with self.subTest(length=length):
+                with self.assertRaises(PracticeError) as caught:
+                    share.post_body('Engineer', 3.7, 'u' * length)
+                self.assertEqual(caught.exception.status, 409)
         self.assertEqual(share.post_body('a', 5, 'u'),
                          'My practice interview report: a 5.0/5 u')
 
@@ -1586,6 +1704,92 @@ class SharePostTests(ReportCase):
         self.assertEqual(first.id, second.id)
         self.assertEqual(db.session.scalar(
             sa.select(sa.func.count()).select_from(Post)), 1)
+
+    def statements(self):
+        """The SQL the session sends while a test runs, in order, with the
+        word COMMIT for each commit."""
+        seen = []
+        engine = db.engine
+
+        def record(conn, cursor, statement, parameters, context, many):
+            seen.append(' '.join(statement.split()).lower())
+
+        def committed(conn):
+            seen.append('commit')
+
+        sa.event.listen(engine, 'before_cursor_execute', record)
+        sa.event.listen(engine, 'commit', committed)
+        self.addCleanup(sa.event.remove, engine, 'before_cursor_execute',
+                        record)
+        self.addCleanup(sa.event.remove, engine, 'commit', committed)
+        return seen
+
+    def test_the_share_the_lookup_and_the_post_are_one_locked_step(self):
+        room = self.scored_room()
+        seen = self.statements()
+        share.share_as_post(self.alice, room)
+        commits = [i for i, text in enumerate(seen) if text == 'commit']
+        self.assertEqual(len(commits), 1)
+        before = seen[:commits[0]]
+        lock = next(i for i, text in enumerate(before)
+                    if text.startswith('select practice_room.id from '
+                                       'practice_room'))
+        lookup = next(i for i, text in enumerate(before)
+                      if text.startswith('select post.') and 'from post' in
+                      text)
+        insert = next(i for i, text in enumerate(before)
+                      if text.startswith('insert into post '))
+        share_insert = next(i for i, text in enumerate(before)
+                            if text.startswith('insert into practice_share'))
+        self.assertLess(lock, share_insert)
+        self.assertLess(share_insert, lookup)
+        self.assertLess(lookup, insert)
+
+    def test_a_post_that_cannot_be_made_leaves_no_share_behind(self):
+        room = self.scored_room()
+        with mock.patch.object(
+                share, 'language_of', side_effect=RuntimeError('x')):
+            with self.assertRaises(RuntimeError):
+                share.share_as_post(self.alice, room)
+        db.session.expire_all()
+        self.assertIsNone(share.get_share(self.alice, room))
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(PracticeShare)), 0)
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(Post)), 0)
+
+    def test_a_second_call_finds_the_post_of_the_first(self):
+        room = self.scored_room()
+        first = share.share_as_post(self.alice, room)
+        with mock.patch.object(share, 'language_of') as detect:
+            second = share.share_as_post(self.alice, room.id)
+        detect.assert_not_called()
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(PracticeShare)), 1)
+
+    def test_a_link_too_long_to_post_is_refused_and_nothing_is_made(self):
+        room = self.scored_room()
+        self.app.config['PUBLIC_BASE_URL'] = 'https://' + 'x' * 60 + '.example'
+        with self.assertRaises(PracticeError) as caught:
+            share.share_as_post(self.alice, room)
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(Post)), 0)
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(PracticeShare)), 0)
+        shared = share.create_share(self.alice, room)
+        self.assertTrue(shared['url'].startswith('https://xxxx'))
+
+    def test_the_token_is_never_cut_out_of_the_link(self):
+        room = self.scored_room(role='R' * 64)
+        for base in ('http://localhost:5000', 'https://' + 'h' * 20 + '.com'):
+            with self.subTest(base=base):
+                self.app.config['PUBLIC_BASE_URL'] = base
+                post = share.share_as_post(self.alice, room)
+                url = share.get_share(self.alice, room)['url']
+                self.assertTrue(post.body.endswith(url))
+                self.assertLessEqual(len(post.body), 140)
 
     def test_sharing_again_after_a_revoke_posts_the_new_link(self):
         room = self.scored_room()
@@ -1738,6 +1942,423 @@ class AdminCountsTests(ReportCase):
         self.assertEqual(sum(counts['rooms'].values()), 0)
         self.assertEqual(sum(counts['reports'].values()), 0)
         self.assertEqual((counts['shares'], counts['users']), (0, []))
+
+
+class SlotTests(ReportCase):
+    """The slot of the monthly quota is taken before Gemini is asked."""
+
+    def test_two_overlapping_starts_cannot_both_take_the_last_slot(self):
+        self.alice.practice_quota = 1
+        db.session.commit()
+        self.enable_gemini()
+        refusals = []
+
+        def other_start():
+            self.fake.before_reply = None
+            try:
+                self.start_room()
+            except PracticeError as error:
+                refusals.append(error)
+
+        self.fake.before_reply = other_start
+        with self.serving():
+            room = self.start_room()
+        self.assertEqual([error.status for error in refusals], [429])
+        self.assertEqual(self.count_rooms(), 1)
+        self.assertEqual(self.status_of(room), 'created')
+        self.assertEqual(quota.quota_status(self.alice)['used'], 1)
+
+    def test_the_overlapping_start_of_another_user_is_not_refused(self):
+        self.alice.practice_quota = 1
+        db.session.commit()
+        self.enable_gemini()
+        outcomes = []
+
+        def other_start():
+            self.fake.before_reply = None
+            outcomes.append(self.start_room(self.bob).status)
+
+        self.fake.before_reply = other_start
+        with self.serving():
+            self.start_room()
+        self.assertEqual(outcomes, ['created'])
+        self.assertEqual(self.count_rooms(), 2)
+
+    def test_a_room_that_is_still_being_made_is_not_listed_or_readable(self):
+        self.enable_gemini()
+        seen = {}
+
+        def look():
+            self.fake.before_reply = None
+            db.session.expire_all()
+            held = db.session.scalar(sa.select(PracticeRoom))
+            seen['status'] = held.status
+            seen['listed'] = summary.practice_summary(self.alice)['rooms']
+            seen['used'] = quota.quota_status(self.alice)['used']
+            try:
+                rooms.get_room(self.alice, held.id)
+            except PracticeError as error:
+                seen['read'] = error.status
+
+        self.fake.before_reply = look
+        with self.serving():
+            room = self.start_room()
+        self.assertEqual(seen, {'status': 'creating', 'listed': [],
+                                'used': 1, 'read': 404})
+        self.assertEqual(self.status_of(room), 'created')
+        self.assertEqual(self.count_rooms(), 1)
+
+    def test_a_start_that_fails_gives_its_slot_back(self):
+        self.alice.practice_quota = 1
+        db.session.commit()
+        with mock.patch.object(
+                interview, 'first_question', side_effect=RuntimeError('x')):
+            with self.assertRaises(RuntimeError):
+                self.open_room()
+        self.assertEqual(self.count_rooms(), 0)
+        self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+        room = self.open_room()
+        self.assertEqual(self.status_of(room), 'created')
+
+    def test_a_refused_start_leaves_nothing_behind(self):
+        self.alice.practice_quota = 1
+        db.session.commit()
+        self.open_room()
+        for _ in range(2):
+            with self.assertRaises(PracticeError) as caught:
+                self.open_room()
+            self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(self.count_rooms(), 1)
+
+    def test_a_placeholder_a_dead_request_left_stops_counting_and_is_swept(
+            self):
+        rooms.hold_slot(self.alice.id, 'Role', 'mid', SKILLS_OF_THREE, 'en',
+                        5, self.clock())
+        self.assertEqual(quota.quota_status(self.alice)['used'], 1)
+        self.clock.advance(minutes=29)
+        self.assertEqual(rooms.sweep_idle(self.clock()), {'abandoned': 0})
+        self.assertEqual(self.count_rooms(), 1)
+        self.clock.advance(minutes=2)
+        self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+        self.assertEqual(rooms.sweep_idle(self.clock()), {'abandoned': 0})
+        self.assertEqual(self.count_rooms(), 0)
+
+    def test_a_start_with_a_key_takes_one_of_the_days_openings(self):
+        self.alice.practice_quota = 5
+        db.session.commit()
+        self.enable_gemini()
+        with mock.patch.object(rooms, 'OPENINGS_PER_DAY', 1), self.serving():
+            self.start_room()
+            made = len(self.fake.calls)
+            self.assertGreater(made, 0)
+            with self.assertRaises(PracticeError) as caught:
+                self.start_room()
+            self.assertEqual(caught.exception.status, 429)
+            self.assertEqual(caught.exception.retry_after, 14 * 3600)
+            self.assertEqual(len(self.fake.calls), made)
+            self.assertEqual(
+                usage.used('practice_open', self.alice.id, 'day'), 1)
+            self.assertEqual(self.count_rooms(), 1)
+            self.assertEqual(quota.quota_status(self.alice)['used'], 1)
+            self.clock.advance(days=1)
+            self.start_room()
+        self.assertEqual(self.count_rooms(), 2)
+
+    def test_a_start_with_no_key_counts_nothing_against_the_day(self):
+        with mock.patch.object(rooms, 'OPENINGS_PER_DAY', 1):
+            self.open_room()
+            self.open_room()
+        self.assertEqual(usage.used('practice_open', self.alice.id, 'day'), 0)
+        self.assertEqual(self.count_rooms(), 2)
+
+    def test_the_days_openings_of_one_user_are_not_anothers(self):
+        self.enable_gemini()
+        with mock.patch.object(rooms, 'OPENINGS_PER_DAY', 1), self.serving():
+            self.start_room()
+            self.start_room(self.bob)
+        self.assertEqual(self.count_rooms(), 2)
+
+
+class RetryAfterTests(ReportCase):
+    def refusal(self):
+        self.alice.practice_quota = 0
+        db.session.commit()
+        with self.assertRaises(PracticeError) as caught:
+            quota.check_quota(self.alice)
+        return caught.exception
+
+    def test_the_quota_refusal_carries_the_seconds_to_the_next_month(self):
+        expected = int((datetime(2027, 1, 1) - NOW).total_seconds())
+        error = self.refusal()
+        self.assertEqual((error.status, error.retry_after), (429, expected))
+        with self.assertRaises(PracticeError) as caught:
+            self.open_room()
+        self.assertEqual(
+            (caught.exception.status, caught.exception.retry_after),
+            (429, expected))
+
+    def test_the_api_answers_it_as_a_retry_after_header(self):
+        error = self.refusal()
+        self.assertIsInstance(error, RetryableError)
+        with self.app.test_request_context('/api/practice/quota'):
+            response = self.app.make_response(
+                self.app.handle_user_exception(error))
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers['Retry-After'],
+                         str(error.retry_after))
+        self.assertIn('practice rooms', response.get_json()['message'])
+
+    def test_a_refusal_that_has_nothing_to_wait_for_sends_no_header(self):
+        error = PracticeError(404, 'Gone.')
+        self.assertIsNone(error.retry_after)
+        with self.app.test_request_context('/api/practice/quota'):
+            response = self.app.make_response(
+                self.app.handle_user_exception(error))
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn('Retry-After', response.headers)
+
+    def test_the_retry_after_is_at_least_a_second(self):
+        self.assertEqual(
+            quota.seconds_until(datetime(2027, 1, 1), datetime(2027, 1, 1)),
+            1)
+        self.assertEqual(quota.day_retry_after(datetime(2026, 12, 6, 23, 59,
+                                                        59)), 1)
+
+
+class FenceTests(ReportCase):
+    def test_a_report_in_flight_is_skipped_by_another_runner(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        seen = []
+
+        def other_runner():
+            self.fake.before_reply = None
+            seen.append(scoring.score_one(report_id, Budget(240, self.ticker)))
+            seen.append(self.report_of(room).attempts)
+            seen.append(len(self.fake.calls))
+
+        self.fake.before_reply = other_runner
+        counts = self.run()
+        self.assertEqual(seen, ['lost', 1, 1])
+        self.assertEqual(counts['scored'], 1)
+        row = self.report_of(room)
+        self.assertEqual((row.status, row.attempts), ('ok', 1))
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(usage.used('practice_score', self.alice.id, 'day'),
+                         1)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_a_report_is_skipped_until_its_fence_is_ten_minutes_old(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        self.assertIsNotNone(jobs.claim_lease(scoring.fence_name(report_id)))
+        self.assertEqual(self.run()['scored'], 0)
+        self.clock.advance(minutes=9)
+        self.assertEqual(self.run()['scored'], 0)
+        self.assertEqual(self.fake.calls, [])
+        self.clock.advance(minutes=2)
+        self.assertEqual(self.run()['scored'], 1)
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_a_runner_that_overran_its_fence_writes_nothing(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        seen = []
+
+        def takeover():
+            self.fake.before_reply = None
+            self.clock.advance(minutes=11)
+            seen.append(scoring.score_one(report_id, Budget(240, self.ticker)))
+
+        self.fake.before_reply = takeover
+        counts = self.run()
+        self.assertEqual(seen, ['scored'])
+        self.assertEqual(counts['lost'], 1)
+        row = self.report_of(room)
+        self.assertEqual((row.status, row.attempts), ('ok', 2))
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_the_fence_is_let_go_when_an_attempt_raises(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        with mock.patch.object(
+                scoring, 'read_sheet', side_effect=RuntimeError('x')):
+            self.run()
+        db.session.expire_all()
+        fence = db.session.get(JobRun, scoring.fence_name(report_id))
+        self.assertIsNone(fence.locked_until)
+        self.assertEqual(fence.last_error, 'RuntimeError')
+
+    def test_the_fence_row_goes_when_the_report_ends(self):
+        self.scored_room()
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(JobRun)
+            .where(JobRun.name.startswith(scoring.FENCE_PREFIX))), 0)
+
+    def test_the_fence_row_of_a_report_that_failed_in_recovery_is_purged(
+            self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        jobs.claim_lease(scoring.fence_name(report_id))
+        self.set_report(room, attempts=3)
+        self.clock.advance(minutes=11)
+        self.assertEqual(scoring.recover(self.clock()), 1)
+        self.assertEqual(self.report_of(room).status, 'failed')
+        self.assertEqual(scoring.recover(self.clock()), 0)
+        db.session.expire_all()
+        self.assertIsNone(
+            db.session.get(JobRun, scoring.fence_name(report_id)))
+
+    def test_recovery_leaves_a_report_whose_fence_is_held(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        report_id = self.report_of(room).id
+        self.set_report(room, attempts=3)
+        jobs.claim_lease(scoring.fence_name(report_id))
+        self.assertEqual(scoring.recover(self.clock()), 0)
+        self.assertEqual(self.report_of(room).status, 'pending')
+        self.assertEqual(self.failure_notices(), [])
+        self.clock.advance(minutes=11)
+        self.assertEqual(scoring.recover(self.clock()), 1)
+        self.assertEqual(self.report_of(room).status, 'failed')
+
+    def test_recovery_does_not_fail_a_report_on_its_last_attempt(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        self.set_report(room, attempts=2)
+        touched = []
+
+        def recover_meanwhile():
+            self.fake.before_reply = None
+            touched.append(scoring.recover(self.clock()))
+            touched.append(self.report_of(room).status)
+
+        self.fake.before_reply = recover_meanwhile
+        counts = self.run()
+        self.assertEqual(touched, [0, 'pending'])
+        self.assertEqual(counts['scored'], 1)
+        row = self.report_of(room)
+        self.assertEqual((row.status, row.attempts), ('ok', 3))
+
+
+class BackoffTests(ReportCase):
+    def test_a_failed_attempt_is_retried_after_attempts_times_five_minutes(
+            self):
+        room = self.finished_room()
+        self.enable_gemini()
+        self.fake.script(None, None)
+        self.assertEqual(self.run()['retry'], 1)
+        self.assertEqual(sum(self.run().values()), 0)
+        self.clock.advance(minutes=4, seconds=59)
+        self.assertEqual(sum(self.run().values()), 0)
+        self.assertEqual(len(self.fake.calls), 1)
+        self.clock.advance(seconds=1)
+        self.assertEqual(self.run()['retry'], 1)
+        self.assertEqual(self.report_of(room).attempts, 2)
+        self.clock.advance(minutes=9, seconds=59)
+        self.assertEqual(sum(self.run().values()), 0)
+        self.assertEqual(len(self.fake.calls), 2)
+        self.clock.advance(seconds=1)
+        self.assertEqual(self.run()['scored'], 1)
+        row = self.report_of(room)
+        self.assertEqual((row.status, row.attempts), ('ok', 3))
+
+    def test_a_short_outage_does_not_use_up_the_attempts(self):
+        rooms_ = [self.finished_room() for _ in range(3)]
+        self.enable_gemini()
+        self.fake.script(None, None, None)
+        self.assertEqual(self.run()['retry'], 3)
+        for _ in range(4):
+            self.clock.advance(minutes=1)
+            self.assertEqual(sum(self.run().values()), 0)
+        for room in rooms_:
+            row = self.report_of(room)
+            self.assertEqual((row.status, row.attempts), ('pending', 1))
+        self.clock.advance(minutes=1)
+        self.assertEqual(self.run()['scored'], 3)
+
+    def test_a_report_that_fails_for_good_tells_its_owner(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        for attempt in (1, 2, 3):
+            self.fake.script('nope', 'still nope')
+            self.run()
+            self.clock.advance(minutes=5 * attempt)
+        self.assertEqual(self.report_of(room).status, 'failed')
+        notices = self.failure_notices()
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(json.loads(notices[0].data_json),
+                         {'room_id': room.id})
+        self.assertEqual(self.failure_notices(self.bob), [])
+        self.assertEqual(self.notices(), [])
+        self.run()
+        self.assertEqual(len(self.failure_notices()), 1)
+
+    def test_the_failure_notice_is_a_registered_kind_the_inbox_can_say(self):
+        self.assertIn('practice_report_failed', NOTICE_KINDS)
+        self.assertLessEqual(len('practice_report_failed'), 32)
+        room = self.finished_room()
+        self.set_report(room, attempts=3)
+        scoring.recover(self.clock())
+        notice, = self.failure_notices()
+        with self.app.test_request_context():
+            self.assertIn('could not be scored', notice_text(notice))
+
+    def test_a_retry_starts_with_no_wait(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        self.set_report(room, status='failed', attempts=3)
+        scoring.retry_scoring(self.alice, room.id)
+        self.assertEqual(self.run()['scored'], 1)
+
+    def test_a_deferred_first_attempt_waits_for_nothing(self):
+        room = self.finished_room()
+        self.enable_gemini()
+        row = self.report_of(room)
+        with self.serving():
+            self.assertEqual(
+                scoring.score_one(row.id, Budget(0, self.ticker)), 'deferred')
+        self.assertEqual(self.run()['scored'], 1)
+
+
+class AllowanceSelectionTests(ReportCase):
+    def test_users_over_their_allowance_do_not_starve_the_others(self):
+        for _ in range(3):
+            self.finished_room()
+        other = self.finished_room(self.bob)
+        self.enable_gemini()
+        with mock.patch.object(scoring, 'SCORE_CALLS_PER_DAY', 1), \
+                mock.patch.object(scoring, 'REPORTS_PER_RUN', 2):
+            first = self.run()
+            self.assertEqual((first['scored'], first['capped']), (1, 1))
+            second = self.run()
+            self.assertEqual((second['scored'], second['capped']), (1, 0))
+        self.assertEqual(self.report_of(other).status, 'ok')
+
+    def test_a_user_over_the_allowance_is_still_marked_unavailable_with_no_key(
+            self):
+        room = self.finished_room()
+        self.assertTrue(usage.reserve('practice_score', self.alice.id, 1,
+                                      'day'))
+        with mock.patch.object(scoring, 'SCORE_CALLS_PER_DAY', 1):
+            counts = self.run()
+        self.assertEqual(counts['unavailable'], 1)
+        self.assertEqual(self.report_of(room).status, 'unavailable')
+
+    def test_a_capped_user_is_taken_again_the_next_day(self):
+        self.finished_room()
+        self.enable_gemini()
+        self.assertTrue(usage.reserve('practice_score', self.alice.id, 1,
+                                      'day'))
+        with mock.patch.object(scoring, 'SCORE_CALLS_PER_DAY', 1):
+            self.assertEqual(sum(self.run().values()), 0)
+            self.clock.advance(days=1)
+            self.assertEqual(self.run()['scored'], 1)
 
 
 class JobTests(ReportCase):

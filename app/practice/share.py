@@ -80,6 +80,23 @@ def get_share(user, room):
     return None if share is None else share_view(share)
 
 
+def take_share(room_id):
+    """The live share of room `room_id`, or a new one when there is none,
+    staged and flushed but not committed. The room's row is locked first, so
+    that two callers take turns: the second one finds what the first made.
+    The lock lasts until the caller commits or rolls back."""
+    db.session.execute(
+        sa.select(PracticeRoom.id).where(PracticeRoom.id == room_id)
+        .with_for_update())
+    share = live_share(room_id)
+    if share is None:
+        share = PracticeShare(
+            room_id=room_id, token=secrets.token_urlsafe(TOKEN_BYTES))
+        db.session.add(share)
+        db.session.flush()
+    return share
+
+
 def create_share(user, room):
     """Share the report of a room of `user` by link and return the share
     (see `get_share`). A room that is already shared keeps its link: this
@@ -90,18 +107,8 @@ def create_share(user, room):
     Raises PracticeError 404, or 409 for a report that is not scored."""
     room_id = find_owned_room(user, room).id
     scored_overall(room_id)
-    db.session.execute(
-        sa.select(PracticeRoom.id).where(PracticeRoom.id == room_id)
-        .with_for_update())
-    share = live_share(room_id)
-    if share is not None:
-        view = share_view(share)
-        db.session.rollback()
-        return view
-    share = PracticeShare(
-        room_id=room_id, token=secrets.token_urlsafe(TOKEN_BYTES))
-    db.session.add(share)
     try:
+        share = take_share(room_id)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -129,13 +136,27 @@ def revoke_share(user, room):
 def post_body(role, overall, url):
     """"My practice interview report: <role> <overall>/5 <url>", at most 140
     characters. It is the role that is cut (with an ellipsis, or left out
-    when even that does not fit), never the link: half a link is no link."""
+    when even that does not fit), never the link: half a link is no link, so
+    when the head, the score and the link alone are over 140 (a very long
+    PUBLIC_BASE_URL) the post is refused, a PracticeError 409."""
     score = '%.1f/5' % overall
-    room = POST_LIMIT - len(POST_HEAD) - len(score) - len(url) - 3
+    fixed = len(POST_HEAD) + len(score) + len(url) + 2
+    if fixed > POST_LIMIT:
+        raise PracticeError(409, _l(
+            'The link to this report is too long for a post. Share the link '
+            'itself instead.'))
+    room = POST_LIMIT - fixed - 1
     if len(role) > room:
         role = role[:room - 1].rstrip() + '…' if room >= 2 else ''
-    body = ' '.join(part for part in (POST_HEAD, role, score, url) if part)
-    return body[:POST_LIMIT]
+    return ' '.join(part for part in (POST_HEAD, role, score, url) if part)
+
+
+def language_of(body):
+    """The language code of `body`, '' when it cannot be told."""
+    try:
+        return detect(body)
+    except LangDetectException:
+        return ''
 
 
 def share_as_post(user, room):
@@ -144,8 +165,13 @@ def share_as_post(user, room):
     (the body carries the token), so a double click posts once; sharing
     again after a revoke has a new token and so makes a new post.
 
-    Raises PracticeError 404, 409 for a report that is not scored, 403 for a
-    user who may not post at the moment."""
+    The share, the look for a post with the same body and the insert of one
+    are a single transaction under the room's lock (see `take_share`): two
+    calls at the same moment take turns, and the second finds the post of the
+    first. A refusal leaves nothing behind, not even the share.
+
+    Raises PracticeError 404, 409 for a report that is not scored or a link
+    too long to post, 403 for a user who may not post at the moment."""
     found = find_owned_room(user, room)
     room_id, role = found.id, found.role
     overall = scored_overall(room_id)
@@ -154,18 +180,22 @@ def share_as_post(user, room):
             'You cannot post until %(until)s UTC.',
             until=user.posting_blocked_until.strftime('%Y-%m-%d %H:%M')))
     user_id = user.id
-    body = post_body(role, overall, create_share(user, room_id)['url'])
-    post = db.session.scalar(sa.select(Post).where(
-        Post.user_id == user_id, Post.body == body).limit(1))
-    if post is not None:
-        return post
     try:
-        language = detect(body)
-    except LangDetectException:
-        language = ''
-    post = Post(body=body, user_id=user_id, language=language)
-    db.session.add(post)
-    db.session.commit()
+        body = post_body(
+            role, overall, share_url(take_share(room_id).token))
+        post = db.session.scalar(sa.select(Post).where(
+            Post.user_id == user_id, Post.body == body).limit(1))
+        if post is None:
+            post = Post(body=body, user_id=user_id, language=language_of(body))
+            db.session.add(post)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise PracticeError(409, _l(
+            'The report could not be shared. Try again.')) from None
+    except BaseException:
+        db.session.rollback()
+        raise
     return post
 
 

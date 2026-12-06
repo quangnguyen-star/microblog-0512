@@ -13,10 +13,11 @@ from app.models import (
     PracticeReport, PracticeRoom, PracticeShare, User)
 from app.moderation import utcnow
 from app.practice import (
-    ABANDONED, COMPLETED, CREATED, IN_PROGRESS, SKILL_LABELS)
+    ABANDONED, COMPLETED, CREATED, CREATING, IN_PROGRESS, OK, SKILL_LABELS,
+    STATUSES)
 from app.practice.quota import (
     counted_rooms, iso, limit_of, month_bounds, quota_status)
-from app.practice.report import OK, STATUSES, overall_value, stored_list
+from app.practice.report import overall_value, stored_list
 
 ROOM_STATUSES = (CREATED, IN_PROGRESS, COMPLETED, ABANDONED)
 ROOMS_SHOWN = 50
@@ -25,7 +26,7 @@ USERS_SHOWN = 50
 
 def room_rows(user, limit):
     """The newest `limit` rooms of `user` with the status and the overall
-    score of their reports."""
+    score of their reports. A room that is still being made is not one yet."""
     return db.session.execute(
         sa.select(PracticeRoom.id, PracticeRoom.role, PracticeRoom.level,
                   PracticeRoom.status, PracticeRoom.language,
@@ -33,7 +34,8 @@ def room_rows(user, limit):
                   PracticeRoom.completed_at, PracticeReport.status.label(
                       'report_status'), PracticeReport.overall)
         .outerjoin(PracticeReport, PracticeReport.room_id == PracticeRoom.id)
-        .where(PracticeRoom.user_id == user.id)
+        .where(PracticeRoom.user_id == user.id,
+               PracticeRoom.status != CREATING)
         .order_by(PracticeRoom.id.desc()).limit(limit)).all()
 
 

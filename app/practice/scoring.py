@@ -11,12 +11,22 @@ now, still `pending` with attempts to spare.
   report is built by one run only and a run repeated builds nothing twice.
   Every state change is a conditional UPDATE whose rowcount is checked: a run
   that lost the row (a retry, a recovery) writes nothing.
+* A report in flight is fenced. The table has no column for it and no
+  migration is allowed, so the fence is a lease row in `job_run`, named
+  `practice_score:<report id>` and taken with `jobs.claim_lease` before the
+  attempt is claimed: another runner skips the report until the run that holds
+  it lets go or the lease (10 minutes) runs out, so a second runner cannot
+  claim attempt n + 1 of a report whose attempt n is still out and pay for
+  Gemini again. The row also remembers when the last attempt started, which
+  is what the wait between attempts is counted from: a report with n attempts
+  is not taken again for n x RETRY_WAIT_SECONDS (5 minutes), so a short
+  outage does not use up its three attempts in three ticks. The row goes when
+  the report ends.
 * A crash leaves at worst a `pending` row whose attempts were used up.
   Every run starts by recovering them: completed rooms with no report get
-  one, and pending rows with all 3 attempts used become `failed`, which the
-  owner can retry (`retry_scoring`). That is safe because a run holds the job
-  lease (app.jobs, 600 s) and its own budget is far shorter: no other run is
-  scoring while one starts.
+  one, and pending rows with all 3 attempts used whose fence has run out
+  become `failed` (the owner is told, and can retry: `retry_scoring`). A row
+  whose fence is still held is a run on its last attempt, and is left alone.
 * No database transaction is held across a Gemini call. `usage.reserve` and
   `gemini.generate_json` commit the session, so everything a call needs is
   read as plain values first and the session is rolled back right before it.
@@ -31,6 +41,7 @@ now, still `pending` with attempts to spare.
 
 The text of an answer or of Gemini's reply is never logged.
 """
+from datetime import timedelta
 import json
 import re
 import time
@@ -38,9 +49,10 @@ from typing import NamedTuple
 from flask import current_app
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
-from app import db, gemini, usage
+from app import db, gemini, jobs, usage
 from app.models import (
-    Notice, PracticeReport, PracticeRoom, PracticeTurn, User)
+    JobRun, Notice, PracticeReport, PracticeRoom, PracticeTurn, UsageCounter,
+    User)
 from app.moderation import utcnow
 from app.practice import COMPLETED, PracticeError, bank, rooms, scrub
 from app.practice.budget import Budget, release_connection
@@ -59,6 +71,11 @@ USAGE_SCOPE = 'practice_score'
 SCORE_CALLS_PER_DAY = 12
 RUN_SECONDS = 240
 CALL_SECONDS = 60
+# A report with n attempts is not taken again for n x this many seconds after
+# the last one started.
+RETRY_WAIT_SECONDS = 300
+FENCE_PREFIX = 'practice_score:'
+FAILED_NOTICE = 'practice_report_failed'
 REPORTS_PER_RUN = 20
 RECOVER_LIMIT = 200
 MIN_SCORE = 1
@@ -68,9 +85,21 @@ RATIONALE_MAX = 500
 POINT_MAX = 300
 
 # A web address, which a report never carries: Gemini's text is shown on a
-# page the user can share.
+# page the user can share. Besides the schemes and www., these are refused: a
+# bare domain with a path (evil.example/login, bit.ly/x) and a bare domain
+# with no path whose last label is a common top-level domain written in lower
+# case (evil.com, evil.example). The path form leaves out the file extensions
+# of the trade (Node.js/Express) and the plain form is case-sensitive, so
+# ASP.NET is not a domain. data: is a link only with a media type
+# (data:text/html), and "data: sales" is not.
 LINK = re.compile(
-    r'(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:mailto|javascript|data):)',
+    r'(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:mailto|javascript):'
+    r'|\bdata:[a-z]+/'
+    r'|\b(?:[a-z0-9-]+\.)+(?!(?:js|ts|py|rb|rs|md|sh|cs|net)/)[a-z]{2,24}/\S'
+    r'|(?-i:\b(?:[A-Za-z0-9-]+\.)+(?:com|net|org|edu|gov|info|biz|io|co|ai'
+    r'|app|dev|me|ly|gl|to|tv|xyz|link|site|online|click|top|shop|example'
+    r'|test|invalid|ru|cn|de|uk|us|in|tk|ml|ga|cf|gq|cc|ws|pw|su|vip|club'
+    r'|live|store|tech|cloud|page|pro|fun|work|win|bid|icu|buzz|rest)\b))',
     re.IGNORECASE)
 
 COUNTS = ('recovered', 'scored', 'unavailable', 'failed', 'retry', 'capped',
@@ -243,7 +272,10 @@ def validate_scores(data, skills, citeable):
     """The cleaned scores in what Gemini answered: {skills, strengths,
     improvements}, with one entry for each of `skills`, in order. ValueError
     when the answer is not of the shape the prompt asks for (which makes the
-    one repair call), so nothing of it is stored."""
+    one repair call), so nothing of it is stored. That includes an answer
+    in which no skill keeps any evidence although the room has answers to
+    cite (every turn cited is a question, or numbered from 0): it is a bad
+    answer, and not a room with nothing to judge."""
     if not isinstance(data, dict) or not isinstance(data.get('skills'), list):
         raise ValueError('not a scoring')
     entries = {}
@@ -254,6 +286,8 @@ def validate_scores(data, skills, citeable):
         entries[item['skill']] = item
     if set(entries) != set(skills):
         raise ValueError('the scoring leaves a chosen skill out')
+    if citeable and all(item['score'] is None for item in entries.values()):
+        raise ValueError('no skill rests on an answer of the room')
     return {'skills': [entries[skill] for skill in skills],
             'strengths': clean_points(data.get('strengths'), citeable),
             'improvements': clean_points(data.get('improvements'), citeable)}
@@ -343,14 +377,42 @@ def finish_scored(sheet, attempt, cleaned):
     return 'scored'
 
 
+def tell_owner(report_id, kind):
+    """Send the owner of the report `report_id` a notice of `kind`, with the
+    room in it; the caller commits."""
+    row = db.session.execute(
+        sa.select(PracticeReport.room_id, PracticeRoom.user_id)
+        .join(PracticeRoom, PracticeRoom.id == PracticeReport.room_id)
+        .where(PracticeReport.id == report_id)).one_or_none()
+    owner = None if row is None else db.session.get(User, row.user_id)
+    if owner is not None:
+        Notice.send(owner, kind, room_id=row.room_id)
+
+
+def mark_failed(report_id, *conditions):
+    """End the pending report `report_id` as failed, and tell its owner in
+    the same commit, when the row still satisfies `conditions` (more WHERE
+    clauses, which is how a caller names the attempt it holds or the
+    attempts it saw used up). True when this call did it."""
+    done = db.session.execute(
+        sa.update(PracticeReport)
+        .where(PracticeReport.id == report_id,
+               PracticeReport.status == PENDING, *conditions)
+        .values(status=FAILED)
+        .execution_options(synchronize_session=False)).rowcount == 1
+    if done:
+        tell_owner(report_id, FAILED_NOTICE)
+    db.session.commit()
+    return done
+
+
 def fail_attempt(report_id, attempt):
     """End an attempt that got no usable scoring. The report stays pending
-    for the next run, unless that was the last attempt: then it is failed,
-    and its owner can retry it."""
+    for the next run (after the wait), unless that was the last attempt:
+    then it is failed, its owner is told, and the owner can retry it."""
     if attempt < MAX_ATTEMPTS:
         return 'retry'
-    done = settle(report_id, attempt, status=FAILED)
-    db.session.commit()
+    done = mark_failed(report_id, PracticeReport.attempts == attempt)
     return 'failed' if done else 'lost'
 
 
@@ -415,13 +477,98 @@ def read_sheet(report_id):
         [tuple(turn) for turn in turns])
 
 
+def fence_name(report_id):
+    """The name of the job_run row that fences the report `report_id`."""
+    return FENCE_PREFIX + str(report_id)
+
+
+def fence_names():
+    """The fence names of the rows of practice_report, as SQL."""
+    return sa.literal(FENCE_PREFIX) + sa.cast(PracticeReport.id, sa.String)
+
+
+def fenced(now):
+    """A condition on practice_report: the report is in flight (its fence
+    has not run out) or is waiting after its last attempt."""
+    waiting = [
+        sa.and_(PracticeReport.attempts == tries,
+                JobRun.last_started_at
+                > now - timedelta(seconds=tries * RETRY_WAIT_SECONDS))
+        for tries in range(1, MAX_ATTEMPTS)]
+    return sa.exists().where(
+        JobRun.name == fence_names(),
+        sa.or_(JobRun.locked_until > now, *waiting)
+    ).correlate(PracticeReport)
+
+
+def take_fence(report_id):
+    """Fence the pending report `report_id` for one attempt: the token to
+    give `jobs.release_lease`, or None when the report is not pending, is in
+    flight in another run or has not waited long enough since its last
+    attempt. Committed."""
+    tries = db.session.scalar(sa.select(PracticeReport.attempts).where(
+        PracticeReport.id == report_id, PracticeReport.status == PENDING))
+    if tries is None:
+        db.session.rollback()
+        return None
+    return jobs.claim_lease(
+        fence_name(report_id), tries * RETRY_WAIT_SECONDS)
+
+
+def drop_fence(report_id):
+    """Delete the fence row of a report that has ended, unless a run holds
+    it."""
+    db.session.execute(
+        sa.delete(JobRun)
+        .where(JobRun.name == fence_name(report_id),
+               JobRun.locked_until.is_(None))
+        .execution_options(synchronize_session=False))
+    db.session.commit()
+
+
+def purge_fences(now):
+    """Delete the fence rows of reports that are not pending (or are gone)
+    and not held. A pending report keeps its row: it holds the start of its
+    last attempt."""
+    pending = sa.select(fence_names()).where(PracticeReport.status == PENDING)
+    db.session.execute(
+        sa.delete(JobRun)
+        .where(JobRun.name.startswith(FENCE_PREFIX, autoescape=True),
+               JobRun.name.not_in(pending),
+               sa.or_(JobRun.locked_until.is_(None),
+                      JobRun.locked_until <= now))
+        .execution_options(synchronize_session=False))
+
+
 def score_one(report_id, budget):
     """Make one attempt at the pending report `report_id` and return what
     came of it: scored, unavailable, failed, retry (pending, with attempts
     left), capped, deferred (no time) or lost (another run, a retry or a
-    recovery had the row)."""
+    recovery had the row, it is in flight in another run or it is waiting
+    out the time between attempts).
+
+    The attempt is made under the report's fence (see the module note),
+    which is let go on every path, an exception included."""
     if not gemini.gemini_enabled():
         return finish_unavailable(report_id, None)
+    fence = take_fence(report_id)
+    if fence is None:
+        return 'lost'
+    error = None
+    try:
+        outcome = attempt_one(report_id, budget)
+    except BaseException as exc:
+        error = type(exc).__name__
+        raise
+    finally:
+        jobs.release_lease(fence_name(report_id), fence, error)
+    if outcome in ('scored', 'unavailable', 'failed'):
+        drop_fence(report_id)
+    return outcome
+
+
+def attempt_one(report_id, budget):
+    """The attempt `score_one` makes once it holds the fence."""
     attempt = claim(report_id)
     if attempt is None:
         return 'lost'
@@ -453,8 +600,9 @@ def recover(now):
     """Put right what a crash left half done, and return how many rows it
     touched: a completed room with no report gets a pending one, and a
     pending report whose attempts are all used (a run died on its last
-    attempt) becomes failed. Safe at the start of a run: see the module
-    note."""
+    attempt) becomes failed and its owner is told. A report whose fence has
+    not run out is a run still on its last attempt and is not touched. The
+    fence rows of reports that have ended are deleted."""
     missing = db.session.execute(
         sa.select(PracticeRoom.id, PracticeRoom.plan_version,
                   PracticeRoom.prompt_version)
@@ -465,23 +613,38 @@ def recover(now):
     touched = sum(
         queue_report(room_id, plan_version, prompt_version, now)
         for room_id, plan_version, prompt_version in missing)
-    touched += db.session.execute(
-        sa.update(PracticeReport)
+    exhausted = db.session.scalars(
+        sa.select(PracticeReport.id)
         .where(PracticeReport.status == PENDING,
-               PracticeReport.attempts >= MAX_ATTEMPTS)
-        .values(status=FAILED)
-        .execution_options(synchronize_session=False)).rowcount
+               PracticeReport.attempts >= MAX_ATTEMPTS, ~fenced(now))
+        .order_by(PracticeReport.id).limit(RECOVER_LIMIT)).all()
+    for report_id in exhausted:
+        touched += mark_failed(
+            report_id, PracticeReport.attempts >= MAX_ATTEMPTS, ~fenced(now))
+    purge_fences(now)
     db.session.commit()
     return touched
 
 
-def pending_ids():
-    """The reports that wait for an attempt, oldest first."""
+def pending_ids(now):
+    """The reports that wait for an attempt, oldest first: pending, with an
+    attempt left, not in flight and not waiting out the time since their
+    last attempt. With a key, also only those of users who still have calls
+    left today: a report that found its user's allowance spent goes back to
+    pending, and would be the first of every batch otherwise, so that the
+    first REPORTS_PER_RUN of them kept everyone else from being scored."""
+    query = (sa.select(PracticeReport.id)
+             .join(PracticeRoom, PracticeRoom.id == PracticeReport.room_id)
+             .where(PracticeReport.status == PENDING,
+                    PracticeReport.attempts < MAX_ATTEMPTS, ~fenced(now)))
+    if gemini.gemini_enabled():
+        spent = sa.select(UsageCounter.subject_id).where(
+            UsageCounter.scope == USAGE_SCOPE,
+            UsageCounter.bucket == usage.current_bucket('day'),
+            UsageCounter.count >= SCORE_CALLS_PER_DAY)
+        query = query.where(PracticeRoom.user_id.not_in(spent))
     return db.session.scalars(
-        sa.select(PracticeReport.id)
-        .where(PracticeReport.status == PENDING,
-               PracticeReport.attempts < MAX_ATTEMPTS)
-        .order_by(PracticeReport.id).limit(REPORTS_PER_RUN)).all()
+        query.order_by(PracticeReport.id).limit(REPORTS_PER_RUN)).all()
 
 
 def score_pending(now=None, clock=None, seconds=RUN_SECONDS):
@@ -496,8 +659,9 @@ def score_pending(now=None, clock=None, seconds=RUN_SECONDS):
     never stops the reports behind it."""
     budget = Budget(seconds, clock or time.monotonic)
     counts = dict.fromkeys(COUNTS, 0)
-    counts['recovered'] = recover(now or utcnow())
-    ids = pending_ids()
+    now = now or utcnow()
+    counts['recovered'] = recover(now)
+    ids = pending_ids(now)
     for position, report_id in enumerate(ids):
         if budget.timeout(CALL_SECONDS) is None:
             counts['deferred'] += len(ids) - position
@@ -518,11 +682,12 @@ def retry_scoring(user, room_id):
     failed to score or came out unavailable. Returns the report as
     `get_report` shows it, pending. The job takes it from there.
 
-    A failed report did not count toward the monthly quota, and a retry
-    makes it count again, so it is refused with the quota message when the
-    month has no room left. Raises PracticeError: 404; 409 for a report that
-    is not failed or unavailable, an unavailable one while there is still no
-    key, or one that another request moved first; 429 over the quota."""
+    A failed or unavailable report did not count toward the monthly quota,
+    and a retry makes it count again, so it is refused with the quota message
+    when the month has no room left. Raises PracticeError: 404; 409 for a
+    report that is not failed or unavailable, an unavailable one while there
+    is still no key, or one that another request moved first; 429 over the
+    quota (with retry_after)."""
     room = rooms.find_room(user, room_id)
     room_id = room.id
     status = db.session.scalar(sa.select(PracticeReport.status).where(
@@ -532,8 +697,7 @@ def retry_scoring(user, room_id):
             'Only a report that could not be scored can be tried again.'))
     if status == UNAVAILABLE and not gemini.gemini_enabled():
         raise PracticeError(409, UNAVAILABLE_TEXT)
-    if status == FAILED:
-        check_quota(user)
+    check_quota(user)
     queued = db.session.execute(
         sa.update(PracticeReport)
         .where(PracticeReport.room_id == room_id,
