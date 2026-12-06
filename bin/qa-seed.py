@@ -76,6 +76,7 @@ AI_DAY_SPAN = 300
 AI_CAP_DECISIONS = 22
 AI_BATCH_LIMIT = 7
 AI_BATCH_SKIPPED = 3
+AI_PUBLISH_TRIES = 8
 # What one scored answer holds and the suggestion the app's rule gives it: remove on any 3, warn on any 2,
 # dismiss only when all four criteria are scored and at most 1, none when a criterion was dropped.
 AI_SCORE_CASES = {
@@ -1047,11 +1048,12 @@ def ai_moderation_models():
     """The app's rubric, score and re-score models and the publish helper, or None when the app has none."""
     try:
         from app.models import Decision, ModerationScore, RescoreBatch, Report
+        from app.moderation import ModerationError
         from app.moderation.rubric import publish_rubric
     except ImportError:
         return None
     return SimpleNamespace(Decision=Decision, ModerationScore=ModerationScore, RescoreBatch=RescoreBatch,
-                           Report=Report, publish_rubric=publish_rubric)
+                           Report=Report, ModerationError=ModerationError, publish_rubric=publish_rubric)
 
 
 def seed_ai_moderation(run_id):
@@ -1186,10 +1188,20 @@ def build_ai_moderation(svc, ai, run_id):
         raise RuntimeError('every day 200 to 499 days back already holds a decision')
 
     def publish(what):
-        version, created = ai.publish_rubric(admin, {'false_information': tagged_body(tag, what, nonce)})
-        if not created:
-            raise RuntimeError(f'the {what} rubric changed nothing')
-        return version.id
+        """Publish the next rubric version. Seeds of parallel shards publish at the same moment and a version
+        number is taken by whoever commits first: the app answers 409 and writes nothing, so ask again."""
+        for _ in range(AI_PUBLISH_TRIES):
+            try:
+                version, created = ai.publish_rubric(
+                    admin, {'false_information': tagged_body(tag, what, nonce)})
+            except ai.ModerationError as error:
+                if error.status != 409:
+                    raise
+                continue
+            if not created:
+                raise RuntimeError(f'the {what} rubric changed nothing')
+            return version.id
+        raise RuntimeError(f'the {what} rubric lost the version number {AI_PUBLISH_TRIES} times')
 
     def run_part(name, part):
         try:
