@@ -215,6 +215,17 @@ class AccessCase(ModerationWebCase):
                 response = self.client_of('mona').get(url)
                 self.assertEqual(response.status_code, 404)
 
+    def test_an_id_no_row_can_have_is_404(self):
+        for number in (2 ** 63, 2 ** 63 - 1):
+            for url in ('/moderation/post/%d' % number,
+                        '/moderation/appeal/%d' % number):
+                with self.subTest(page=url):
+                    client = self.client_of('mona')
+                    self.assertEqual(client.get(url).status_code, 404)
+                    response = client.post(
+                        url, data={'action': 'dismiss', 'outcome': 'restore'})
+                    self.assertEqual(response.status_code, 404)
+
 
 class QueueCase(ModerationWebCase):
     def setUp(self):

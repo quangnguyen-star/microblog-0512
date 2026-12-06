@@ -5,6 +5,7 @@ from flask_babel import _, lazy_gettext as _l
 from flask_login import current_user, login_required
 import sqlalchemy as sa
 from app import db
+from app.api.bookmarks import MAX_POST_ID
 from app.main import bp
 from app.main.forms import EmptyForm
 from app.messaging.reports import can_handle_message_reports, \
@@ -89,6 +90,8 @@ def moderation_queue():
 @bp.route('/moderation/post/<int:post_id>', methods=['GET', 'POST'])
 @moderator_required
 def moderation_post(post_id):
+    if not 0 < post_id <= MAX_POST_ID:
+        abort(404)
     post = db.first_or_404(sa.select(Post).where(Post.id == post_id))
     reports = open_reports_of(post)
     require_decider(post, reports)
@@ -120,6 +123,8 @@ def moderation_post(post_id):
 @bp.route('/moderation/appeal/<int:appeal_id>', methods=['GET', 'POST'])
 @moderator_required
 def moderation_appeal(appeal_id):
+    if not 0 < appeal_id <= MAX_POST_ID:
+        abort(404)
     appeal = db.first_or_404(sa.select(Appeal).where(Appeal.id == appeal_id))
     if not can_review(current_user, appeal):
         abort(403)

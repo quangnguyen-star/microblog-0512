@@ -79,10 +79,10 @@ def ai_snapshot(post, action):
             'ai_agreed': agreed}
 
 
-def decide_reports(moderator, post, action, reason=None, note=None):
-    if not moderator.can_moderate():
-        raise ModerationError(
-            403, _l('Only moderators can decide on reports.'))
+def check_can_decide(moderator, post):
+    """The 403 for a post the moderator may not decide on: their own, or an
+    escalated one when they are not an admin. Returns how many reports on the
+    post are open."""
     if post.user_id == moderator.id:
         raise ModerationError(
             403, _l('You cannot decide on reports about your own post.'))
@@ -90,6 +90,14 @@ def decide_reports(moderator, post, action, reason=None, note=None):
     if escalated_count and not moderator.is_admin:
         raise ModerationError(
             403, _l('This post was escalated and needs an admin.'))
+    return open_count
+
+
+def decide_reports(moderator, post, action, reason=None, note=None):
+    if not moderator.can_moderate():
+        raise ModerationError(
+            403, _l('Only moderators can decide on reports.'))
+    open_count = check_can_decide(moderator, post)
     if action not in DECISION_ACTIONS:
         raise ModerationError(400, _l('Pick a decision.'))
     if action == 'remove' and reason not in REPORT_REASONS:
