@@ -96,6 +96,9 @@ def create_app(config_class=None):
         app.logger.setLevel(logging.INFO)
         app.logger.info('Microblog startup')
 
+    from app.moderation.sweep import start_scheduler
+    start_scheduler(app)
+
     return app
 
 

@@ -3,6 +3,7 @@ from flask import Blueprint
 import click
 from sqlalchemy.exc import SQLAlchemyError
 from app.legacy_import import ImportFileError, run_import
+from app.moderation.sweep import run_sweep
 
 bp = Blueprint('cli', __name__, cli_group=None)
 
@@ -80,3 +81,10 @@ def import_legacy(path, dry_run, verbose):
             continue
         line = f'line {row.line}  {row.kind}  {row.outcome}'
         click.echo(f'{line}  {row.reason}' if row.reason else line)
+
+
+@bp.cli.command('moderation-sweep')
+def moderation_sweep():
+    """Flag and escalate overdue reports and clear expired posting blocks."""
+    for name, count in run_sweep().items():
+        click.echo(f'{name}: {count}')

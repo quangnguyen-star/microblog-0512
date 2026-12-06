@@ -44,6 +44,8 @@ class Config:
                      'https://date.nager.at/api/v3/AvailableCountries')
     ELASTICSEARCH_URL = os.environ.get('ELASTICSEARCH_URL')
     REDIS_URL = os.environ.get('REDIS_URL') or 'redis://'
+    MODERATION_SWEEP_SECONDS = int(
+        os.environ.get('MODERATION_SWEEP_SECONDS') or 900)
     POSTS_PER_PAGE = 25
 
 
