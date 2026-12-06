@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Events') }}</h1>
+    <p>
+        <a class="btn btn-primary" href="{{ url_for('main.event_new') }}" data-testid="create-event">{{ _('Create event') }}</a>
+    </p>
+
+    {% if drafts %}
+    <section class="mb-4" data-testid="my-drafts">
+        <h2 class="h4">{{ _('Your drafts') }}</h2>
+        <ul class="list-group">
+            {% for event in drafts %}
+            <li class="list-group-item" data-testid="draft-row-{{ event.id }}">
+                <a class="fw-semibold" href="{{ url_for('main.event_page', event_id=event.id) }}">{{ event.title }}</a>
+                <span class="text-body-secondary ms-2">{{ _('%(when)s UTC', when=event.starts_at.strftime('%Y-%m-%d %H:%M')) }}</span>
+                <span class="text-body-secondary ms-2">{{ event.place }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    <form class="row g-3 align-items-end mb-4" method="get" action="{{ url_for('main.events') }}" data-testid="events-filter">
+        {% if country_options %}
+        <div class="col-auto">
+            <label class="form-label" for="filter-country">{{ _('Country') }}</label>
+            <select class="form-select" id="filter-country" name="country" data-testid="filter-country">
+                <option value="">{{ _('All countries') }}</option>
+                {% for code, name in country_options %}
+                <option value="{{ code }}"{% if code == country %} selected{% endif %}>{{ name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
+        <div class="col-auto">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="filter-going" name="going" value="1" data-testid="filter-going"{% if going %} checked{% endif %}>
+                <label class="form-check-label" for="filter-going">{{ _("Events I'm going to") }}</label>
+            </div>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-outline-primary" data-testid="events-apply">{{ _('Apply') }}</button>
+        </div>
+    </form>
+
+    {% if events %}
+    <ul class="list-group mb-3" data-testid="events-list">
+        {% for event in events %}
+        <li class="list-group-item" data-testid="event-row-{{ event.id }}">
+            <div class="d-flex justify-content-between align-items-start">
+                <a class="fw-semibold" href="{{ url_for('main.event_page', event_id=event.id) }}">{{ event.title }}</a>
+                {% if event.id in ended_ids %}
+                <span class="badge text-bg-secondary" data-testid="event-ended-{{ event.id }}">{{ _('Ended') }}</span>
+                {% endif %}
+            </div>
+            <div class="text-body-secondary small">
+                <span class="me-3">{{ _('%(when)s UTC', when=event.starts_at.strftime('%Y-%m-%d %H:%M')) }}</span>
+                <span class="me-3">{{ event.place }}</span>
+                {% if event.country %}
+                <span>{{ country_names.get(event.country, event.country) }}</span>
+                {% endif %}
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+    {% include '_pagination.html' %}
+    {% else %}
+    <p data-testid="events-empty">{{ _('No events yet.') }}</p>
+    {% endif %}
+{% endblock %}
