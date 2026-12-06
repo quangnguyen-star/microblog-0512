@@ -78,6 +78,8 @@ EVENT_COUNTRY_GOING = 'FI'
 EVENT_COUNTRY_STATES = 'SE'
 EVENT_COUNTRY_ORDER = 'DK'
 EVENT_NO_HOLIDAY_MONTH_DAY = (2, 12)
+EVENT_COUNTRY_VIEW = 'IE'
+EVENT_COUNTRY_DRAFTS = 'IS'
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
@@ -1180,14 +1182,20 @@ def build_events(svc, run_id, login_email):
 
     def part_view():
         start, end = day(9), day(9, 12)
-        view = make_event(host, 'view', start, end=end)
-        published = make_event(host, 'host published', day(8))
-        draft = make_event(host, 'host draft', day(8), publish=False)
-        own_draft = make_event(login_user, 'own draft', day(8), publish=False)
-        return {'ev_view_id': view.id, 'ev_view_title': view.title,
+        view = make_event(host, 'view', start, end=end, country=EVENT_COUNTRY_VIEW)
+        published = make_event(host, 'host published', day(8), country=EVENT_COUNTRY_DRAFTS)
+        draft = make_event(host, 'host draft', day(8), country=EVENT_COUNTRY_DRAFTS, publish=False)
+        own_draft = make_event(login_user, 'own draft', day(8), country=EVENT_COUNTRY_DRAFTS, publish=False)
+        return {'ev_view_cty': EVENT_COUNTRY_VIEW, 'ev_drafts_cty': EVENT_COUNTRY_DRAFTS,
+                'ev_view_id': view.id, 'ev_view_title': view.title,
                 'ev_view_desc': view.description, 'ev_view_place': view.place,
                 'ev_view_when': when_text(start, end), 'ev_hostpub_id': published.id,
                 'ev_hostdraft_id': draft.id, 'ev_draft_id': own_draft.id}
+
+    def part_endcheck():
+        start = day(6)
+        event = make_event(login_user, 'end check', start)
+        return {'ev_endcheck_id': event.id, 'ev_endcheck_when': when_text(start)}
 
     def part_country():
         in_a = make_event(host, 'country a', day(6), country=EVENT_COUNTRY_A)
@@ -1349,7 +1357,7 @@ def build_events(svc, run_id, login_email):
         return {'ev_plain_post_id': post.id, 'ev_plain_post_body': body}
 
     out = {'ev_login_user_id': login_user.id}
-    for part in (part_api, part_view, part_country, part_going, part_rsvp, part_full,
+    for part in (part_api, part_view, part_endcheck, part_country, part_going, part_rsvp, part_full,
                  part_promoted_screen, part_promoted_api, part_cancel_screen, part_responders,
                  part_edit_screen, part_cohost, part_states, part_order, part_api_full,
                  part_reminders, part_calendar, part_post_event, part_plain_post):

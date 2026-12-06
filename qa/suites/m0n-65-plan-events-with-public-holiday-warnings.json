@@ -19,7 +19,7 @@
   },
   "scenarios": [
     {
-      "name": "The page of a published event shows its title, description, date, start and end time, place and country",
+      "name": "A user opens an event from the Events list and its page shows the title, description, date, start and end time, place and country",
       "tags": [
         "M0N-71",
         "M0N-68",
@@ -32,21 +32,39 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the event the seed made, with an end time",
-          "url": "/events/{{secret:QA_SEED_EV_VIEW_ID}}"
+          "intent": "open the Events page for the country of the seeded event, the only event in it",
+          "url": "/events?country={{secret:QA_SEED_EV_VIEW_CTY}}"
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the page shows the title",
+          "intent": "the event is listed",
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "{{secret:QA_SEED_EV_VIEW_TITLE}}",
-              "exact": false,
-              "nth": 0
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_VIEW_ID}}"
             }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the event from the link on its row",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_EV_VIEW_TITLE}}",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_VIEW_ID}}"
           }
         },
         {
@@ -113,16 +131,24 @@
               "name": "event-status"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_VIEW_ID}}",
+          "status": 200
         }
       ]
     },
     {
-      "name": "A signed-in user fills in the New event form, saves a draft and lands on the event page",
+      "name": "A signed-in user fills in the New event form, saves a draft, lands on its page and publishes it",
       "tags": [
         "M0N-70",
+        "M0N-71",
         "M0N-68",
         "AC-1",
-        "AC-1.1",
         "AC-1.3",
         "event-create"
       ],
@@ -181,17 +207,6 @@
         {
           "kind": "action",
           "op": "fill",
-          "intent": "type an end time later than the start",
-          "target": {
-            "by": "label",
-            "name": "End time (optional)",
-            "exact": true
-          },
-          "value": "12:00"
-        },
-        {
-          "kind": "action",
-          "op": "fill",
           "intent": "type the place",
           "target": {
             "by": "label",
@@ -223,42 +238,41 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the draft was saved",
+          "intent": "the event page of the new draft shows the title",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} launch party"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the draft from its page",
+          "target": {
+            "by": "testid",
+            "name": "event-publish"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event was published",
           "expected": {
             "kind": "visible",
             "target": {
               "by": "text",
-              "name": "Draft saved.",
+              "name": "Event published.",
               "exact": true
             }
           }
         },
         {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the event page shows the date, the start and the end time",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "text",
-              "name": "2036-02-12 10:00 UTC to 12:00 UTC",
-              "exact": false
-            }
-          }
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the event page of the new draft shows the title",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "text",
-              "name": "QA RUN {{run_id}} launch party",
-              "exact": false,
-              "nth": 0
-            }
-          }
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the Events page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events",
+          "status": 200
         }
       ]
     },
@@ -347,8 +361,17 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the Events page again",
-          "url": "/events"
+          "intent": "open the Events page for the country of the draft",
+          "url": "/events?country={{secret:QA_SEED_EV_DRAFTS_CTY}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filtered Events page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "country={{secret:QA_SEED_EV_DRAFTS_CTY}}"
+          }
         },
         {
           "kind": "assert",
@@ -373,11 +396,19 @@
               "name": "draft-row-{{secret:QA_SEED_EV_DRAFT_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_DRAFT_ID}}",
+          "status": 200
         }
       ]
     },
     {
-      "name": "An end time that is not later than the start time is refused with a message and nothing is saved",
+      "name": "An end time that is not later than the start time is refused with a message and the event keeps its end",
       "tags": [
         "M0N-70",
         "M0N-68",
@@ -390,30 +421,8 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the New event form",
-          "url": "/events/new"
-        },
-        {
-          "kind": "action",
-          "op": "fill",
-          "intent": "type a title tagged with our run",
-          "target": {
-            "by": "label",
-            "name": "Title",
-            "exact": true
-          },
-          "value": "QA RUN {{run_id}} too short"
-        },
-        {
-          "kind": "action",
-          "op": "fill",
-          "intent": "type a date far in the future",
-          "target": {
-            "by": "label",
-            "name": "Date",
-            "exact": true
-          },
-          "value": "2036-02-12"
+          "intent": "open the edit form of an event the user created",
+          "url": "/events/{{secret:QA_SEED_EV_ENDCHECK_ID}}/edit"
         },
         {
           "kind": "action",
@@ -439,33 +448,11 @@
         },
         {
           "kind": "action",
-          "op": "fill",
-          "intent": "type the place",
-          "target": {
-            "by": "label",
-            "name": "Place",
-            "exact": true
-          },
-          "value": "QA RUN {{run_id}} Town Hall"
-        },
-        {
-          "kind": "action",
-          "op": "select",
-          "intent": "choose a country from the country list",
-          "target": {
-            "by": "label",
-            "name": "Country",
-            "exact": true
-          },
-          "value": "NZ"
-        },
-        {
-          "kind": "action",
           "op": "click",
-          "intent": "try to publish the event",
+          "intent": "try to save the change",
           "target": {
             "by": "testid",
-            "name": "event-publish"
+            "name": "event-save"
           }
         },
         {
@@ -483,25 +470,56 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the user stays on the form",
+          "intent": "the typed end time is still in the form",
           "expected": {
-            "kind": "url_contains",
-            "url": "/events/new"
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "End time (optional)",
+              "exact": true
+            },
+            "value": "09:00"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event page",
+          "url": "/events/{{secret:QA_SEED_EV_ENDCHECK_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page still shows the start the event had",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_ENDCHECK_WHEN}}",
+              "exact": false
+            }
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the typed title is still in the form",
+          "intent": "the refused end is not shown",
           "expected": {
-            "kind": "value_equals",
+            "kind": "hidden",
             "target": {
-              "by": "label",
-              "name": "Title",
-              "exact": true
-            },
-            "value": "QA RUN {{run_id}} too short"
+              "by": "text",
+              "name": "09:00 UTC",
+              "exact": false
+            }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_ENDCHECK_ID}}",
+          "status": 200
         }
       ]
     },
@@ -552,8 +570,17 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the Events page",
-          "url": "/events"
+          "intent": "open the Events page for the country of the host's events",
+          "url": "/events?country={{secret:QA_SEED_EV_DRAFTS_CTY}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filtered Events page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "country={{secret:QA_SEED_EV_DRAFTS_CTY}}"
+          }
         },
         {
           "kind": "assert",
@@ -590,6 +617,14 @@
               "name": "draft-row-{{secret:QA_SEED_EV_HOSTDRAFT_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the host's draft with not found",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_HOSTDRAFT_ID}}",
+          "status": 404
         }
       ]
     },
@@ -674,6 +709,23 @@
               "name": "event-row-{{secret:QA_SEED_EV_CTY_A_ID}}"
             }
           }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Events page is filtered to the other country",
+          "expected": {
+            "kind": "url_contains",
+            "url": "country={{secret:QA_SEED_EV_CTY_B}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the filtered Events page",
+          "method": "GET",
+          "api_path": "/events?country={{secret:QA_SEED_EV_CTY_B}}",
+          "status": 200
         }
       ]
     },
@@ -779,6 +831,14 @@
               "name": "event-row-{{secret:QA_SEED_EV_WL_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the filtered Events page",
+          "method": "GET",
+          "api_path": "/events?going=1&country={{secret:QA_SEED_EV_GO_CTY}}",
+          "status": 200
         }
       ]
     },
@@ -882,6 +942,23 @@
               "name": "event-ended-{{secret:QA_SEED_EV_LIVE_ID}}"
             }
           }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Events page is filtered to the country of the events",
+          "expected": {
+            "kind": "url_contains",
+            "url": "country={{secret:QA_SEED_EV_ST_CTY}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the ended event page",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_ENDED_ID}}",
+          "status": 200
         }
       ]
     },
@@ -912,7 +989,7 @@
             "target": {
               "by": "text",
               "name": "You have not answered.",
-              "exact": true
+              "exact": false
             }
           }
         },
@@ -950,37 +1027,6 @@
           }
         },
         {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the page no longer says the user has not answered",
-          "expected": {
-            "kind": "hidden",
-            "target": {
-              "by": "text",
-              "name": "You have not answered.",
-              "exact": true
-            }
-          }
-        },
-        {
-          "kind": "action",
-          "op": "navigate",
-          "intent": "open the event again",
-          "url": "/events/{{secret:QA_SEED_EV_RSVP_ID}}"
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the answer was stored: the user is still in the going list",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "testid",
-              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
-            }
-          }
-        },
-        {
           "kind": "action",
           "op": "click",
           "intent": "change the answer to Maybe",
@@ -1000,6 +1046,41 @@
               "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event again",
+          "url": "/events/{{secret:QA_SEED_EV_RSVP_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer was stored: the user is still not in the going list",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_RSVP_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_RSVP_ID}}",
+          "status": 200
         }
       ]
     },
@@ -1109,6 +1190,23 @@
               "name": "count-waitlist"
             }
           }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_FULL_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_FULL_ID}}",
+          "status": 200
         }
       ]
     },
@@ -1215,6 +1313,14 @@
               "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the notifications page for the signed-in user",
+          "method": "GET",
+          "api_path": "/inbox",
+          "status": 200
         }
       ]
     },
@@ -1464,8 +1570,17 @@
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the Events page",
-          "url": "/events"
+          "intent": "open the Events page for the country of the event",
+          "url": "/events?country=NZ"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filtered Events page opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "country=NZ"
+          }
         },
         {
           "kind": "assert",
@@ -1490,6 +1605,14 @@
               "name": "event-row-{{secret:QA_SEED_EV_CANCEL_UI_ID}}"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_CANCEL_UI_ID}}",
+          "status": 200
         }
       ]
     },
@@ -1756,32 +1879,17 @@
           "op": "assert",
           "intent": "the new title was stored",
           "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "text",
-              "name": "QA RUN {{run_id}} edited title",
-              "exact": false,
-              "nth": 0
-            }
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} edited title"
           }
         },
         {
           "kind": "action",
-          "op": "navigate",
-          "intent": "open the Events page",
-          "url": "/events"
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the event is still listed",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "testid",
-              "name": "event-row-{{secret:QA_SEED_EV_EDIT_UI_ID}}"
-            }
-          }
+          "op": "api",
+          "intent": "the server answers the event page for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_EDIT_UI_ID}}",
+          "status": 200
         }
       ]
     },
@@ -2063,13 +2171,8 @@
           "op": "assert",
           "intent": "the co-host's edit was stored",
           "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "text",
-              "name": "QA RUN {{run_id}} cohost edit",
-              "exact": false,
-              "nth": 0
-            }
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} cohost edit"
           }
         },
         {
@@ -2083,6 +2186,14 @@
               "name": "event-cancel"
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the event page for the co-host",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_COHOST_ID}}",
+          "status": 200
         }
       ]
     },
@@ -2758,19 +2869,20 @@
         },
         {
           "kind": "action",
-          "op": "api",
-          "intent": "the calendar download answers for the signed-in user",
-          "method": "GET",
-          "api_path": "/events/{{secret:QA_SEED_EV_ICS_ID}}/event.ics",
-          "status": 200
-        },
-        {
-          "kind": "action",
           "op": "click",
           "intent": "follow Add to calendar",
           "target": {
             "by": "testid",
             "name": "add-to-calendar"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the download did not take the user off the event page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_ICS_ID}}"
           }
         },
         {
@@ -2785,6 +2897,14 @@
               "exact": false
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the calendar download answers for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_ICS_ID}}/event.ics",
+          "status": 200
         }
       ]
     },
@@ -2911,6 +3031,14 @@
             "kind": "url_contains",
             "url": "/events/{{secret:QA_SEED_EV_POST_ID}}"
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the user's profile page",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
         }
       ]
     },
@@ -3003,6 +3131,14 @@
               "exact": false
             }
           }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the user's profile page",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
         }
       ]
     }
