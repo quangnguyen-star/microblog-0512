@@ -3,7 +3,7 @@
                 <div class="mb-2">
                     <form method="post" action="{{ url_for('main.unmute_profile' if muted else 'main.mute_profile', username=user.username) }}">
                         {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
-                        <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="{{ 'unmute-user' if muted else 'mute-user' }}">{{ _('Unmute') if muted else _('Mute') }}</button>
+                        <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="{{ 'unmute-user' if muted else 'mute-user' }}" aria-label="{{ _('Unmute %(username)s', username=user.username) if muted else _('Mute %(username)s', username=user.username) }}">{{ _('Unmute') if muted else _('Mute') }}</button>
                     </form>
                 </div>
 {%- endif -%}
