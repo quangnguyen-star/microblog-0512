@@ -20,14 +20,18 @@ Post.gif_url it also prints the co_* and gf_* values the country and GIF scenari
 seed_country and seed_gif); a tree without those columns just leaves them out. When the app has the
 moderation workflow (User.is_moderator and app.moderation) it also prints the mo_* values the report,
 moderation, appeal, notice, audit and sweep scenarios start from (see seed_moderation), every row of it
-made by the app's own report, decision, appeal and sweep services.
+made by the app's own report, decision, appeal and sweep services. When the app has events
+(app.events.service) it also prints the ev_* values the event scenarios start from (see seed_events),
+every row of it made by the app's own event service and job.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce. Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
-seed_admin_hide and the API personas of seed_moderation, whose generated passwords are printed, can sign in.
+seed_admin_hide and the API personas of seed_moderation and seed_events, whose generated passwords
+(seed_events prints them as ready Basic authorization values), are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
+import base64
 import contextlib
 import csv
 import json
@@ -65,6 +69,15 @@ ESCALATED_HOURS = 100
 OLD_REMOVAL_DAYS = 8
 
 COUNTRY_CODE = 'FR'
+
+EVENT_TITLE_MAX = 120
+EVENT_COUNTRY_HOME = 'NZ'
+EVENT_COUNTRY_A = 'PT'
+EVENT_COUNTRY_B = 'NO'
+EVENT_COUNTRY_GOING = 'FI'
+EVENT_COUNTRY_STATES = 'SE'
+EVENT_COUNTRY_ORDER = 'DK'
+EVENT_NO_HOLIDAY_MONTH_DAY = (2, 12)
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
 
 QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
@@ -1012,6 +1025,343 @@ def build_moderation(svc, run_id, login_email):
     return out
 
 
+def events_services():
+    """The app's event service, models and job, or None when the app has no events."""
+    try:
+        from app.events import service
+        from app.models import Event, EventRsvp, Notice
+    except ImportError:
+        return None
+    try:
+        from app.events.jobs import run_events_job
+    except ImportError:
+        run_events_job = None
+    return SimpleNamespace(service=service, Event=Event, EventRsvp=EventRsvp, Notice=Notice,
+                           run_events_job=run_events_job)
+
+
+def seed_events(run_id, login_email):
+    """The ev_* values of build_events, or {} when the app has no events or it fails.
+
+    The rows are made by code that follows the app's frozen contract, so a mismatch must cost only
+    the event scenarios their data, never the seed of every other suite.
+    """
+    svc = events_services()
+    if svc is None:
+        log('the app has no events: no event rows')
+        return {}
+    try:
+        return build_events(svc, run_id, login_email)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the event rows were not made: {error!r}')
+        return {}
+
+
+def run_events_job_twice(svc):
+    """Run the events job twice in a row, the way its timer would, so a scenario reads what both passes left."""
+    db.session.commit()
+    for _ in range(2):
+        if svc.run_events_job is not None:
+            counts = svc.run_events_job()
+        else:
+            result = current_app.test_cli_runner().invoke(args=['events-job'])
+            if result.exit_code != 0:
+                raise RuntimeError(f'events-job exited {result.exit_code}: {result.exception!r}')
+            counts = ' '.join(result.output.split())
+        log(f'events job: {counts}')
+        db.session.expire_all()
+
+
+def build_events(svc, run_id, login_email):
+    """Add the rows the event scenarios start from and return the ids and texts they read (ev_*).
+
+    Everything another user did is done here through the app's own event service, so the
+    waitlist order, the promotion, the notices of a cancel or an edit and the reminders are the app's
+    own: create_event, set_rsvp, cancel_event, update_event and the events job (run twice, as its timer
+    would). Only the time of an event that must already be over or under way is set back by hand,
+    because the service refuses a start in the past and nothing else can make time pass.
+
+    The signed-in scenarios run as the QA login user, who hosts or answers the events they act on. Every
+    other user is made per call. The API personas (api, pg, pm, pn, pw, pw1, pw2, rem, remm) get a generated
+    password, printed as the ready `Authorization` value of a Basic sign-in (ev_<persona>_basic).
+    Each part is made on its own, so one that fails leaves only its scenarios without rows.
+    """
+    service = svc.service
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = naive_utc()
+    login_user = ensure_login_user(login_email)
+    db.session.commit()
+    counter = []
+
+    def make_user(label):
+        user = new_user(label, run, nonce)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def filler():
+        counter.append(1)
+        return make_user(f'f{len(counter)}')
+
+    def api_user(label):
+        user = make_user(label)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        db.session.flush()
+        credentials = f'{user.username}:{password}'.encode()
+        return user, 'Basic ' + base64.b64encode(credentials).decode()
+
+    def named(what):
+        text = f'{tag} {what} {nonce}'
+        if len(text) > EVENT_TITLE_MAX:
+            raise RuntimeError(f'QA_RUN_ID is too long: a title tagged with it passes {EVENT_TITLE_MAX}')
+        return text
+
+    def day(days, hour=10):
+        return (now + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
+
+    def when_text(start, end=None):
+        text = f'{start:%Y-%m-%d %H:%M} UTC'
+        return text + (f' to {end:%H:%M} UTC' if end is not None else '')
+
+    def make_event(host, what, start, end=None, country=EVENT_COUNTRY_HOME, capacity=None,
+                   cohosts=(), publish=True):
+        fields = {'title': named(what), 'description': f'{tag} {what} description {nonce}',
+                  'place': f'{tag} {what} hall {nonce}', 'country': country,
+                  'date': f'{start:%Y-%m-%d}', 'start_time': f'{start:%H:%M}'}
+        if end is not None:
+            fields['end_time'] = f'{end:%H:%M}'
+        if capacity is not None:
+            fields['capacity'] = capacity
+        if cohosts:
+            fields['cohosts'] = list(cohosts)
+        return service.create_event(host, fields, publish=publish)
+
+    def answer(user, event, status, expected=None):
+        row = service.set_rsvp(user, event, status)
+        if expected is not None and row.status != expected:
+            raise RuntimeError(f'{status} was recorded as {row.status}, not {expected}')
+        return row
+
+    def set_back(event, starts_at, ends_at=None):
+        row = db.session.get(svc.Event, event.id)
+        row.starts_at = starts_at
+        row.ends_at = ends_at if ends_at is not None else starts_at + timedelta(hours=3)
+        row.end_explicit = ends_at is not None
+        db.session.commit()
+
+    def rsvp_status(user, event):
+        row = db.session.scalar(sa.select(svc.EventRsvp).where(
+            svc.EventRsvp.event_id == event.id, svc.EventRsvp.user_id == user.id))
+        return row.status if row is not None else None
+
+    def notice_ids(user, kind, event):
+        rows = db.session.scalars(sa.select(svc.Notice).where(
+            svc.Notice.user_id == user.id, svc.Notice.kind == kind).order_by(svc.Notice.id)).all()
+        found = []
+        for row in rows:
+            try:
+                data = json.loads(row.data_json)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get('event_id') == event.id:
+                found.append(row.id)
+        return found
+
+    host = make_user('host')
+    db.session.commit()
+
+    def part_api():
+        _, basic = api_user('api')
+        return {'ev_api_basic': basic}
+
+    def part_view():
+        start, end = day(9), day(9, 12)
+        view = make_event(host, 'view', start, end=end)
+        published = make_event(host, 'host published', day(8))
+        draft = make_event(host, 'host draft', day(8), publish=False)
+        own_draft = make_event(login_user, 'own draft', day(8), publish=False)
+        return {'ev_view_id': view.id, 'ev_view_title': view.title,
+                'ev_view_desc': view.description, 'ev_view_place': view.place,
+                'ev_view_when': when_text(start, end), 'ev_hostpub_id': published.id,
+                'ev_hostdraft_id': draft.id, 'ev_draft_id': own_draft.id}
+
+    def part_country():
+        in_a = make_event(host, 'country a', day(6), country=EVENT_COUNTRY_A)
+        in_b = make_event(host, 'country b', day(6), country=EVENT_COUNTRY_B)
+        return {'ev_cty_a': EVENT_COUNTRY_A, 'ev_cty_b': EVENT_COUNTRY_B,
+                'ev_cty_a_id': in_a.id, 'ev_cty_b_id': in_b.id}
+
+    def part_going():
+        going = make_event(host, 'going', day(6), country=EVENT_COUNTRY_GOING)
+        maybe = make_event(host, 'maybe', day(6), country=EVENT_COUNTRY_GOING)
+        not_going = make_event(host, 'not going', day(6), country=EVENT_COUNTRY_GOING)
+        full = make_event(host, 'full', day(6), country=EVENT_COUNTRY_GOING, capacity=1)
+        answer(login_user, going, 'going', 'going')
+        answer(login_user, maybe, 'maybe', 'maybe')
+        answer(login_user, not_going, 'not_going', 'not_going')
+        answer(filler(), full, 'going', 'going')
+        answer(login_user, full, 'going', 'waitlist')
+        return {'ev_go_cty': EVENT_COUNTRY_GOING, 'ev_go_id': going.id, 'ev_maybe_id': maybe.id,
+                'ev_ng_id': not_going.id, 'ev_wl_id': full.id}
+
+    def part_rsvp():
+        event = make_event(host, 'rsvp', day(7), end=day(7, 12))
+        goer = filler()
+        answer(goer, event, 'going', 'going')
+        answer(filler(), event, 'maybe', 'maybe')
+        return {'ev_rsvp_id': event.id, 'ev_rsvp_goer_uid': goer.id}
+
+    def part_full():
+        event = make_event(host, 'full house', day(7), capacity=1)
+        goer = filler()
+        answer(goer, event, 'going', 'going')
+        return {'ev_full_id': event.id, 'ev_full_goer_uid': goer.id}
+
+    def part_promoted_screen():
+        event = make_event(host, 'promoted screen', day(7), capacity=1)
+        leaver, second = filler(), filler()
+        answer(leaver, event, 'going', 'going')
+        answer(login_user, event, 'going', 'waitlist')
+        answer(second, event, 'going', 'waitlist')
+        answer(leaver, event, 'not_going', 'not_going')
+        run_events_job_twice(svc)
+        if rsvp_status(login_user, event) != 'going' or rsvp_status(second, event) != 'waitlist':
+            raise RuntimeError('the waitlist did not move up by one place')
+        notices = notice_ids(login_user, 'event_waitlist_promoted', event)
+        if len(notices) != 1:
+            raise RuntimeError(f'{len(notices)} promotion notices, not one')
+        return {'ev_promo_ui_id': event.id, 'ev_promo_ui_second_uid': second.id,
+                'ev_promo_ui_notice_id': notices[0]}
+
+    def part_promoted_api():
+        event = make_event(host, 'promoted api', day(7), capacity=1)
+        leaver = filler()
+        first, first_basic = api_user('pw1')
+        second, second_basic = api_user('pw2')
+        answer(leaver, event, 'going', 'going')
+        answer(first, event, 'going', 'waitlist')
+        answer(second, event, 'going', 'waitlist')
+        answer(leaver, event, 'not_going', 'not_going')
+        run_events_job_twice(svc)
+        if rsvp_status(first, event) != 'going' or rsvp_status(second, event) != 'waitlist':
+            raise RuntimeError('the waitlist did not move up by one place')
+        return {'ev_promo_id': event.id, 'ev_pw1_basic': first_basic, 'ev_pw2_basic': second_basic}
+
+    def part_cancel_screen():
+        event = make_event(login_user, 'cancel screen', day(5))
+        answer(filler(), event, 'going', 'going')
+        answer(filler(), event, 'maybe', 'maybe')
+        return {'ev_cancel_ui_id': event.id}
+
+    def part_responders():
+        going, going_basic = api_user('pg')
+        maybe, maybe_basic = api_user('pm')
+        not_going, not_going_basic = api_user('pn')
+        waiting, waiting_basic = api_user('pw')
+        cancelled = make_event(host, 'cancelled by host', day(6), capacity=1)
+        edited = make_event(host, 'edited by host', day(6), capacity=1)
+        for event in (cancelled, edited):
+            answer(going, event, 'going', 'going')
+            answer(waiting, event, 'going', 'waitlist')
+            answer(maybe, event, 'maybe', 'maybe')
+            answer(not_going, event, 'not_going', 'not_going')
+        service.cancel_event(host, cancelled)
+        service.update_event(host, edited, {'title': named('edited by host, new title')})
+        return {'ev_cn_id': cancelled.id, 'ev_up_id': edited.id, 'ev_pg_basic': going_basic,
+                'ev_pm_basic': maybe_basic, 'ev_pn_basic': not_going_basic,
+                'ev_pw_basic': waiting_basic}
+
+    def part_edit_screen():
+        event = make_event(login_user, 'edit screen', day(6))
+        answer(filler(), event, 'going', 'going')
+        return {'ev_edit_ui_id': event.id}
+
+    def part_cohost():
+        event = make_event(host, 'cohost', day(6), cohosts=[login_user.username])
+        return {'ev_cohost_id': event.id}
+
+    def part_states():
+        ended = make_event(host, 'ended', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(ended, now - timedelta(hours=5))
+        with_end = make_event(host, 'ended by its end', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(with_end, now - timedelta(hours=1), now - timedelta(minutes=30))
+        live = make_event(host, 'live', day(2), country=EVENT_COUNTRY_STATES)
+        set_back(live, now - timedelta(hours=1))
+        cancelled = make_event(host, 'cancelled', day(3))
+        service.cancel_event(host, cancelled)
+        run_events_job_twice(svc)
+        return {'ev_st_cty': EVENT_COUNTRY_STATES, 'ev_ended_id': ended.id, 'ev_endexp_id': with_end.id,
+                'ev_live_id': live.id, 'ev_cancelled_id': cancelled.id}
+
+    def part_order():
+        soon = make_event(host, 'order soon', day(2), country=EVENT_COUNTRY_ORDER)
+        later = make_event(host, 'order later', day(5), country=EVENT_COUNTRY_ORDER)
+        over = make_event(host, 'order over', day(2), country=EVENT_COUNTRY_ORDER)
+        set_back(over, now - timedelta(hours=5))
+        answer(filler(), soon, 'going', 'going')
+        answer(filler(), soon, 'going', 'going')
+        answer(filler(), soon, 'maybe', 'maybe')
+        answer(filler(), soon, 'not_going', 'not_going')
+        return {'ev_ord_cty': EVENT_COUNTRY_ORDER, 'ev_ord_soon_id': soon.id,
+                'ev_ord_later_id': later.id, 'ev_ord_over_id': over.id}
+
+    def part_api_full():
+        event = make_event(host, 'api full', day(6), capacity=1)
+        answer(filler(), event, 'going', 'going')
+        return {'ev_apifull_id': event.id}
+
+    def part_reminders():
+        going, going_basic = api_user('rem')
+        maybe, maybe_basic = api_user('remm')
+        within = make_event(host, 'reminder soon', (now + timedelta(hours=3)).replace(second=0, microsecond=0))
+        beyond = make_event(host, 'reminder far', day(2))
+        answer(going, within, 'going', 'going')
+        answer(maybe, within, 'maybe', 'maybe')
+        answer(going, beyond, 'going', 'going')
+        run_events_job_twice(svc)
+        if len(notice_ids(going, 'event_reminder', within)) != 1:
+            raise RuntimeError('the going user did not get exactly one reminder')
+        return {'ev_rem24_id': within.id, 'ev_rem48_id': beyond.id, 'ev_rem_basic': going_basic,
+                'ev_remm_basic': maybe_basic}
+
+    def part_calendar():
+        month, day_of_month = EVENT_NO_HOLIDAY_MONTH_DAY
+        year = now.year if (now.month, now.day) < EVENT_NO_HOLIDAY_MONTH_DAY else now.year + 1
+        start = datetime(year, month, day_of_month, 10, 0)
+        event = make_event(host, 'calendar', start)
+        return {'ev_ics_id': event.id, 'ev_ics_when': when_text(start)}
+
+    def part_post_event():
+        start = day(4)
+        event = make_event(login_user, 'post event', start)
+        return {'ev_post_id': event.id, 'ev_post_title': event.title, 'ev_post_place': event.place,
+                'ev_post_when': when_text(start)}
+
+    def part_plain_post():
+        body = tagged_body(tag, 'plain post', nonce)
+        post = Post(body=body, author=login_user)
+        db.session.add(post)
+        db.session.flush()
+        return {'ev_plain_post_id': post.id, 'ev_plain_post_body': body}
+
+    out = {'ev_login_user_id': login_user.id}
+    for part in (part_api, part_view, part_country, part_going, part_rsvp, part_full,
+                 part_promoted_screen, part_promoted_api, part_cancel_screen, part_responders,
+                 part_edit_screen, part_cohost, part_states, part_order, part_api_full,
+                 part_reminders, part_calendar, part_post_event, part_plain_post):
+        try:
+            out.update(part())
+            db.session.commit()
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'{part.__name__} did not make its rows: {error!r}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -1084,6 +1434,7 @@ def main(args):
         out = seed_rows(run_id, login_email)
         out.update(seed_legacy_import(run_id))
         out.update(seed_moderation(run_id, login_email))
+        out.update(seed_events(run_id, login_email))
     sys.stdout.write(json.dumps(out) + '\n')
 
 

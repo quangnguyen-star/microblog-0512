@@ -1,0 +1,3010 @@
+{
+  "_about": "QA suite for the events epic (M0N-65). Starting data comes from bin/qa-seed (rows keyed ev_*), made through the app's own event service (create_event, set_rsvp, cancel_event, update_event) and the events job, which the seed runs twice as its 5-minute timer would. Only the time of an event that must already be over or under way is set back by hand. Card keys: M0N-68 foundation, M0N-69 holiday and calendar, M0N-70 Events page and form, M0N-71 event page, M0N-72 JSON API, M0N-73 job, M0N-74 posts. Signed-in scenarios run as the QA login user (session true), who hosts or answers the events they act on; everything another user did is already in the seed. The JSON API takes only a token, so the API scenarios have no session and sign in with a generated persona password that bin/qa-seed prints as a ready Basic authorization value; notice counts are read through GET /api/notifications of the persona who was notified. Filters are opened through the address (?country=XX, ?going=1) so they hold whether or not the country list is reachable; the New event form scenarios choose a country from the list, as AC-1 says, so they need the country list to be reachable. The editing scenarios work either way. Nothing here asserts what the holiday service or the country service answers (qa/SUITES.md section 9). Not reachable from QA: the file inside Add to calendar (the runner reads only JSON bodies, so the scenario checks the link and that the download answers 200) and the 403 a co-host gets for a forced cancel or delete (the POST is behind the form's token and the API has no such endpoint, so the scenario checks that the buttons are not offered). Scenarios run one at a time (parallelism 1) because they share the QA login user.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-65-events",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-65-events",
+    "email": "qa+m0n-65-events@example.com",
+    "tag": "QA RUN m0n-65-events"
+  },
+  "_untested": {
+    "AC-6.1": "The line for a holiday date depends on what the third-party Nager.Date holiday service answers, and the app keeps no holiday it could seed: QA cannot know which date is a holiday today or whether the service answers (qa/SUITES.md section 9).",
+    "AC-6.3": "It needs the holiday service to be down. Epic QA runs no stubs and cannot switch the service off, and what the app shows when it does not answer is the fallback section 9 forbids asserting. That an event is created whatever the service answers is covered by the New event scenario."
+  },
+  "scenarios": [
+    {
+      "name": "The page of a published event shows its title, description, date, start and end time, place and country",
+      "tags": [
+        "M0N-71",
+        "M0N-68",
+        "AC-1",
+        "AC-1.1",
+        "event-page"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event the seed made, with an end time",
+          "url": "/events/{{secret:QA_SEED_EV_VIEW_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the title",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_VIEW_TITLE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the description",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_VIEW_DESC}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the date, the start time and the end time",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_VIEW_WHEN}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the place",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_VIEW_PLACE}}",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the country",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-country"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the status of the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-status"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user fills in the New event form, saves a draft and lands on the event page",
+      "tags": [
+        "M0N-70",
+        "M0N-68",
+        "AC-1",
+        "AC-1.1",
+        "AC-1.3",
+        "event-create"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the New event form",
+          "url": "/events/new"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a title tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Title",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} launch party"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a description",
+          "target": {
+            "by": "label",
+            "name": "Description",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} bring a friend"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a date far in the future",
+          "target": {
+            "by": "label",
+            "name": "Date",
+            "exact": true
+          },
+          "value": "2036-02-12"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the start time",
+          "target": {
+            "by": "label",
+            "name": "Start time",
+            "exact": true
+          },
+          "value": "10:00"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type an end time later than the start",
+          "target": {
+            "by": "label",
+            "name": "End time (optional)",
+            "exact": true
+          },
+          "value": "12:00"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the place",
+          "target": {
+            "by": "label",
+            "name": "Place",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} Town Hall"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose a country from the country list",
+          "target": {
+            "by": "label",
+            "name": "Country",
+            "exact": true
+          },
+          "value": "NZ"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the event as a draft",
+          "target": {
+            "by": "testid",
+            "name": "event-save-draft"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft was saved",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Draft saved.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page shows the date, the start and the end time",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "2036-02-12 10:00 UTC to 12:00 UTC",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page of the new draft shows the title",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA RUN {{run_id}} launch party",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The creator of a draft publishes it from its page and it moves from the drafts block to the Events list",
+      "tags": [
+        "M0N-70",
+        "M0N-71",
+        "M0N-68",
+        "AC-1",
+        "AC-1.3",
+        "event-publish"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page",
+          "url": "/events"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the creator sees their draft in the drafts block",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "draft-row-{{secret:QA_SEED_EV_DRAFT_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the draft",
+          "url": "/events/{{secret:QA_SEED_EV_DRAFT_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says it is a draft",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-banner"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the event",
+          "target": {
+            "by": "testid",
+            "name": "event-publish"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event was published",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Event published.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a published event takes answers",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rsvp-going"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page again",
+          "url": "/events"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event is in the list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_DRAFT_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event left the drafts block",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "draft-row-{{secret:QA_SEED_EV_DRAFT_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An end time that is not later than the start time is refused with a message and nothing is saved",
+      "tags": [
+        "M0N-70",
+        "M0N-68",
+        "AC-1",
+        "AC-1.2",
+        "event-end-time"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the New event form",
+          "url": "/events/new"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a title tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Title",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} too short"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a date far in the future",
+          "target": {
+            "by": "label",
+            "name": "Date",
+            "exact": true
+          },
+          "value": "2036-02-12"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the start time",
+          "target": {
+            "by": "label",
+            "name": "Start time",
+            "exact": true
+          },
+          "value": "10:00"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type an end time before the start",
+          "target": {
+            "by": "label",
+            "name": "End time (optional)",
+            "exact": true
+          },
+          "value": "09:00"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the place",
+          "target": {
+            "by": "label",
+            "name": "Place",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} Town Hall"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose a country from the country list",
+          "target": {
+            "by": "label",
+            "name": "Country",
+            "exact": true
+          },
+          "value": "NZ"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "try to publish the event",
+          "target": {
+            "by": "testid",
+            "name": "event-publish"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form shows the refusal message",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-form-error"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user stays on the form",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/new"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the typed title is still in the form",
+          "expected": {
+            "kind": "value_equals",
+            "target": {
+              "by": "label",
+              "name": "Title",
+              "exact": true
+            },
+            "value": "QA RUN {{run_id}} too short"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A draft of another host answers 'not found' and is not in the Events list",
+      "tags": [
+        "M0N-71",
+        "M0N-70",
+        "M0N-68",
+        "AC-1",
+        "AC-1.3",
+        "event-draft-hidden"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open another host's draft",
+          "url": "/events/{{secret:QA_SEED_EV_HOSTDRAFT_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page is the not found page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Not Found",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no event page is shown",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-status"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page",
+          "url": "/events"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the same host's published event is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_HOSTPUB_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_HOSTDRAFT_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the draft is not in my drafts block",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "draft-row-{{secret:QA_SEED_EV_HOSTDRAFT_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Opening the Events page for one country lists only the events in that country",
+      "tags": [
+        "M0N-70",
+        "AC-2",
+        "AC-2.2",
+        "events-country"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page filtered to the first country",
+          "url": "/events?country={{secret:QA_SEED_EV_CTY_A}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "events-list"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event in that country is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_CTY_A_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event in the other country is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_CTY_B_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page filtered to the other country",
+          "url": "/events?country={{secret:QA_SEED_EV_CTY_B}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "now the other country event is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_CTY_B_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "and the first one is not",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_CTY_A_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The 'Events I'm going to' filter lists only the events the user answered Going",
+      "tags": [
+        "M0N-70",
+        "AC-2",
+        "AC-2.3",
+        "events-going"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page for the country of the answered events",
+          "url": "/events?country={{secret:QA_SEED_EV_GO_CTY}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "before filtering, the event answered Maybe is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_MAYBE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "tick Events I'm going to",
+          "target": {
+            "by": "testid",
+            "name": "filter-going"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "apply the filter",
+          "target": {
+            "by": "testid",
+            "name": "events-apply"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the filter is in the address",
+          "expected": {
+            "kind": "url_contains",
+            "url": "going=1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event answered Going is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_GO_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event answered Maybe is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_MAYBE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event answered Not going is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_NG_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event the user is waitlisted for is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_WL_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An event whose end has passed shows as ended after the job ran and is listed after upcoming ones",
+      "tags": [
+        "M0N-71",
+        "M0N-70",
+        "M0N-73",
+        "AC-2",
+        "AC-2.1",
+        "AC-10",
+        "AC-10.2",
+        "AC-11",
+        "AC-11.2",
+        "event-ended"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event that ended hours ago",
+          "url": "/events/{{secret:QA_SEED_EV_ENDED_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the event has ended",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "This event has ended.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "an ended event takes no answers",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "rsvp-going"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page for its country",
+          "url": "/events?country={{secret:QA_SEED_EV_ST_CTY}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the ended event is still listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_ENDED_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its row carries the Ended badge",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-ended-{{secret:QA_SEED_EV_ENDED_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event that began an hour ago is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_LIVE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "and it is not marked ended",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-ended-{{secret:QA_SEED_EV_LIVE_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user answers Going and then Maybe and the going list and their own answer follow",
+      "tags": [
+        "M0N-71",
+        "M0N-68",
+        "AC-3",
+        "AC-3.1",
+        "AC-3.2",
+        "event-rsvp"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open a published event the user has not answered",
+          "url": "/events/{{secret:QA_SEED_EV_RSVP_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the user has not answered",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You have not answered.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the person who is going is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_RSVP_GOER_UID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "answer Going",
+          "target": {
+            "by": "testid",
+            "name": "rsvp-going"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is now in the going list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page no longer says the user has not answered",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "You have not answered.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event again",
+          "url": "/events/{{secret:QA_SEED_EV_RSVP_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer was stored: the user is still in the going list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "change the answer to Maybe",
+          "target": {
+            "by": "testid",
+            "name": "rsvp-maybe"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user left the going list",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Going to a full event puts the user on the waitlist and the going list stays within the capacity",
+      "tags": [
+        "M0N-71",
+        "M0N-68",
+        "AC-4",
+        "AC-4.1",
+        "AC-4.3",
+        "event-waitlist"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open an event with one place that is taken",
+          "url": "/events/{{secret:QA_SEED_EV_FULL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the person holding the only place is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_FULL_GOER_UID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "answer Going",
+          "target": {
+            "by": "testid",
+            "name": "rsvp-going"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page tells the user they are first on the waitlist",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Waitlisted (position 1)",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is not in the going list",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the place holder is still going",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_FULL_GOER_UID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event again",
+          "url": "/events/{{secret:QA_SEED_EV_FULL_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the waitlist place was stored",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Waitlisted (position 1)",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the number waitlisted",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "count-waitlist"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A waitlisted user is moved up when a place frees, sees it on the event page and in the inbox once",
+      "tags": [
+        "M0N-71",
+        "M0N-73",
+        "M0N-68",
+        "AC-4",
+        "AC-4.2",
+        "AC-11",
+        "AC-11.1",
+        "promoted-screen"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event whose going person left; the job has run twice",
+          "url": "/events/{{secret:QA_SEED_EV_PROMO_UI_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user first on the waitlist is now going",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second user in line is not going",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_PROMO_UI_SECOND_UID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the notifications",
+          "url": "/inbox"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user has the promotion notice",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "notice-{{secret:QA_SEED_EV_PROMO_UI_NOTICE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the notice links to the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "notice-event-link-{{secret:QA_SEED_EV_PROMO_UI_NOTICE_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the link",
+          "target": {
+            "by": "testid",
+            "name": "notice-event-link-{{secret:QA_SEED_EV_PROMO_UI_NOTICE_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link opens the event page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_PROMO_UI_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is in the going list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "going-user-{{secret:QA_SEED_EV_LOGIN_USER_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A waitlisted user signs in to the API and finds they were promoted exactly once and notified once, with the going count at the capacity",
+      "tags": [
+        "M0N-73",
+        "M0N-68",
+        "M0N-72",
+        "AC-4",
+        "AC-4.2",
+        "AC-4.3",
+        "AC-11",
+        "AC-11.1",
+        "promoted-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in values of the two users in line from the seed",
+          "expr": "{first: \"{{secret:QA_SEED_EV_PW1_BASIC}}\", second: \"{{secret:QA_SEED_EV_PW2_BASIC}}\"}",
+          "capture": {
+            "auth_first": "$.first",
+            "auth_second": "$.second"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the first user in line signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_first}}"
+          },
+          "capture": {
+            "tok_first": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read their notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_first}}"
+          },
+          "capture": {
+            "items_first": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the promotion notices of the event",
+          "expr": "[.[] | select(.kind == \"event_waitlist_promoted\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_PROMO_ID}}\"))] | length | tostring",
+          "capture": {
+            "promoted_notices": "$"
+          },
+          "from_capture": "items_first"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first user got exactly one promotion notice after two job runs",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "promoted_notices",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the event",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_PROMO_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok_first}}"
+          },
+          "capture": {
+            "going_count": "$.counts.going",
+            "first_answer": "$.my_rsvp"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the number going is the capacity, not more",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "going_count",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first user in line is going",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_answer",
+            "value": "going"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the second user in line signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_second}}"
+          },
+          "capture": {
+            "tok_second": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the event as the second user",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_PROMO_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok_second}}"
+          },
+          "capture": {
+            "second_answer": "$.my_rsvp"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second user is still waitlisted: the place moved up once",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "second_answer",
+            "value": "waitlist"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The creator cancels an event and it shows as cancelled, takes no answers and leaves the list",
+      "tags": [
+        "M0N-71",
+        "M0N-68",
+        "AC-5",
+        "AC-5.1",
+        "event-cancel"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open an event the user created",
+          "url": "/events/{{secret:QA_SEED_EV_CANCEL_UI_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the creator has the Cancel event button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-cancel"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the published event takes answers",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rsvp-going"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "cancel the event",
+          "target": {
+            "by": "testid",
+            "name": "event-cancel"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the event was cancelled",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "This event was cancelled.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a cancelled event takes no answers",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "rsvp-going"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Cancel event button is gone",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-cancel"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page",
+          "url": "/events"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "events-list"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a cancelled event is not listed",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_CANCEL_UI_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The four responders of a cancelled event sign in to the API and each has exactly one notification",
+      "tags": [
+        "M0N-68",
+        "M0N-71",
+        "M0N-72",
+        "AC-5",
+        "AC-5.1",
+        "cancel-notices"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in values of the four responders from the seed",
+          "expr": "{pg: \"{{secret:QA_SEED_EV_PG_BASIC}}\", pm: \"{{secret:QA_SEED_EV_PM_BASIC}}\", pn: \"{{secret:QA_SEED_EV_PN_BASIC}}\", pw: \"{{secret:QA_SEED_EV_PW_BASIC}}\"}",
+          "capture": {
+            "auth_pg": "$.pg",
+            "auth_pm": "$.pm",
+            "auth_pn": "$.pn",
+            "auth_pw": "$.pw"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the going responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pg}}"
+          },
+          "capture": {
+            "tok_pg": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the going responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pg}}"
+          },
+          "capture": {
+            "items_pg": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the maybe responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pm}}"
+          },
+          "capture": {
+            "tok_pm": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the maybe responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pm}}"
+          },
+          "capture": {
+            "items_pm": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the not going responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pn}}"
+          },
+          "capture": {
+            "tok_pn": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the not going responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pn}}"
+          },
+          "capture": {
+            "items_pn": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the waitlisted responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pw}}"
+          },
+          "capture": {
+            "tok_pw": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the waitlisted responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pw}}"
+          },
+          "capture": {
+            "items_pw": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the cancellation notices of the event for each responder",
+          "expr": "[$g, $m, $n, $w] | map([.[] | select(.kind == \"event_cancelled\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_CN_ID}}\"))] | length | tostring) | join(\",\")",
+          "capture": {
+            "counts": "$"
+          },
+          "vars": {
+            "g": "items_pg",
+            "m": "items_pm",
+            "n": "items_pn",
+            "w": "items_pw"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "each of the four responders has exactly one cancellation notice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "counts",
+            "value": "1,1,1,1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "The creator edits an event and the new title is saved",
+      "tags": [
+        "M0N-70",
+        "M0N-68",
+        "AC-5",
+        "AC-5.2",
+        "event-edit"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open an event the user created",
+          "url": "/events/{{secret:QA_SEED_EV_EDIT_UI_ID}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the edit form",
+          "target": {
+            "by": "testid",
+            "name": "event-edit"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the edit form is open",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_EDIT_UI_ID}}/edit"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new title tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Title",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} edited title"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the changes",
+          "target": {
+            "by": "testid",
+            "name": "event-save"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event was updated",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Event updated.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event page shows the new title",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA RUN {{run_id}} edited title",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event again",
+          "url": "/events/{{secret:QA_SEED_EV_EDIT_UI_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new title was stored",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA RUN {{run_id}} edited title",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Events page",
+          "url": "/events"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event is still listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-row-{{secret:QA_SEED_EV_EDIT_UI_ID}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "The four responders of an edited event sign in to the API and each has exactly one notification",
+      "tags": [
+        "M0N-68",
+        "M0N-70",
+        "M0N-72",
+        "AC-5",
+        "AC-5.2",
+        "edit-notices"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in values of the four responders from the seed",
+          "expr": "{pg: \"{{secret:QA_SEED_EV_PG_BASIC}}\", pm: \"{{secret:QA_SEED_EV_PM_BASIC}}\", pn: \"{{secret:QA_SEED_EV_PN_BASIC}}\", pw: \"{{secret:QA_SEED_EV_PW_BASIC}}\"}",
+          "capture": {
+            "auth_pg": "$.pg",
+            "auth_pm": "$.pm",
+            "auth_pn": "$.pn",
+            "auth_pw": "$.pw"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the going responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pg}}"
+          },
+          "capture": {
+            "tok_pg": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the going responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pg}}"
+          },
+          "capture": {
+            "items_pg": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the maybe responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pm}}"
+          },
+          "capture": {
+            "tok_pm": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the maybe responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pm}}"
+          },
+          "capture": {
+            "items_pm": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the not going responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pn}}"
+          },
+          "capture": {
+            "tok_pn": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the not going responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pn}}"
+          },
+          "capture": {
+            "items_pn": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the waitlisted responder signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_pw}}"
+          },
+          "capture": {
+            "tok_pw": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the notifications of the waitlisted responder",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_pw}}"
+          },
+          "capture": {
+            "items_pw": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the update notices of the event for each responder",
+          "expr": "[$g, $m, $n, $w] | map([.[] | select(.kind == \"event_updated\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_UP_ID}}\"))] | length | tostring) | join(\",\")",
+          "capture": {
+            "counts": "$"
+          },
+          "vars": {
+            "g": "items_pg",
+            "m": "items_pm",
+            "n": "items_pn",
+            "w": "items_pw"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "each of the four responders has exactly one update notice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "counts",
+            "value": "1,1,1,1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A co-host can edit an event but is not offered Cancel or Delete",
+      "tags": [
+        "M0N-71",
+        "M0N-70",
+        "M0N-68",
+        "AC-10",
+        "AC-10.3",
+        "AC-10.4",
+        "event-cohost"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open an event another user created and named the user a co-host of",
+          "url": "/events/{{secret:QA_SEED_EV_COHOST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the co-host has the Edit event link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "event-edit"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the co-host has no Cancel event button",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-cancel"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the co-host has no Delete event button",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-delete"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the edit form",
+          "target": {
+            "by": "testid",
+            "name": "event-edit"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a new title tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Title",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} cohost edit"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the changes",
+          "target": {
+            "by": "testid",
+            "name": "event-save"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event was updated",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Event updated.",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the event again",
+          "url": "/events/{{secret:QA_SEED_EV_COHOST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the co-host's edit was stored",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "QA RUN {{run_id}} cohost edit",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the co-host still has no Cancel event button",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-cancel"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A developer signs in to the API: an event shows as ended once its end or start plus 3 hours has passed, and answers on cancelled and ended events are refused with 409",
+      "tags": [
+        "M0N-72",
+        "M0N-68",
+        "M0N-73",
+        "AC-10",
+        "AC-10.1",
+        "AC-10.2",
+        "event-states-api"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/events",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of the developer from the seed",
+          "expr": "{dev: \"{{secret:QA_SEED_EV_API_BASIC}}\"}",
+          "capture": {
+            "auth_dev": "$.dev"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a developer signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_dev}}"
+          },
+          "capture": {
+            "tok": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the event that began 5 hours ago with no end",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_ENDED_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "ended_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "start plus 3 hours has passed: the event is ended",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "ended_status",
+            "value": "ended"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the event whose given end passed 30 minutes ago",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_ENDEXP_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "endexp_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the given end has passed: the event is ended",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "endexp_status",
+            "value": "ended"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the event that began 1 hour ago with no end",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_LIVE_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "live_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "start plus 3 hours is still ahead: the event is published",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "live_status",
+            "value": "published"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answer Going on the ended event",
+          "method": "POST",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_ENDED_ID}}/rsvp",
+          "status": 409,
+          "body": {
+            "status": "going"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answer Going on the cancelled event",
+          "method": "POST",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_CANCELLED_ID}}/rsvp",
+          "status": 409,
+          "body": {
+            "status": "going"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answer Going on the event that is under way",
+          "method": "POST",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_LIVE_ID}}/rsvp",
+          "status": 200,
+          "body": {
+            "status": "going"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A developer signs in to the API and lists events: soonest first, ended ones after, each with its status and the count of each answer",
+      "tags": [
+        "M0N-72",
+        "M0N-70",
+        "AC-2",
+        "AC-2.1",
+        "AC-9",
+        "AC-9.1",
+        "events-api-list"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/events",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of the developer from the seed",
+          "expr": "{dev: \"{{secret:QA_SEED_EV_API_BASIC}}\"}",
+          "capture": {
+            "auth_dev": "$.dev"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a developer signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_dev}}"
+          },
+          "capture": {
+            "tok": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the events of the country",
+          "method": "GET",
+          "api_path": "/api/events?country={{secret:QA_SEED_EV_ORD_CTY}}&per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "items": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "find where the three events sit in the list",
+          "expr": "(map(.id | tostring)) as $ids | ([range(0; ($ids | length))] | map(select($ids[.] == \"{{secret:QA_SEED_EV_ORD_SOON_ID}}\")) | .[0]) as $a | ([range(0; ($ids | length))] | map(select($ids[.] == \"{{secret:QA_SEED_EV_ORD_LATER_ID}}\")) | .[0]) as $b | ([range(0; ($ids | length))] | map(select($ids[.] == \"{{secret:QA_SEED_EV_ORD_OVER_ID}}\")) | .[0]) as $c | if ($a != null and $b != null and $c != null and $a < $b and $b < $c) then \"ordered\" else \"wrong\" end",
+          "capture": {
+            "order": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the sooner event comes first, the later one next and the ended one last",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "order",
+            "value": "ordered"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the status and the four counts of the first event",
+          "expr": ".[] | select((.id | tostring) == \"{{secret:QA_SEED_EV_ORD_SOON_ID}}\") | \"\\(.status) \\(.counts.going) \\(.counts.maybe) \\(.counts.not_going) \\(.counts.waitlist)\"",
+          "capture": {
+            "soon_row": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "status published with 2 going, 1 maybe, 1 not going and 0 waitlisted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "soon_row",
+            "value": "published 2 1 1 0"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read the status of the ended event",
+          "expr": ".[] | select((.id | tostring) == \"{{secret:QA_SEED_EV_ORD_OVER_ID}}\") | .status",
+          "capture": {
+            "over_status": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the event whose end has passed is listed as ended",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "over_status",
+            "value": "ended"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the first event on its own",
+          "method": "GET",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_ORD_SOON_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "going_count": "$.counts.going"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "reading one event gives the same count of people going",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "going_count",
+            "value": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A developer signs in to the API, creates an event and answers; Going on a full event answers 'waitlist'",
+      "tags": [
+        "M0N-72",
+        "M0N-68",
+        "AC-9",
+        "AC-9.2",
+        "AC-3",
+        "AC-3.1",
+        "AC-4",
+        "AC-4.1",
+        "events-api-write"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/events",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of the developer from the seed",
+          "expr": "{dev: \"{{secret:QA_SEED_EV_API_BASIC}}\"}",
+          "capture": {
+            "auth_dev": "$.dev"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a developer signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_dev}}"
+          },
+          "capture": {
+            "tok": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create an event with one place",
+          "method": "POST",
+          "api_path": "/api/events",
+          "status": 201,
+          "body": {
+            "title": "QA RUN {{run_id}} api event",
+            "description": "QA RUN {{run_id}} made over the API",
+            "place": "QA RUN {{run_id}} API hall",
+            "country": "NZ",
+            "date": "2036-03-14",
+            "start_time": "10:00",
+            "capacity": 1
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "created_id": "$.id",
+            "created_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "an event created over the API is published by default",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "created_status",
+            "value": "published"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answer Going on the new event",
+          "method": "POST",
+          "api_path": "/api/events/{{created_id}}/rsvp",
+          "status": 200,
+          "body": {
+            "status": "going"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "created_answer": "$.status",
+            "created_going": "$.counts.going"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer is recorded as going",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "created_answer",
+            "value": "going"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "answer Going on an event that is full",
+          "method": "POST",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_APIFULL_ID}}/rsvp",
+          "status": 200,
+          "body": {
+            "status": "going"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "full_answer": "$.status",
+            "full_position": "$.waitlist_position"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the answer is 'waitlist', not going",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "full_answer",
+            "value": "waitlist"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is first on the waitlist",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "full_position",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "change the answer to Maybe",
+          "method": "POST",
+          "api_path": "/api/events/{{secret:QA_SEED_EV_APIFULL_ID}}/rsvp",
+          "status": 200,
+          "body": {
+            "status": "maybe"
+          },
+          "headers": {
+            "Authorization": "Bearer {{tok}}"
+          },
+          "capture": {
+            "changed_answer": "$.status",
+            "waitlist_count": "$.counts.waitlist"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the counts follow: nobody is waitlisted any more",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "waitlist_count",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who is going signs in to the API and finds one reminder for an event under 24 hours away after the job ran twice, and none for a later one",
+      "tags": [
+        "M0N-73",
+        "M0N-68",
+        "AC-7",
+        "AC-7.1",
+        "AC-11",
+        "AC-11.1",
+        "event-reminder"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/notifications",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in values of the two users from the seed",
+          "expr": "{going: \"{{secret:QA_SEED_EV_REM_BASIC}}\", maybe: \"{{secret:QA_SEED_EV_REMM_BASIC}}\"}",
+          "capture": {
+            "auth_going": "$.going",
+            "auth_maybe": "$.maybe"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the user who is going signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_going}}"
+          },
+          "capture": {
+            "tok_going": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read their notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_going}}"
+          },
+          "capture": {
+            "items_going": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the reminders for the near and the far event",
+          "expr": "[ ([.[] | select(.kind == \"event_reminder\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_REM24_ID}}\"))] | length), ([.[] | select(.kind == \"event_reminder\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_REM48_ID}}\"))] | length) ] | map(tostring) | join(\",\")",
+          "capture": {
+            "reminders": "$"
+          },
+          "from_capture": "items_going"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one reminder for the event 3 hours away, none for the one 2 days away",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reminders",
+            "value": "1,0"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the user who answered Maybe signs in to the API",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "status": 200,
+          "headers": {
+            "Authorization": "{{auth_maybe}}"
+          },
+          "capture": {
+            "tok_maybe": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read their notifications",
+          "method": "GET",
+          "api_path": "/api/notifications?per_page=100",
+          "headers": {
+            "Authorization": "Bearer {{tok_maybe}}"
+          },
+          "capture": {
+            "items_maybe": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count their reminders for the near event",
+          "expr": "[.[] | select(.kind == \"event_reminder\" and ((.data.event_id | tostring) == \"{{secret:QA_SEED_EV_REM24_ID}}\"))] | length | tostring",
+          "capture": {
+            "maybe_reminders": "$"
+          },
+          "from_capture": "items_maybe"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a user who is not going gets no reminder",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "maybe_reminders",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An event page on a date that is no holiday shows no holiday line and offers an Add to calendar download",
+      "tags": [
+        "M0N-71",
+        "M0N-69",
+        "AC-6",
+        "AC-6.2",
+        "AC-7",
+        "AC-7.2",
+        "event-calendar"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open an event on 12 February in New Zealand",
+          "url": "/events/{{secret:QA_SEED_EV_ICS_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page shows the start time of the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_ICS_WHEN}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "there is no holiday line for a date that is no public holiday there",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-holiday"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page offers Add to calendar",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "add-to-calendar"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the calendar download answers for the signed-in user",
+          "method": "GET",
+          "api_path": "/events/{{secret:QA_SEED_EV_ICS_ID}}/event.ics",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow Add to calendar",
+          "target": {
+            "by": "testid",
+            "name": "add-to-calendar"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user is still on the event page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_ICS_WHEN}}",
+              "exact": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user links one of their events to a post and the post shows an event card with the title, start, place and a link",
+      "tags": [
+        "M0N-74",
+        "M0N-68",
+        "AC-8",
+        "AC-8.1",
+        "post-event-card"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, where the post box is",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a post tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} see you at the event"
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "pick the user's event in the Link an event list",
+          "target": {
+            "by": "testid",
+            "name": "post-event-select"
+          },
+          "value": "{{secret:QA_SEED_EV_POST_ID}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is on Home",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} see you at the event"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's profile, where the post is listed",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the card shows the title of the event as a link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "{{secret:QA_SEED_EV_POST_TITLE}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the card shows the start of the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_POST_WHEN}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the card shows the place of the event",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_POST_PLACE}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the link on the card",
+          "target": {
+            "by": "role",
+            "role": "link",
+            "name": "{{secret:QA_SEED_EV_POST_TITLE}}",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link opens the event page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/events/{{secret:QA_SEED_EV_POST_ID}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A post without an event is sent as before and shows no event card",
+      "tags": [
+        "M0N-74",
+        "AC-8",
+        "AC-8.2",
+        "post-no-event"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Home, where the post box is",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type a post tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA RUN {{run_id}} no event here"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "send the post without choosing an event",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is on Home",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA RUN {{run_id}} no event here"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the seeded post without an event is listed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "bookmark-toggle-{{secret:QA_SEED_EV_PLAIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "it has no event card",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "testid",
+              "name": "event-card-post-{{secret:QA_SEED_EV_PLAIN_POST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "its text is shown as before",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_EV_PLAIN_POST_BODY}}",
+              "exact": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
