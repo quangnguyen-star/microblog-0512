@@ -533,19 +533,41 @@ def promote_waitlist(event, now=None):
 
 # Reads
 
-def rsvp_counts(event):
+def rsvp_counts_for(event_ids):
+    """The answer counts of each event id, in one query: {event id: counts},
+    with every status present and 0 for an event nobody answered."""
+    counts = {event_id: dict.fromkeys(RSVP_STATUSES, 0)
+              for event_id in event_ids}
+    if not counts:
+        return counts
     rows = db.session.execute(
-        sa.select(EventRsvp.status, sa.func.count())
-        .where(EventRsvp.event_id == event.id)
-        .group_by(EventRsvp.status))
-    counts = dict.fromkeys(RSVP_STATUSES, 0)
-    counts.update({status: count for status, count in rows})
+        sa.select(EventRsvp.event_id, EventRsvp.status, sa.func.count())
+        .where(EventRsvp.event_id.in_(list(counts)))
+        .group_by(EventRsvp.event_id, EventRsvp.status))
+    for event_id, status, count in rows:
+        counts[event_id][status] = count
     return counts
+
+
+def rsvp_counts(event):
+    return rsvp_counts_for([event.id])[event.id]
 
 
 def get_rsvp(user, event):
     return db.session.scalar(sa.select(EventRsvp).where(
         EventRsvp.event_id == event.id, EventRsvp.user_id == user.id))
+
+
+def rsvp_statuses_for(user, event_ids):
+    """The user's answer to each of the events, in one query: {event id:
+    status}, with no entry for an event the user has not answered."""
+    if not event_ids:
+        return {}
+    rows = db.session.execute(
+        sa.select(EventRsvp.event_id, EventRsvp.status)
+        .where(EventRsvp.user_id == user.id,
+               EventRsvp.event_id.in_(list(event_ids))))
+    return {event_id: status for event_id, status in rows}
 
 
 def waitlist_position(event, user):

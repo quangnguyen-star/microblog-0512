@@ -29,18 +29,7 @@ def check_event_id(event_id):
         raise service.not_found()
 
 
-def event_or_404(event_id):
-    """The event whatever its status, so a draft can be told it is not
-    taking answers."""
-    check_event_id(event_id)
-    event = db.session.get(Event, event_id)
-    if event is None:
-        raise service.not_found()
-    return event
-
-
-def event_item(event, viewer, now=None):
-    rsvp = service.get_rsvp(viewer, event)
+def event_item(event, counts, my_rsvp, now=None):
     return {
         'id': event.id,
         'title': event.title,
@@ -54,8 +43,8 @@ def event_item(event, viewer, now=None):
         'creator': user_ref(event.creator),
         'cohosts': [user_ref(user) for user in sorted(
             event.cohosts, key=lambda user: user.username)],
-        'counts': service.rsvp_counts(event),
-        'my_rsvp': rsvp.status if rsvp else None,
+        'counts': counts,
+        'my_rsvp': my_rsvp,
         '_links': {'self': url_for('api.get_event', event_id=event.id)}
     }
 
@@ -70,7 +59,9 @@ def holiday_text(event):
 
 
 def event_detail(event, viewer):
-    item = event_item(event, viewer)
+    rsvp = service.get_rsvp(viewer, event)
+    item = event_item(event, service.rsvp_counts(event),
+                      rsvp.status if rsvp else None)
     item['going'] = [user_ref(user) for user in service.going_users(event)]
     item['holiday'] = holiday_text(event)
     return item
@@ -81,7 +72,7 @@ def event_detail(event, viewer):
 def get_events():
     viewer = token_auth.current_user()
     now = utcnow()
-    country = request.args.get('country')
+    country = (request.args.get('country') or '').strip()
     going = request.args.get('going') == '1'
     page = requested_page()
     per_page = min(max(request.args.get('per_page', 10, type=int), 1), 100)
@@ -100,8 +91,12 @@ def get_events():
         return url_for('api.get_events', page=number, per_page=per_page,
                        **filters)
 
+    ids = [event.id for event in resources.items]
+    counts = service.rsvp_counts_for(ids)
+    answers = service.rsvp_statuses_for(viewer, ids)
     return {
-        'items': [event_item(event, viewer, now)
+        'items': [event_item(event, counts[event.id], answers.get(event.id),
+                             now)
                   for event in resources.items],
         '_meta': {
             'page': page,
@@ -143,7 +138,8 @@ def create_event():
 @token_auth.login_required
 def rsvp_event(event_id):
     user = token_auth.current_user()
-    event = event_or_404(event_id)
+    check_event_id(event_id)
+    event = service.get_event_for(user, event_id)
     data = request.get_json(silent=True)
     status = data.get('status') if isinstance(data, dict) else None
     rsvp = service.set_rsvp(user, event, status)

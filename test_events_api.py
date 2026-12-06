@@ -231,6 +231,7 @@ class EventListTests(EventsApiCase):
 
     def test_the_list_has_no_going_or_holiday_and_asks_no_holiday(self):
         self.create('alice')
+        self.holiday.reset_mock()
         item = self.listing()['items'][0]
         self.assertNotIn('going', item)
         self.assertNotIn('holiday', item)
@@ -311,6 +312,77 @@ class EventListTests(EventsApiCase):
         self.assertEqual(self.listed_ids(query='?country=XX'), [])
         self.assertEqual(sorted(self.listed_ids(query='?country=')),
                          sorted([german, vietnamese]))
+
+    def test_a_blank_country_is_no_filter_and_a_padded_one_is_trimmed(self):
+        german = self.plant(country='DE')
+        vietnamese = self.plant(country='VN')
+        for query in ('?country=%20%20', '?country=%09'):
+            with self.subTest(query=query):
+                data = self.listing(query=query)
+                self.assertEqual(
+                    sorted(item['id'] for item in data['items']),
+                    sorted([german, vietnamese]))
+                self.assertEqual(
+                    parse_qs(urlsplit(data['_links']['self']).query),
+                    {'page': ['1'], 'per_page': ['10']})
+        padded = self.listing(query='?country=%20de%20')
+        self.assertEqual([item['id'] for item in padded['items']], [german])
+        self.assertEqual(
+            parse_qs(urlsplit(padded['_links']['self']).query)['country'],
+            ['de'])
+
+    def test_each_item_has_its_own_counts_and_answer(self):
+        full = self.plant(start=utcnow() + timedelta(days=2), capacity=1)
+        mixed = self.plant(start=utcnow() + timedelta(days=3))
+        quiet = self.plant(start=utcnow() + timedelta(days=4))
+        self.rsvp(full, 'bob', 'going')
+        self.rsvp(full, 'carol', 'going')
+        self.rsvp(mixed, 'bob', 'maybe')
+        self.rsvp(mixed, 'dave', 'not_going')
+        items = {item['id']: item for item in self.listing('carol')['items']}
+        self.assertEqual(set(items), {full, mixed, quiet})
+        self.assertEqual(items[full]['counts'], {
+            'going': 1, 'maybe': 0, 'not_going': 0, 'waitlist': 1})
+        self.assertEqual(items[full]['my_rsvp'], 'waitlist')
+        self.assertEqual(items[mixed]['counts'], {
+            'going': 0, 'maybe': 1, 'not_going': 1, 'waitlist': 0})
+        self.assertIsNone(items[mixed]['my_rsvp'])
+        self.assertEqual(items[quiet]['counts'], dict.fromkeys(COUNT_KEYS, 0))
+        self.assertIsNone(items[quiet]['my_rsvp'])
+        for event_id, item in items.items():
+            with self.subTest(event_id=event_id):
+                detail = self.detail(event_id, 'carol')
+                self.assertEqual(item['counts'], detail['counts'])
+                self.assertEqual(item['my_rsvp'], detail['my_rsvp'])
+
+    def count_statements(self, user, url):
+        with self.app.app_context():
+            engine = db.engine
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        sa.event.listen(engine, 'before_cursor_execute', record)
+        try:
+            response = self.send('get', url, user)
+        finally:
+            sa.event.remove(engine, 'before_cursor_execute', record)
+        self.assertEqual(response.status_code, 200)
+        return len(statements)
+
+    def test_a_page_costs_the_same_queries_whatever_its_size(self):
+        for days in range(2, 12):
+            event_id = self.plant(start=utcnow() + timedelta(days=days),
+                                  capacity=2)
+            for name, status in (('bob', 'going'), ('carol', 'going'),
+                                 ('dave', 'maybe')):
+                self.rsvp(event_id, name, status)
+        self.listing('dave')
+        one = self.count_statements('dave', '/api/events?per_page=1')
+        ten = self.count_statements('dave', '/api/events?per_page=10')
+        self.assertEqual(len(self.listing('dave')['items']), 10)
+        self.assertEqual(ten, one)
 
     def test_the_going_filter_keeps_only_events_the_caller_is_going_to(self):
         first = self.plant(start=utcnow() + timedelta(days=2))
@@ -612,6 +684,20 @@ class CreateEventTests(EventsApiCase):
         self.assertEqual(data['creator'], self.user_ref('alice'))
         self.assertNotEqual(data['id'], 77)
 
+    def test_a_start_in_the_past_is_400_for_a_draft_too(self):
+        past = utcnow() - timedelta(hours=1)
+        for publish in (True, False):
+            with self.subTest(publish=publish):
+                data = self.body(date=past.strftime('%Y-%m-%d'),
+                                 start_time=past.strftime('%H:%M'),
+                                 publish=publish)
+                response = self.send('post', '/api/events', 'alice',
+                                     json=data)
+                self.assert_error(response, 400, 'Bad Request')
+                self.assertEqual(response.get_json()['message'],
+                                 'The start must be in the future.')
+        self.assertEqual(self.event_count(), 0)
+
     def test_a_body_that_is_not_a_json_object_is_400(self):
         for kwargs in NOT_OBJECTS:
             with self.subTest(kwargs=kwargs):
@@ -780,13 +866,24 @@ class RsvpTests(EventsApiCase):
         self.assertIsNone(data['waitlist_position'])
         self.assertEqual(data['counts']['waitlist'], 0)
 
-    def test_a_draft_is_409_for_every_caller(self):
+    def test_a_draft_is_409_for_its_hosts(self):
         event_id = self.create('alice', publish=False,
                                cohosts=['carol'])['id']
-        for name in ('alice', 'bob', 'carol'):
+        for name in ('alice', 'carol'):
             with self.subTest(user=name):
                 response = self.rsvp(event_id, name, 'going')
                 self.assert_error(response, 409, 'Conflict')
+        self.assertEqual(self.rsvp_rows(event_id), {})
+
+    def test_a_draft_is_404_for_everyone_who_does_not_host_it(self):
+        event_id = self.create('alice', publish=False,
+                               cohosts=['carol'])['id']
+        for name in ('bob', 'dave'):
+            with self.subTest(user=name):
+                response = self.rsvp(event_id, name, 'going')
+                self.assert_error(response, 404, 'Not Found')
+                response = self.send('get', f'/api/events/{event_id}', name)
+                self.assert_error(response, 404, 'Not Found')
         self.assertEqual(self.rsvp_rows(event_id), {})
 
     def test_a_cancelled_event_is_409(self):
@@ -808,8 +905,16 @@ class RsvpTests(EventsApiCase):
 
     def test_the_closed_event_answer_comes_before_a_bad_status(self):
         event_id = self.create('alice', publish=False)['id']
-        response = self.rsvp(event_id, 'bob', 'sure')
+        response = self.rsvp(event_id, 'alice', 'sure')
         self.assert_error(response, 409, 'Conflict')
+        cancelled = self.plant(status='cancelled')
+        response = self.rsvp(cancelled, 'bob', 'sure')
+        self.assert_error(response, 409, 'Conflict')
+
+    def test_a_draft_that_is_not_yours_is_404_before_a_bad_status(self):
+        event_id = self.create('alice', publish=False)['id']
+        response = self.rsvp(event_id, 'bob', 'sure')
+        self.assert_error(response, 404, 'Not Found')
 
     def test_a_bad_status_is_400_and_stores_nothing(self):
         event_id = self.create('alice')['id']
@@ -841,6 +946,30 @@ class RsvpTests(EventsApiCase):
     def test_a_bad_status_on_an_unknown_event_is_404(self):
         response = self.rsvp(999999, 'bob', 'sure')
         self.assert_error(response, 404, 'Not Found')
+
+
+class OtherRoutesTests(EventsApiCase):
+    def test_the_event_error_handler_leaves_a_bookmark_404_alone(self):
+        user_id = self.ids['alice']
+        for method, url, kwargs in (
+                ('delete', f'/api/users/{user_id}/bookmarks/999999', {}),
+                ('post', f'/api/users/{user_id}/bookmarks',
+                 {'json': {'post_id': 999999}})):
+            with self.subTest(method=method):
+                response = self.send(method, url, 'alice', **kwargs)
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.get_json(), {'error': 'Not Found'})
+        response = self.send('get', '/api/events/999999', 'alice')
+        self.assert_error(response, 404, 'Not Found')
+
+    def test_the_event_error_handler_leaves_a_bookmark_400_alone(self):
+        response = self.send(
+            'post', f"/api/users/{self.ids['alice']}/bookmarks", 'alice',
+            json={'post_id': 'one'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(), {
+            'error': 'Bad Request',
+            'message': 'must include an integer post_id field'})
 
 
 if __name__ == '__main__':
