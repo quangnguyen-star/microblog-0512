@@ -20,7 +20,10 @@ Post.gif_url it also prints the co_* and gf_* values the country and GIF scenari
 seed_country and seed_gif); a tree without those columns just leaves them out. When the app has the
 moderation workflow (User.is_moderator and app.moderation) it also prints the mo_* values the report,
 moderation, appeal, notice, audit and sweep scenarios start from (see seed_moderation), every row of it
-made by the app's own report, decision, appeal and sweep services. When the app has direct messages
+made by the app's own report, decision, appeal and sweep services. When the app also has the AI moderation
+assistant (app.moderation.rubric and the ModerationScore model) it prints the ai_* values the rubric, queue,
+calibration and re-score scenarios start from (see seed_ai_moderation): the score rows are written as the
+scoring engine leaves them, because no suite can ask a model for them. When the app has direct messages
 (app.messaging.service) it also prints the dm_* values the direct message scenarios start from (see
 DirectMessageSeed): the role users dm* of bin/qa-mint.py each get one Messages page of their own, and the
 API personas print a Basic credential (dm_<persona>_basic) made from the run, so it is the same on every call;
@@ -30,7 +33,8 @@ Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones
 because a second call of the run finds them). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
-seed_admin_hide and the API personas of seed_moderation, whose generated passwords are printed, can sign in.
+seed_admin_hide and the API personas of seed_moderation and seed_ai_moderation, whose generated passwords
+are printed, can sign in.
 
 Stdout is the JSON object and nothing else; everything else goes to stderr.
 """
@@ -75,6 +79,34 @@ MID_HOURS = 30
 FRESH_HOURS = 2
 ESCALATED_HOURS = 100
 OLD_REMOVAL_DAYS = 8
+
+AI_PROMPT_VERSION = 'p1'
+AI_EVIDENCE_END = 7
+AI_FAILED_ATTEMPTS = 4
+AI_DAY_FIRST = 200
+AI_DAY_SPAN = 300
+AI_CAP_DECISIONS = 22
+AI_BATCH_LIMIT = 7
+AI_BATCH_SKIPPED = 3
+AI_PUBLISH_TRIES = 8
+# What one scored answer holds and the suggestion the app's rule gives it: remove on any 3, warn on any 2,
+# dismiss only when all four criteria are scored and at most 1, none when a criterion was dropped.
+AI_SCORE_CASES = {
+    'remove': {'scores': {'spam': 3, 'harassment': 0, 'false_information': 0, 'adult_content': 0},
+               'suggestion': 'remove', 'max_score': 3},
+    'warn': {'scores': {'spam': 0, 'harassment': 2, 'false_information': 0, 'adult_content': 0},
+             'suggestion': 'warn', 'max_score': 2},
+    'dismiss': {'scores': {'spam': 1, 'harassment': 1, 'false_information': 1, 'adult_content': 1},
+                'suggestion': 'dismiss', 'max_score': 1},
+    'quiet': {'scores': {'spam': 0, 'harassment': 0, 'false_information': 0, 'adult_content': 0},
+              'suggestion': 'dismiss', 'max_score': 0},
+    'dropped': {'scores': {'spam': 0, 'harassment': 0, 'false_information': 3, 'adult_content': 0},
+                'dropped': ('false_information',), 'suggestion': None, 'max_score': 0},
+}
+# (the score each reported post had, what the moderator decided): the seven decisions of one calibration day.
+# None is an item the engine gave up on.
+AI_CALIBRATION_CASES = (('remove', 'remove'), ('remove', 'warn'), ('warn', 'warn'), ('dismiss', 'dismiss'),
+                        ('quiet', 'remove'), (None, 'dismiss'), ('dropped', 'warn'))
 
 COUNTRY_CODE = 'FR'
 GIF_URL = 'https://media.giphy.com/media/qa-seed/giphy.gif'
@@ -1023,6 +1055,279 @@ def build_moderation(svc, run_id, login_email):
     return out
 
 
+def ai_moderation_models():
+    """The app's rubric, score and re-score models and the publish helper, or None when the app has none."""
+    try:
+        from app.models import Decision, ModerationScore, RescoreBatch, Report
+        from app.moderation import ModerationError
+        from app.moderation.rubric import publish_rubric
+    except ImportError:
+        return None
+    return SimpleNamespace(Decision=Decision, ModerationScore=ModerationScore, RescoreBatch=RescoreBatch,
+                           Report=Report, ModerationError=ModerationError, publish_rubric=publish_rubric)
+
+
+def seed_ai_moderation(run_id):
+    """The ai_* values of build_ai_moderation, or {} when the app has no AI moderation or it fails.
+
+    Like seed_moderation, the rows follow the app's frozen contract, so a mismatch costs only the AI
+    scenarios their data and never the seed of every other suite.
+    """
+    svc = moderation_services()
+    ai = ai_moderation_models()
+    if svc is None or ai is None:
+        log('the app has no AI moderation: no AI rows')
+        return {}
+    try:
+        return build_ai_moderation(svc, ai, run_id)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the AI moderation rows were not made: {error!r}')
+        return {}
+
+
+def build_ai_moderation(svc, ai, run_id):
+    """Add the rows the AI moderation scenarios start from and return the ids they read (ai_*).
+
+    Reports and decisions are made by the app's own services. The score rows are written the way the
+    scoring engine leaves them (scored, with a dropped criterion, or given up on), because a suite cannot
+    ask a model for them; only the age of a report and the time of a decision are set by hand.
+
+    Each call makes its own API personas (an admin and a moderator, whose generated passwords are printed)
+    and publishes three rubric versions through the app's publish_rubric, the last one current. Every
+    stored score is at an older version, so no post ever has a row at the current version and a re-score
+    of the last decision always queues one row. The rubric and the report are global to the app and shared
+    by every shard that seeds at the same time: a seed publishes only the false_information description,
+    which no scenario edits, and it takes the calibration days from 200 to 499 days back, one with no
+    decision at all, under the run lock, so the report's counts for a day are this call's.
+    The queue posts have a stored score each and reports 74 to 90 hours old, so they stay on the first
+    page of a queue that every shard fills; the calibration day holds seven decisions on score rows of
+    one version, a second version has re-score rows on the same posts (a finished batch), and a second
+    day holds more disagreements than the report lists. A re-score batch that an earlier call or try left
+    running or paused is closed, because only one may be active.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = naive_utc()
+
+    def make_user(label, **flags):
+        user = new_user(label, run, nonce)
+        for name, value in flags.items():
+            setattr(user, name, value)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def api_user(label, **flags):
+        user = make_user(label, **flags)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        return user, password
+
+    def make_post(author, what, written):
+        post = Post(body=tagged_body(tag, what, nonce), author=author, timestamp=written)
+        db.session.add(post)
+        db.session.flush()
+        return post
+
+    def reported_post(label, hours_ago=1, author=None, written=None):
+        """A post with one open report from the shared reporter, the report back-dated; the post is
+        written ten minutes before the report unless `written` says when."""
+        written = written or datetime.now(timezone.utc) - timedelta(hours=hours_ago, minutes=10)
+        post = make_post(author or make_user(label), f'ai {label} post', written)
+        db.session.commit()
+        row = svc.report_post(reporter, post, 'spam')
+        row.created_at = now - timedelta(hours=hours_ago)
+        db.session.commit()
+        return post
+
+    def decide(post, action, moment):
+        """Decide through the service, then put the decision at `moment` and its reports two hours before it,
+        so the time to a decision the transparency page reads is never negative."""
+        decision = svc.decide_reports(moderator, post, action,
+                                      reason='spam' if action == 'remove' else None)
+        decision.created_at = moment
+        db.session.execute(sa.update(ai.Report).where(ai.Report.decision_id == decision.id).values(
+            created_at=moment - timedelta(hours=2), decided_at=moment))
+        db.session.commit()
+        return decision
+
+    def criteria_of(case):
+        dropped = case.get('dropped', ())
+        out = {}
+        for name, score in case['scores'].items():
+            if name in dropped:
+                out[name] = {'score': None, 'rationale': None, 'evidence': [], 'dropped': 'bad_evidence'}
+            else:
+                out[name] = {'score': score, 'rationale': f'QA rationale {name} {score}',
+                             'evidence': [{'start': 0, 'end': AI_EVIDENCE_END}] if score >= 2 else [],
+                             'dropped': None}
+        return out
+
+    def score_row(post, version, case, source='live', batch=None):
+        """The row the engine leaves: scored from `case`, or given up on when `case` is None."""
+        row = ai.ModerationScore(post_id=post.id, rubric_version_id=version, source=source,
+                                 prompt_version=AI_PROMPT_VERSION, created_at=now,
+                                 batch_id=batch.id if batch else None)
+        if case is None:
+            row.status = 'not_scored'
+            row.attempts = AI_FAILED_ATTEMPTS
+        else:
+            row.status = 'scored'
+            row.suggestion = case['suggestion']
+            row.max_score = case['max_score']
+            row.dropped_count = len(case.get('dropped', ()))
+            row.criteria_json = json.dumps(criteria_of(case))
+            row.scored_at = now
+        db.session.add(row)
+        db.session.flush()
+        return row
+
+    def free_day():
+        """A day 200 to 499 days back with no decision at all, as its midnight. The draw starts at a day taken
+        from the nonce and moves on past a day that already holds a decision."""
+        first = int(nonce, 16) % AI_DAY_SPAN
+        for step in range(AI_DAY_SPAN):
+            days_ago = AI_DAY_FIRST + (first + step) % AI_DAY_SPAN
+            start = datetime(*(now - timedelta(days=days_ago)).timetuple()[:3])
+            busy = db.session.scalar(
+                sa.select(sa.func.count()).select_from(ai.Decision).where(
+                    ai.Decision.created_at >= start, ai.Decision.created_at < start + timedelta(days=1)))
+            if not busy:
+                return start
+        raise RuntimeError('every day 200 to 499 days back already holds a decision')
+
+    def publish(what):
+        """Publish the next rubric version. Seeds of parallel shards publish at the same moment and a version
+        number is taken by whoever commits first: the app answers 409 and writes nothing, so ask again."""
+        for _ in range(AI_PUBLISH_TRIES):
+            try:
+                version, created = ai.publish_rubric(
+                    admin, {'false_information': tagged_body(tag, what, nonce)})
+            except ai.ModerationError as error:
+                if error.status != 409:
+                    raise
+                continue
+            if not created:
+                raise RuntimeError(f'the {what} rubric changed nothing')
+            return version.id
+        raise RuntimeError(f'the {what} rubric lost the version number {AI_PUBLISH_TRIES} times')
+
+    def run_part(name, part):
+        try:
+            values = part()
+            db.session.commit()
+            return values
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'the AI moderation rows of {name} were not made: {error!r}')
+            return {}
+
+    admin, admin_password = api_user('aiadm', is_admin=True)
+    moderator, moderator_password = api_user('aimod', is_moderator=True)
+    reporter = make_user('aicrowd')
+    db.session.commit()
+
+    def close_stale_batches():
+        for batch in db.session.scalars(sa.select(ai.RescoreBatch).where(
+                ai.RescoreBatch.status.in_(('running', 'paused')))).all():
+            db.session.execute(sa.delete(ai.ModerationScore).where(
+                ai.ModerationScore.batch_id == batch.id,
+                ai.ModerationScore.status.in_(('queued', 'scoring'))))
+            batch.status = 'done'
+            batch.updated_at = now
+        return {}
+
+    run_part('the stale re-score batches', close_stale_batches)
+    ver_cmp = publish('comparison rubric')
+    ver_cal = publish('calibration rubric')
+    ver_last = publish('current rubric')
+
+    def queue_rows():
+        """Five reported posts with a stored score each, except the oldest, which has no row at all; the
+        reports are 74 to 90 hours old, so the oldest report belongs to the post with no row and the newest
+        to the highest score. If the app showed a stored score, the order by score would differ from the order
+        by age."""
+        out = {}
+        for name, case, hours in (('none', None, 90), ('ok', 'dismiss', 86), ('drop', 'dropped', 82),
+                                  ('warn', 'warn', 78), ('hi', 'remove', 74)):
+            post = reported_post(f'q{name}', hours)
+            if name != 'none':
+                score_row(post, ver_cal, AI_SCORE_CASES[case])
+            out[f'ai_q_{name}_id'] = post.id
+        return out
+
+    def decision_posts():
+        """A post with a stored score of 3 and one the engine gave up on, each for a moderator to decide in a
+        scenario; the first has an old report so that it is on the first page of the shared queue."""
+        out = {}
+        post = reported_post('dec', 72)
+        score_row(post, ver_cal, AI_SCORE_CASES['remove'])
+        out['ai_dec_post_id'] = post.id
+        post = reported_post('un')
+        score_row(post, ver_cal, None)
+        out['ai_un_post_id'] = post.id
+        return out
+
+    cal_posts = []
+
+    def written_before(moment):
+        return moment.replace(tzinfo=timezone.utc) - timedelta(hours=3)
+
+    def calibration_rows():
+        """The seven decisions of AI_CALIBRATION_CASES on one free day, at minutes 1 to 7 past noon."""
+        day = free_day()
+        decisions = []
+        for number, (case, action) in enumerate(AI_CALIBRATION_CASES, start=1):
+            moment = day + timedelta(hours=12, minutes=number)
+            post = reported_post(f'cal{number}', written=written_before(moment))
+            score_row(post, ver_cal, AI_SCORE_CASES[case] if case else None)
+            decisions.append(decide(post, action, moment))
+            cal_posts.append(post)
+        return {'ai_cal_day': day.date().isoformat(), 'ai_cal_d1_id': decisions[0].id,
+                'ai_cal_d2_id': decisions[1].id, 'ai_cal_d2_post': cal_posts[1].id,
+                'ai_cal_d5_id': decisions[4].id, 'ai_cal_d5_post': cal_posts[4].id}
+
+    def rescore_rows():
+        """A finished batch of four re-score rows at the comparison version, on posts of the calibration day."""
+        batch = ai.RescoreBatch(rubric_version_id=ver_cmp, requested_limit=AI_BATCH_LIMIT, total=4,
+                                skipped=AI_BATCH_SKIPPED, status='done', created_by_id=admin.id,
+                                created_at=now, updated_at=now)
+        db.session.add(batch)
+        db.session.flush()
+        for post, case in ((cal_posts[0], 'dismiss'), (cal_posts[1], 'warn'), (cal_posts[6], 'dropped'),
+                           (cal_posts[2], None)):
+            score_row(post, ver_cmp, AI_SCORE_CASES[case] if case else None, source='rescore', batch=batch)
+        return {'ai_batch_id': batch.id}
+
+    def cap_rows():
+        """More disagreements than the report lists: each post scored remove and dismissed, one per minute.
+        These are the last decisions the call makes, and their rows are at an older version than the current."""
+        day = free_day()
+        author = make_user('aibigau')
+        decisions = []
+        for number in range(AI_CAP_DECISIONS):
+            moment = day + timedelta(hours=13, minutes=number)
+            post = reported_post(f'cap{number}', author=author, written=written_before(moment))
+            score_row(post, ver_cal, AI_SCORE_CASES['remove'])
+            decisions.append(decide(post, 'dismiss', moment))
+        return {'ai_big_day': day.date().isoformat(), 'ai_big_newest_id': decisions[-1].id,
+                'ai_big_oldest_id': decisions[0].id}
+
+    out = {'ai_admin_username': admin.username, 'ai_admin_password': admin_password,
+           'ai_mod_username': moderator.username, 'ai_mod_password': moderator_password,
+           'ai_nonce': nonce, 'ai_ver_cal': ver_cal, 'ai_ver_cmp': ver_cmp, 'ai_ver_last': ver_last}
+    out.update(run_part('the queue', queue_rows))
+    out.update(run_part('the decision posts', decision_posts))
+    with run_lock():
+        out.update(run_part('the calibration day', calibration_rows))
+        out.update(run_part('the finished batch', rescore_rows))
+        out.update(run_part('the disagreement cap', cap_rows))
+    log(f'seeded {len(out)} AI moderation values for {tag}')
+    return out
+
+
 try:
     from app import models as app_models
 except ImportError:
@@ -1623,6 +1928,7 @@ def main(args):
         out = seed_rows(run_id, login_email)
         out.update(seed_legacy_import(run_id))
         out.update(seed_moderation(run_id, login_email))
+        out.update(seed_ai_moderation(run_id))
         out.update(seed_direct_messages(run_id, login_email))
     sys.stdout.write(json.dumps(out) + '\n')
 
