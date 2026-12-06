@@ -32,6 +32,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'migrations')
 AI_HEAD = 'f3b8c2e47a19'
 FEED_HEAD = 'a5c9e2b73d18'
+CREATOR_HEAD = 'b6d1f3a89c24'
 NOW_TEXT = '2026-12-07 10:30:15.000000'
 
 NEW_TABLES = (
@@ -101,17 +102,19 @@ PART_ERRORS = (
     ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
 WEB_STUBS = (
     ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
-    ('get', '/d/token/1'), ('post', '/post/1/like'), ('get', '/articles'),
+    ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
     ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
-    ('post', '/api/posts/1/like'), ('get', '/api/tags/python/posts'),
+    ('get', '/api/tags/python/posts'),
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
     ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
+# post/actions/_like.html belongs to the likes card, so the legacy side includes
+# it where the split side does and the comparison still guards the rest.
 LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
@@ -135,7 +138,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}
-                {% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
+                {% include 'post/actions/_like.html' %}{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
                 <br><br>
                 <span id="translation{{ post.id }}">
                     <a href="javascript:translate(
@@ -923,7 +926,6 @@ class SeamTests(unittest.TestCase):
 
     def test_stub_functions_raise_not_implemented(self):
         from app.agents.drafting import agents_tick
-        from app.articles.publish import articles_job
         from app.feed.for_you import for_you_job
         from app.feed.tags import backfill_tags
         from app.feed.trending import trending_job
@@ -931,8 +933,9 @@ class SeamTests(unittest.TestCase):
         from app.practice.rooms import sweep_idle
         from app.practice.scoring import score_pending
         calls = [
-            trending_job, for_you_job, articles_job, agents_tick,
-            practice_job, sweep_idle, score_pending, backfill_tags]
+            trending_job, for_you_job,
+            agents_tick, practice_job, sweep_idle, score_pending,
+            backfill_tags]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
@@ -1421,7 +1424,9 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [FEED_HEAD])
+        self.assertEqual(script.get_heads(), [CREATOR_HEAD])
+        self.assertEqual(script.get_revision(CREATOR_HEAD).down_revision,
+                         FEED_HEAD)
         self.assertEqual(script.get_revision(FEED_HEAD).down_revision,
                          AI_HEAD)
 

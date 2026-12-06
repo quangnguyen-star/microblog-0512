@@ -1,0 +1,9 @@
+{%- if form.required_tier_id.choices|length > 1 %}
+        <div class="mb-3">
+            {{ form.required_tier_id.label(class='form-label') }}
+            {{ form.required_tier_id(class='form-select' + (' is-invalid' if form.required_tier_id.errors else ''), **{'data-testid': 'post-tier-select'}) }}
+        </div>
+{%- endif %}
+{%- for error in form.required_tier_id.errors %}
+        <div class="text-danger small mb-3" role="alert" data-testid="post-tier-error">{{ error }}</div>
+{%- endfor %}

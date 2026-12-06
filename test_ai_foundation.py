@@ -25,6 +25,7 @@ EVENTS_HEAD = 'c2f6a9d83e15'
 DM_HEAD = 'e8a4d1f6b392'
 AI_HEAD = 'f3b8c2e47a19'
 FEED_HEAD = 'a5c9e2b73d18'
+CREATOR_HEAD = 'b6d1f3a89c24'
 NEW_TABLES = ('rubric_version', 'moderation_score', 'rescore_batch',
               'ai_call_log', 'ai_usage')
 DECISION_COLUMNS = ('ai_score_id', 'ai_suggestion', 'ai_agreed')
@@ -972,7 +973,9 @@ class MigrationCase(unittest.TestCase):
         alembic_config = AlembicConfig()
         alembic_config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(alembic_config)
-        self.assertEqual(script.get_heads(), [FEED_HEAD])
+        self.assertEqual(script.get_heads(), [CREATOR_HEAD])
+        self.assertEqual(script.get_revision(CREATOR_HEAD).down_revision,
+                         FEED_HEAD)
         self.assertEqual(script.get_revision(FEED_HEAD).down_revision,
                          AI_HEAD)
         self.assertEqual(script.get_revision(AI_HEAD).down_revision, DM_HEAD)

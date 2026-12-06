@@ -575,6 +575,11 @@ class NavCase(ModerationWebCase):
                 'message_reports': url_for('main.message_reports'),
                 'ai_rubric': url_for('main.ai_rubric'),
                 'ai_calibration': url_for('main.ai_calibration'),
+                'live': url_for('main.live'),
+                'creator': url_for('main.creator'),
+                'brand': url_for('main.brand'),
+                'creator_analytics': url_for('main.creator_analytics'),
+                'lists': url_for('main.lists'),
             }
 
     def testids(self, html):
@@ -592,7 +597,8 @@ class NavCase(ModerationWebCase):
     def test_a_plain_user_sees_the_signed_in_links(self):
         found = self.testids(self.get_html('pat', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-agents', 'nav-articles', 'nav-events', 'nav-notifications',
+            'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
+            'nav-events', 'nav-lists', 'nav-live', 'nav-notifications',
             'nav-practice', 'nav-settings', 'nav-transparency',
             'nav-trending'])
         urls = self.urls()
@@ -609,13 +615,33 @@ class NavCase(ModerationWebCase):
                 ('nav-articles', 'Articles', 'articles'),
                 ('nav-agents', 'Agents', 'agents'),
                 ('nav-practice', 'Practice', 'practice'),
+                ('nav-live', 'Live', 'live'),
+                ('nav-creator', 'Creator', 'creator'),
+                ('nav-brand', 'Brand', 'brand'),
+                ('nav-lists', 'Lists', 'lists'),
                 ('nav-settings', 'Settings', 'settings')):
             self.assertEqual(found[testid], (label, urls[key]))
+
+    def test_analytics_is_for_a_creator_only(self):
+        with self.app.app_context():
+            self.user('alice').is_creator = True
+            db.session.commit()
+        urls = self.urls()
+        for name, shown in (('pat', False), ('mona', False), ('alice', True),
+                            ('ada', False)):
+            with self.subTest(viewer=name):
+                found = self.testids(self.get_html(name, '/index'))
+                self.assertEqual('nav-analytics' in found, shown)
+                if shown:
+                    self.assertEqual(
+                        found['nav-analytics'],
+                        ('Analytics', urls['creator_analytics']))
 
     def test_a_moderator_also_sees_moderation(self):
         found = self.testids(self.get_html('mona', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-agents', 'nav-articles', 'nav-events', 'nav-moderation',
+            'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
+            'nav-events', 'nav-lists', 'nav-live', 'nav-moderation',
             'nav-notifications', 'nav-practice', 'nav-settings',
             'nav-transparency', 'nav-trending'])
         urls = self.urls('mona')
@@ -624,10 +650,13 @@ class NavCase(ModerationWebCase):
         self.assert_feed_and_creator_links(found, urls)
 
     def test_an_admin_sees_every_link(self):
+        # Analytics is a creator's link: an admin who is not a creator has no
+        # dashboard to open, so it is not among them.
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
             'nav-agents', 'nav-ai-calibration', 'nav-ai-rubric',
-            'nav-articles', 'nav-audit', 'nav-events',
+            'nav-articles', 'nav-audit', 'nav-brand', 'nav-creator',
+            'nav-events', 'nav-lists', 'nav-live',
             'nav-message-reports', 'nav-moderation', 'nav-notifications',
             'nav-practice', 'nav-settings', 'nav-transparency',
             'nav-trending', 'nav-users'])

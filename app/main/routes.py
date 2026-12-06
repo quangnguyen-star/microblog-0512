@@ -93,6 +93,7 @@ def create_post_from_form(form):
     post = Post(body=form.post.data, author=current_user,
                 language=language, gif_url=form.gif_url.data or None,
                 event_id=form.event_id.data,
+                required_tier_id=form.required_tier_id.data,
                 content_warning=form.content_warning.data or None)
     db.session.add(post)
     db.session.commit()
@@ -386,7 +387,8 @@ def search():
     page = requested_page()
     per_page = current_app.config['POSTS_PER_PAGE']
     posts, total = Post.search(q, page, per_page,
-                               include_hidden=current_user.is_admin)
+                               include_hidden=current_user.is_admin,
+                               viewer=current_user)
     out_of_range = last_page_redirect('main.search', page, total, q=q)
     if out_of_range:
         return out_of_range

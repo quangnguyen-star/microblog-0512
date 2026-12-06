@@ -1,0 +1,26 @@
+{%- if like_counts is defined and not post.hidden -%}
+{%- set like_total = like_counts.get(post.id, 0) -%}
+{%- set can_like = current_user.is_authenticated and post.user_id != current_user.id -%}
+{%- if can_like or like_total %}
+                <br>
+{%- if can_like -%}
+{%- set is_liked = post.id in liked_post_ids -%}
+{%- set like_label = _('Unlike post') if is_liked else _('Like post') %}
+                <form class="d-inline" method="post" action="{{ url_for('main.unlike_post' if is_liked else 'main.like_post', post_id=post.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    <button type="submit" class="btn btn-link p-0 align-baseline" data-testid="like-toggle-{{ post.id }}"
+                            aria-label="{{ like_label }}" aria-pressed="{{ 'true' if is_liked else 'false' }}"
+                            title="{{ like_label }}">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16"
+                             aria-hidden="true" focusable="false">
+                            <path d="M8 14s-6-3.9-6-8a3.4 3.4 0 0 1 6-2.2A3.4 3.4 0 0 1 14 6c0 4.1-6 8-6 8z"
+                                  fill="{{ 'currentColor' if is_liked else 'none' }}"
+                                  stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                        </svg>
+                    </button>
+                </form>
+{%- endif %}
+                <span class="small text-muted" data-testid="like-count-{{ post.id }}">{{ ngettext('%(num)d like', '%(num)d likes', like_total) }}</span>
+{%- endif -%}
+{%- endif -%}

@@ -9,4 +9,8 @@ from app.main import (
     message_report_routes, message_image_routes, ai_rubric_routes,
     ai_calibration_routes, settings_routes, tag_routes, feed_routes,
     digest_routes, like_routes, article_routes, article_public_routes,
-    plan_routes, analytics_routes, agent_routes, post_routes, practice_routes)
+    plan_routes, analytics_routes, agent_routes, post_routes, practice_routes,
+    permalink_routes, creator_hooks, room_routes, creator_routes,
+    sponsor_routes, creator_analytics_routes, list_routes, list_report_routes,
+    out_routes)
+from app.agents import guards, service

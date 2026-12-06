@@ -13,7 +13,7 @@ from app.events.posts import event_choices
 from app.events.service import linkable_events
 from app.gifs import is_giphy_url
 from app.messaging.rules import BODY_MAX, PRIVACY_CHOICES
-from app.models import User
+from app.models import Tier, User
 from app.moderation.rules import REASON_LABELS, REPORT_REASONS
 
 
@@ -85,6 +85,25 @@ def event_choice(value):
         return value
 
 
+def tier_choice(value):
+    """The id of the chosen tier, None for everyone. It follows the same rule
+    as event_choice, so a bad value reaches validate_required_tier_id."""
+    return event_choice(value)
+
+
+def own_tiers(user):
+    """The tiers `user` can limit a post to, in their order."""
+    return list(db.session.scalars(
+        sa.select(Tier).where(Tier.creator_id == user.id).order_by(
+            Tier.position, Tier.id)))
+
+
+def tier_choices(tiers):
+    """The options of the post box tier select: everyone first, then each
+    tier by name."""
+    return [('', _('Everyone'))] + [(tier.id, tier.name) for tier in tiers]
+
+
 class PostForm(FlaskForm):
     post = TextAreaField(_l('Say something'), validators=[
         DataRequired(), Length(min=1, max=140)])
@@ -94,6 +113,9 @@ class PostForm(FlaskForm):
     gif_url = HiddenField()
     event_id = SelectField(_l('Link an event (optional)'), coerce=event_choice,
                            validate_choice=False)
+    required_tier_id = SelectField(
+        _l('Who can read it (optional)'), coerce=tier_choice,
+        validate_choice=False)
     submit = SubmitField(_l('Submit'))
 
     def __init__(self, *args, **kwargs):
@@ -102,6 +124,10 @@ class PostForm(FlaskForm):
             if current_user.is_authenticated else []
         self.event_id.choices = event_choices(events)
         self.linkable_event_ids = {event.id for event in events}
+        tiers = own_tiers(current_user) \
+            if current_user.is_authenticated else []
+        self.required_tier_id.choices = tier_choices(tiers)
+        self.own_tier_ids = {tier.id for tier in tiers}
 
     def validate_gif_url(self, gif_url):
         if gif_url.data and not is_giphy_url(gif_url.data):
@@ -113,6 +139,12 @@ class PostForm(FlaskForm):
                 and event_id.data not in self.linkable_event_ids:
             raise ValidationError(
                 _('That event cannot be linked. Choose one from the list.'))
+
+    def validate_required_tier_id(self, required_tier_id):
+        if required_tier_id.data is not None \
+                and required_tier_id.data not in self.own_tier_ids:
+            raise ValidationError(
+                _('That tier cannot be used. Choose one from the list.'))
 
 
 class SearchForm(FlaskForm):

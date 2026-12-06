@@ -61,7 +61,7 @@ def reset_password_request():
     if form.validate_on_submit():
         user = db.session.scalar(
             sa.select(User).where(User.email == form.email.data))
-        if user:
+        if user and not user.is_bot:
             send_password_reset_email(user)
         flash(
             _('Check your email for the instructions to reset your password'))
@@ -77,7 +77,7 @@ def reset_password(token):
                 'Log out first to reset a password.'))
         return redirect(url_for('main.index'))
     user = User.verify_reset_password_token(token)
-    if not user:
+    if not user or user.is_bot:
         flash(_('That password reset link is invalid or has expired. '
                 'Please request a new one.'))
         return redirect(url_for('auth.reset_password_request'))

@@ -62,6 +62,26 @@ class Config:
     ARTICLES_JOB_SECONDS = int(os.environ.get('ARTICLES_JOB_SECONDS') or 60)
     AGENTS_JOB_SECONDS = int(os.environ.get('AGENTS_JOB_SECONDS') or 60)
     PRACTICE_JOB_SECONDS = int(os.environ.get('PRACTICE_JOB_SECONDS') or 60)
+    ROOMS_TICK_JOB_SECONDS = int(
+        os.environ.get('ROOMS_TICK_JOB_SECONDS') or 60)
+    ROOM_RECAPS_JOB_SECONDS = int(
+        os.environ.get('ROOM_RECAPS_JOB_SECONDS') or 60)
+    CHAT_PURGE_JOB_SECONDS = int(
+        os.environ.get('CHAT_PURGE_JOB_SECONDS') or 86400)
+    RENEWALS_JOB_SECONDS = int(os.environ.get('RENEWALS_JOB_SECONDS') or 3600)
+    PAYOUTS_JOB_SECONDS = int(os.environ.get('PAYOUTS_JOB_SECONDS') or 300)
+    SPONSOR_OFFERS_JOB_SECONDS = int(
+        os.environ.get('SPONSOR_OFFERS_JOB_SECONDS') or 300)
+    SPONSOR_PACING_JOB_SECONDS = int(
+        os.environ.get('SPONSOR_PACING_JOB_SECONDS') or 300)
+    ANALYTICS_ROLLUP_JOB_SECONDS = int(
+        os.environ.get('ANALYTICS_ROLLUP_JOB_SECONDS') or 900)
+    ANALYTICS_PURGE_JOB_SECONDS = int(
+        os.environ.get('ANALYTICS_PURGE_JOB_SECONDS') or 86400)
+    ANALYTICS_EXPORTS_JOB_SECONDS = int(
+        os.environ.get('ANALYTICS_EXPORTS_JOB_SECONDS') or 60)
+    ANALYTICS_INSIGHTS_JOB_SECONDS = int(
+        os.environ.get('ANALYTICS_INSIGHTS_JOB_SECONDS') or 3600)
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     POSTS_PER_PAGE = 25
 

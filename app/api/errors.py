@@ -2,7 +2,7 @@ from werkzeug.http import HTTP_STATUS_CODES
 from werkzeug.exceptions import HTTPException
 from app.api import bp
 from app.moderation import ModerationError
-from app.services import ServiceError
+from app.services import RetryableError, ServiceError
 
 
 def error_response(status_code, message=None):
@@ -29,3 +29,12 @@ def handle_moderation_error(e):
 @bp.errorhandler(ServiceError)
 def handle_service_error(e):
     return {'error': str(e.message)}, e.status
+
+
+@bp.errorhandler(RetryableError)
+def handle_retryable_error(e):
+    payload, status = error_response(e.status, str(e.message))
+    headers = {}
+    if e.retry_after is not None:
+        headers['Retry-After'] = str(e.retry_after)
+    return payload, status, headers

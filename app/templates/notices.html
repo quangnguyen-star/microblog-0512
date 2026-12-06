@@ -13,6 +13,9 @@
                 {% if notice.event_url %}
                 <a href="{{ notice.event_url }}" data-testid="notice-event-link-{{ notice.id }}">{{ _('View event') }}</a>
                 {% endif %}
+                {% if notice.url %}
+                <a href="{{ notice.url }}" data-testid="notice-link-{{ notice.id }}">{{ _('View') }}</a>
+                {% endif %}
                 <small class="text-body-secondary d-block">{{ moment(notice.created_at).fromNow() }}</small>
             </li>
             {% endfor %}
