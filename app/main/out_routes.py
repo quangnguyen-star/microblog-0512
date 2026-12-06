@@ -24,5 +24,5 @@ def out(post_id, n):
     url = None if shown.locked else nth_url(post.body, n)
     if url is None:
         abort(404)
-    hooks.link_followed(post, current_user)
+    hooks.link_followed(post, current_user, n)
     return redirect(url)

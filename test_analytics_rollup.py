@@ -1,15 +1,25 @@
 #!/usr/bin/env python
+import contextlib
 from datetime import date, datetime, timedelta
+import html
+import re
+import types
 import unittest
 from unittest import mock
+from flask import g
+from flask_login import AnonymousUserMixin
+import pytz
 import sqlalchemy as sa
 from app import create_app, db, jobs
 from app.analytics import events, hooks, jobs as analytics_jobs, rollup
-from app.analytics.links import nth_url, post_urls
+from app.analytics.links import linkify, nth_url, post_urls, url_spans
 from app.feed.likes import like_post
+from app.main.creator_hooks import linkify_of
 from app.models import (
-    AnalyticsEvent, Post, RollupDay, RollupDirty, RollupPostDay, User)
+    AnalyticsEvent, Post, PostLike, RollupDay, RollupDirty, RollupPostDay,
+    User)
 from app.moderation import utcnow
+from app.post_view import PostView
 from config import Config
 
 NOW = datetime(2026, 12, 8, 12, 30)
@@ -17,6 +27,31 @@ DAY_ONE = datetime(2026, 12, 5, 9, 0)
 DAY_TWO = datetime(2026, 12, 6, 9, 0)
 NOTHING = {'changed': 0, 'unchanged': 0, 'frozen': 0, 'skipped': 0}
 BODY = 'read https://example.com/first and (https://example.org/second).'
+UNPARSEABLE = ('a http://[oops b http://[abc]/x c https://ok.example/1 '
+               'd http://\uff20.com/ e https://ok.example/2')
+LINK = re.compile(r'<a href="/out/(\d+)/(\d+)" rel="nofollow noopener" '
+                  r'target="_blank">(.*?)</a>')
+
+
+def anchor(post_id, n, url):
+    return ('<a href="/out/%d/%d" rel="nofollow noopener" target="_blank">%s'
+            '</a>' % (post_id, n, url))
+
+
+def raise_operational_error(*args, **kwargs):
+    """A real OperationalError, from the database itself."""
+    db.session.execute(sa.text('SELECT 1 FROM no_such_table'))
+
+
+def raise_integrity_error(*args, **kwargs):
+    """A real IntegrityError, from the unique key of the table."""
+    creator_id = db.session.scalar(sa.select(User.id).order_by(User.id))
+    db.session.add_all([AnalyticsEvent(kind='like', creator_id=creator_id,
+                                       dedupe_key='same') for _ in range(2)])
+    db.session.flush()
+
+
+REAL_ERRORS = (raise_operational_error, raise_integrity_error)
 
 
 class TestConfig(Config):
@@ -53,6 +88,176 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(nth_url(BODY, 2), 'https://example.org/second')
         for n in (0, -1, 3, 2 ** 70):
             self.assertIsNone(nth_url(BODY, n))
+
+    def test_a_text_that_does_not_parse_is_not_a_link_and_takes_no_number(
+            self):
+        self.assertEqual(post_urls(UNPARSEABLE), [
+            'https://ok.example/1', 'https://ok.example/2'])
+        self.assertEqual(nth_url(UNPARSEABLE, 1), 'https://ok.example/1')
+        self.assertEqual(nth_url(UNPARSEABLE, 2), 'https://ok.example/2')
+        self.assertIsNone(nth_url(UNPARSEABLE, 3))
+        for text in ('http://[oops', 'http://[abc]/x', 'http://\uff20.com/'):
+            self.assertEqual(post_urls(text), [])
+            self.assertIsNone(nth_url(text, 1))
+
+    def test_a_span_is_the_text_of_its_url_and_the_numbers_are_the_same(self):
+        body = 'x ' + UNPARSEABLE + ' ' + BODY + ' http://[oops.'
+        spans = url_spans(body)
+        for start, end, url in spans:
+            self.assertEqual(body[start:end], url)
+        self.assertEqual([url for _, _, url in spans], post_urls(body))
+        self.assertEqual(url_spans(None), [])
+
+
+class LinkifyTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        self.context = self.app.test_request_context()
+        self.context.push()
+
+    def tearDown(self):
+        self.context.pop()
+
+    def test_each_url_the_post_numbers_becomes_a_link_through_out(self):
+        self.assertEqual(
+            str(linkify(BODY, 7)),
+            'read ' + anchor(7, 1, 'https://example.com/first') + ' and ('
+            + anchor(7, 2, 'https://example.org/second') + ').')
+
+    def test_the_rest_of_the_text_stays_escaped(self):
+        body = '<script>alert("x")</script> & \'quoted\' https://example.com/a'
+        self.assertEqual(
+            str(linkify(body, 4)),
+            '&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; &amp; '
+            '&#39;quoted&#39; ' + anchor(4, 1, 'https://example.com/a'))
+        self.assertEqual(str(linkify('plain <b>text</b>', 4)),
+                         'plain &lt;b&gt;text&lt;/b&gt;')
+
+    def test_a_url_that_holds_a_quote_or_a_bracket_cannot_open_markup(self):
+        body = ('https://example.com/a"onmouseover="alert(1) '
+                'https://example.com/b<script>alert(1)</script>')
+        rendered = str(linkify(body, 4))
+        self.assertEqual(
+            rendered,
+            anchor(4, 1, 'https://example.com/a')
+            + '&#34;onmouseover=&#34;alert(1) '
+            + anchor(4, 2, 'https://example.com/b')
+            + '&lt;script&gt;alert(1)&lt;/script&gt;')
+        self.assertNotIn('<script', rendered)
+        self.assertNotIn('onmouseover="', rendered)
+
+    def test_the_text_of_a_link_is_escaped_too(self):
+        self.assertEqual(
+            str(linkify('https://example.com/?a=1&b=2', 4)),
+            anchor(4, 1, 'https://example.com/?a=1&amp;b=2'))
+
+    def test_what_is_not_an_http_url_is_not_a_link(self):
+        body = 'javascript:alert(1) ftp://example.com/x data:text/html,hi'
+        self.assertEqual(str(linkify(body, 4)), body)
+
+    def test_the_numbers_on_the_page_are_the_numbers_of_the_redirect(self):
+        bodies = (BODY, UNPARSEABLE, 'no link', 'http://[oops',
+                  ' '.join('https://example.com/%d.' % n for n in range(12)),
+                  'a https://example.com/x?q=1&r=2, b (http://example.org/y)')
+        for body in bodies:
+            shown = [(int(post_id), int(n), html.unescape(text))
+                     for post_id, n, text in LINK.findall(
+                         str(linkify(body, 9)))]
+            self.assertEqual(shown, [
+                (9, n, url) for n, url in enumerate(post_urls(body), 1)])
+            for _, n, text in shown:
+                self.assertEqual(nth_url(body, n), text)
+
+    def test_a_locked_or_hidden_post_is_only_escaped(self):
+        visible = types.SimpleNamespace(id=6, hidden=False)
+        hidden = types.SimpleNamespace(id=6, hidden=True)
+
+        def shown(locked):
+            return PostView(body=BODY + ' <b>', gif_url=None, locked=locked,
+                            sponsored_by=None)
+
+        self.assertIn(anchor(6, 1, 'https://example.com/first'),
+                      str(linkify_of(shown(False), visible)))
+        for view, post in ((shown(True), visible), (shown(False), hidden)):
+            rendered = str(linkify_of(view, post))
+            self.assertNotIn('<a', rendered)
+            self.assertIn('https://example.com/first', rendered)
+            self.assertTrue(rendered.endswith('&lt;b&gt;'))
+
+
+class DayCutTests(unittest.TestCase):
+    """One helper cuts a day, for the event that marks it and for the rollup
+    that reads it."""
+    NEW_YORK = 'America/New_York'
+    HAVANA = 'America/Havana'
+
+    @staticmethod
+    def utc(zone_name, local, is_dst):
+        return pytz.timezone(zone_name).localize(
+            local, is_dst=is_dst).astimezone(pytz.utc).replace(tzinfo=None)
+
+    def test_a_day_that_loses_an_hour_lasts_23_hours(self):
+        start, end = events.day_bounds(date(2026, 3, 8), self.NEW_YORK)
+        self.assertEqual((start, end),
+                         (datetime(2026, 3, 8, 5), datetime(2026, 3, 9, 4)))
+        self.assertEqual(end - start, timedelta(hours=23))
+
+    def test_a_day_that_gains_an_hour_lasts_25_hours(self):
+        start, end = events.day_bounds(date(2026, 11, 1), self.NEW_YORK)
+        self.assertEqual((start, end),
+                         (datetime(2026, 11, 1, 4), datetime(2026, 11, 2, 5)))
+        self.assertEqual(end - start, timedelta(hours=25))
+
+    def test_a_midnight_that_happens_twice_starts_the_day_at_the_first(self):
+        midnight = datetime(2026, 11, 1)
+        first = self.utc(self.HAVANA, midnight, True)
+        second = self.utc(self.HAVANA, midnight, False)
+        # Havana turns its clocks back at midnight: 00:00 comes twice
+        self.assertEqual(second - first, timedelta(hours=1))
+        start, end = events.day_bounds(date(2026, 11, 1), self.HAVANA)
+        self.assertEqual(start, first)
+        self.assertEqual(end - start, timedelta(hours=25))
+        self.assertEqual(
+            events.day_bounds(date(2026, 10, 31), self.HAVANA)[1], start)
+        half = timedelta(minutes=30)
+        for moment in (first, first + half, second, second + half,
+                       end - timedelta(seconds=1)):
+            self.assertEqual(events.local_day(moment, self.HAVANA),
+                             date(2026, 11, 1), moment)
+        self.assertEqual(
+            events.local_day(first - timedelta(seconds=1), self.HAVANA),
+            date(2026, 10, 31))
+        self.assertEqual(events.local_day(end, self.HAVANA),
+                         date(2026, 11, 2))
+
+    def test_a_midnight_that_never_happens_starts_the_day_after_the_gap(self):
+        start, end = events.day_bounds(date(2026, 3, 8), self.HAVANA)
+        self.assertEqual(start, datetime(2026, 3, 8, 5))
+        self.assertEqual(end - start, timedelta(hours=23))
+        self.assertEqual(
+            events.day_bounds(date(2026, 3, 7), self.HAVANA)[1], start)
+        before = start - timedelta(seconds=1)
+        self.assertEqual(events.local_day(before, self.HAVANA),
+                         date(2026, 3, 7))
+        self.assertEqual(events.local_day(start, self.HAVANA),
+                         date(2026, 3, 8))
+
+    def test_every_moment_lies_in_the_day_that_local_day_names(self):
+        for zone_name, first in ((self.NEW_YORK, date(2026, 3, 6)),
+                                 (self.NEW_YORK, date(2026, 10, 30)),
+                                 (self.HAVANA, date(2026, 3, 6)),
+                                 (self.HAVANA, date(2026, 10, 30)),
+                                 ('Asia/Tokyo', date(2026, 12, 5))):
+            moment = events.day_start(first, zone_name)
+            stop = events.day_start(first + timedelta(days=5), zone_name)
+            while moment < stop:
+                day = events.local_day(moment, zone_name)
+                lower, upper = events.day_bounds(day, zone_name)
+                self.assertTrue(lower <= moment < upper, (zone_name, moment))
+                moment += timedelta(minutes=30)
+
+    def test_the_rollup_cuts_its_days_with_the_same_helper(self):
+        self.assertIs(rollup.day_bounds, events.day_bounds)
 
 
 class ModelCase(unittest.TestCase):
@@ -111,6 +316,40 @@ class ModelCase(unittest.TestCase):
         events.mark_dirty([((creator or self.bob).id, day)], NOW)
         db.session.commit()
 
+    def statements(self, call):
+        """The SQL statements `call()` sends to the database."""
+        seen = []
+
+        def record(conn, cursor, statement, *rest):
+            seen.append(statement)
+
+        sa.event.listen(db.engine, 'before_cursor_execute', record)
+        try:
+            call()
+        finally:
+            sa.event.remove(db.engine, 'before_cursor_execute', record)
+        return seen
+
+    @contextlib.contextmanager
+    def transactions(self):
+        """Count the commits and rollbacks of the whole transaction that the
+        block makes."""
+        seen = {'commit': 0, 'rollback': 0}
+
+        def counter(name):
+            def count(conn):
+                seen[name] += 1
+            return count
+
+        listeners = {name: counter(name) for name in seen}
+        for name, count in listeners.items():
+            sa.event.listen(db.engine, name, count)
+        try:
+            yield seen
+        finally:
+            for name, count in listeners.items():
+                sa.event.remove(db.engine, name, count)
+
 
 class RecordEventTests(ModelCase):
     def test_a_post_view_is_recorded_once_per_viewer_post_and_hour(self):
@@ -148,6 +387,48 @@ class RecordEventTests(ModelCase):
         self.record('like', DAY_TWO, self.second, self.alice)
         self.record('like', DAY_TWO, self.first, self.carol)
         self.assertEqual(self.kinds(), ['like'] * 3)
+
+    def test_a_link_click_is_recorded_once_per_actor_post_link_and_hour(self):
+        at = datetime(2026, 12, 6, 12, 10)
+
+        def click(minutes, post, n, actor):
+            return events.record_event(
+                'link_click', self.bob.id, post_id=post.id,
+                actor_id=actor.id, occurred_at=at + timedelta(minutes=minutes),
+                link_number=n)
+
+        self.assertIsNotNone(click(0, self.first, 1, self.alice))
+        self.assertIsNone(click(40, self.first, 1, self.alice))
+        self.assertEqual(len(db.session.scalars(
+            sa.select(RollupDirty)).all()), 1)
+        for other in (click(40, self.first, 2, self.alice),
+                      click(40, self.second, 1, self.alice),
+                      click(40, self.first, 1, self.carol),
+                      click(50, self.first, 1, self.alice)):
+            self.assertIsNotNone(other)
+        db.session.commit()
+        self.assertEqual(self.kinds(), ['link_click'] * 5)
+        key = db.session.scalar(sa.select(AnalyticsEvent.dedupe_key).where(
+            AnalyticsEvent.occurred_at == at))
+        self.assertEqual(key, 'link_click:%d:%d:1:2026120612' % (
+            self.alice.id, self.first.id))
+
+    def test_a_click_that_does_not_name_its_link_is_counted_every_time(self):
+        self.record('link_click', DAY_ONE, self.first, self.alice)
+        self.record('link_click', DAY_ONE, self.first, self.alice)
+        self.assertEqual(self.kinds(), ['link_click'] * 2)
+
+    def test_a_visitor_who_is_not_signed_in_is_recorded_nowhere(self):
+        for kind in ('post_view', 'profile_visit', 'link_click', 'like'):
+            self.assertIsNone(self.record(kind, DAY_ONE, self.first))
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(self.dirty(), [])
+
+    def test_a_visitor_who_is_not_signed_in_costs_no_query(self):
+        items = [(kind, self.bob.id, self.first.id, None, DAY_ONE)
+                 for kind in ('post_view', 'profile_visit', 'like')]
+        self.assertEqual(self.statements(
+            lambda: events.record_events(items)), [])
 
     def test_the_other_kinds_are_recorded_every_time(self):
         for kind in ('link_click', 'follow', 'unfollow', 'tip',
@@ -289,6 +570,81 @@ class RecordEventTests(ModelCase):
         self.assertEqual(self.kinds(), [])
 
 
+class GuardTests(ModelCase):
+    """A like or a follow never fails because of analytics: its own commit is
+    the only one, whatever the database says about the event."""
+
+    def fail_in(self, error, where='record_events'):
+        """Make `where`, a function of app.analytics.events that the hook
+        calls, raise `error`."""
+        return mock.patch('app.analytics.events.' + where, side_effect=error)
+
+    def test_a_like_is_saved_when_recording_it_fails_with_a_database_error(
+            self):
+        for fail, post in zip(REAL_ERRORS, (self.first, self.second)):
+            self.carol.about_me = 'pending %s' % fail.__name__
+            with self.fail_in(fail, 'known_keys'), \
+                    self.transactions() as seen:
+                self.assertEqual(like_post(self.alice, post), 1)
+            self.assertEqual(seen, {'commit': 1, 'rollback': 0},
+                             fail.__name__)
+            db.session.expire_all()
+            self.assertIsNotNone(
+                db.session.get(PostLike, (self.alice.id, post.id)))
+            self.assertEqual(self.carol.about_me,
+                             'pending %s' % fail.__name__)
+            self.assertEqual(self.kinds(), [])
+            self.assertEqual(self.dirty(), [])
+
+    def test_a_follow_is_saved_when_recording_it_fails(self):
+        for fail in REAL_ERRORS:
+            with self.fail_in(fail), self.transactions() as seen:
+                self.alice.follow(self.bob)
+                db.session.commit()
+            self.assertEqual(seen, {'commit': 1, 'rollback': 0},
+                             fail.__name__)
+            self.assertTrue(self.alice.is_following(self.bob))
+            with self.fail_in(fail), self.transactions() as seen:
+                self.alice.unfollow(self.bob)
+                db.session.commit()
+            self.assertEqual(seen, {'commit': 1, 'rollback': 0},
+                             fail.__name__)
+            self.assertFalse(self.alice.is_following(self.bob))
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(self.dirty(), [])
+
+    def test_the_guard_never_commits_or_rolls_back_the_caller(self):
+        self.carol.about_me = 'pending'
+        with self.fail_in(raise_integrity_error), self.transactions() as seen:
+            hooks.record_staged('follow', self.bob.id, actor_id=self.alice.id)
+        self.assertEqual(seen, {'commit': 0, 'rollback': 0})
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.carol.about_me, 'pending')
+
+    def test_only_the_exception_class_is_logged(self):
+        with self.fail_in(raise_operational_error), self.assertLogs(
+                self.app.logger, 'WARNING') as logged:
+            hooks.record_staged('follow', self.bob.id, actor_id=self.alice.id)
+        self.assertEqual(logged.output, [
+            'WARNING:%s:analytics event not stored: OperationalError'
+            % self.app.logger.name])
+
+    def test_a_failure_of_the_callers_own_row_is_not_hidden(self):
+        db.session.add(User(username='bob', email='other@example.com'))
+        with self.assertRaises(sa.exc.IntegrityError):
+            hooks.record_staged('follow', self.bob.id, actor_id=self.alice.id)
+        db.session.rollback()
+
+    def test_the_event_is_stored_with_the_follow_when_nothing_fails(self):
+        self.alice.follow(self.bob)
+        db.session.commit()
+        self.assertEqual(self.kinds(), ['follow'])
+        self.alice.unfollow(self.bob)
+        db.session.commit()
+        self.assertEqual(self.kinds(), ['follow', 'unfollow'])
+
+
 class RollupTests(ModelCase):
     def run_rollup(self, now=NOW):
         return rollup.rollup_job(now)
@@ -405,6 +761,54 @@ class RollupTests(ModelCase):
         self.assertEqual(self.day(date(2026, 12, 6)).post_views, 1)
         self.assertEqual(self.day(date(2026, 12, 7)).post_views, 2)
 
+    def test_a_repeated_midnight_hour_belongs_to_one_day(self):
+        self.bob.timezone = 'America/Havana'
+        db.session.commit()
+        moments = (
+            DayCutTests.utc('America/Havana', datetime(2026, 10, 31, 23, 30),
+                            False),
+            DayCutTests.utc('America/Havana', datetime(2026, 11, 1, 0, 30),
+                            True),
+            DayCutTests.utc('America/Havana', datetime(2026, 11, 1, 0, 30),
+                            False),
+            DayCutTests.utc('America/Havana', datetime(2026, 11, 2, 0, 30),
+                            False))
+        for moment in moments:
+            self.record('post_view', moment, self.first, self.alice)
+        days = [date(2026, 10, 31), date(2026, 11, 1), date(2026, 11, 2)]
+        self.assertEqual(sorted(self.dirty()),
+                         [(self.bob.id, day) for day in days])
+        self.assertEqual(self.run_rollup(), {
+            'changed': 3, 'unchanged': 0, 'frozen': 0, 'skipped': 0})
+        self.assertEqual([self.day(day).post_views for day in days],
+                         [1, 2, 1])
+
+    def test_a_day_that_loses_an_hour_holds_the_events_of_its_23_hours(self):
+        self.bob.timezone = 'America/New_York'
+        db.session.commit()
+        for moment in (datetime(2026, 3, 8, 4, 59), datetime(2026, 3, 8, 5),
+                       datetime(2026, 3, 9, 3, 59), datetime(2026, 3, 9, 4)):
+            self.record('post_view', moment, self.first, self.alice)
+        self.run_rollup(datetime(2026, 3, 20))
+        self.assertEqual(
+            [self.day(date(2026, 3, day)).post_views for day in (7, 8, 9)],
+            [1, 2, 1])
+
+    def test_a_changed_zone_applies_when_an_old_day_is_recomputed(self):
+        self.record('post_view', datetime(2026, 12, 6, 14, 30), self.first,
+                    self.alice)
+        self.record('post_view', datetime(2026, 12, 6, 15, 30), self.first,
+                    self.carol)
+        self.run_rollup()
+        self.assertEqual(self.day(date(2026, 12, 6)).post_views, 2)
+        self.bob.timezone = 'Asia/Tokyo'
+        db.session.commit()
+        self.assertEqual(self.run_rollup(NOW + timedelta(hours=1)), NOTHING)
+        self.assertEqual(self.day(date(2026, 12, 6)).post_views, 2)
+        self.mark(date(2026, 12, 6))
+        self.run_rollup(NOW + timedelta(hours=2))
+        self.assertEqual(self.day(date(2026, 12, 6)).post_views, 1)
+
     def test_a_creator_s_days_do_not_mix_with_another_creator_s(self):
         other = self.add_post(self.carol, 'carol post')
         self.record('post_view', DAY_ONE, self.first, self.alice)
@@ -492,6 +896,27 @@ class PurgeTests(ModelCase):
         self.assertEqual((rows_of(RollupDay), rows_of(RollupPostDay)), before)
         self.assertEqual(analytics_jobs.purge_job(NOW), {'deleted': 0})
 
+    def test_the_purge_leaves_the_dirty_markers_to_the_rollup(self):
+        self.record('follow', NOW - timedelta(days=100), actor=self.alice)
+        self.record('follow', NOW - timedelta(days=1), actor=self.alice)
+        before = rows_of(RollupDirty)
+        self.assertEqual(len(before), 2)
+        self.assertEqual(analytics_jobs.purge_job(NOW), {'deleted': 1})
+        self.assertEqual(rows_of(RollupDirty), before)
+        self.assertEqual(rollup.rollup_job(NOW), {
+            'changed': 1, 'unchanged': 0, 'frozen': 1, 'skipped': 0})
+        self.assertEqual(rows_of(RollupDirty), [])
+
+    def test_a_like_redone_after_the_purge_is_a_second_like_event(self):
+        self.assertIsNotNone(self.record(
+            'like', NOW - timedelta(days=100), self.first, self.alice))
+        self.assertIsNone(self.record(
+            'like', NOW - timedelta(days=5), self.first, self.alice))
+        self.assertEqual(analytics_jobs.purge_job(NOW), {'deleted': 1})
+        self.assertIsNotNone(self.record(
+            'like', NOW - timedelta(days=5), self.first, self.alice))
+        self.assertEqual(self.kinds(), ['like'])
+
     def test_an_event_exactly_90_days_old_is_kept(self):
         self.record('follow', NOW - timedelta(days=90), actor=self.alice)
         self.record('follow', NOW - timedelta(days=90, seconds=1),
@@ -559,6 +984,34 @@ class WebCase(unittest.TestCase):
                           AnalyticsEvent.actor_id)
                 .where(AnalyticsEvent.kind == kind)))
 
+    def dirty_count(self):
+        with self.app.app_context():
+            return len(db.session.scalars(sa.select(RollupDirty)).all())
+
+    def clean_analytics(self):
+        with self.app.app_context():
+            db.session.execute(sa.delete(AnalyticsEvent))
+            self.clean_analytics_markers()
+
+    def clean_analytics_markers(self):
+        with self.app.app_context():
+            db.session.execute(sa.delete(RollupDirty))
+            db.session.commit()
+
+    def page(self, path, client=None):
+        response = (client or self.client).get(path)
+        self.assertEqual(response.status_code, 200, path)
+        return response.get_data(as_text=True)
+
+    @contextlib.contextmanager
+    def fixed_clock(self, moment=NOW):
+        """The analytics read `moment` as the time of now, so that no test
+        straddles an hour."""
+        with mock.patch('app.analytics.events.utcnow', return_value=moment), \
+                mock.patch('app.analytics.hooks.utcnow',
+                           return_value=moment):
+            yield
+
 
 class RenderHookTests(WebCase):
     def test_a_listing_records_each_post_the_viewer_reads(self):
@@ -584,29 +1037,37 @@ class RenderHookTests(WebCase):
             self.assertEqual(len(db.session.scalars(
                 sa.select(RollupDirty)).all()), 1)
 
-    def test_a_listing_costs_the_same_queries_for_one_post_or_many(self):
-        def analytics_statements():
+    def test_the_hook_adds_the_same_statements_for_one_post_or_many(self):
+        def page_statements(hooked):
+            """Every statement the page sends, whatever it touches."""
+            self.clean_analytics()
             seen = []
 
             def record(conn, cursor, statement, *rest):
-                if 'analytics_event' in statement \
-                        or 'rollup_dirty' in statement:
-                    seen.append(statement)
+                seen.append(statement)
 
             with self.app.app_context():
                 engine = db.engine
             sa.event.listen(engine, 'before_cursor_execute', record)
             try:
-                self.client.get('/explore')
+                with contextlib.nullcontext() if hooked else mock.patch(
+                        'app.analytics.hooks.queue'):
+                    self.client.get('/explore')
             finally:
                 sa.event.remove(engine, 'before_cursor_execute', record)
             return len(seen)
 
+        def added():
+            unhooked = page_statements(False)
+            return page_statements(True) - unhooked
+
         self.add_post('first post')
-        one = analytics_statements()
+        added()
+        one = added()
         for n in range(8):
             self.add_post('post %d' % n)
-        self.assertEqual(analytics_statements(), one)
+        self.assertGreater(one, 0)
+        self.assertEqual(added(), one)
         self.assertEqual(len(self.stored('post_view')), 9)
 
     def test_a_locked_post_is_not_a_view(self):
@@ -645,6 +1106,115 @@ class RenderHookTests(WebCase):
         self.assertEqual(len(self.stored('post_view')), 1)
 
 
+    def test_a_real_database_error_never_fails_the_page(self):
+        self.add_post('a post')
+        for fail, name in zip(REAL_ERRORS,
+                              ('OperationalError', 'IntegrityError')):
+            with mock.patch('app.analytics.events.known_keys',
+                            side_effect=fail), \
+                    self.assertLogs(self.app.logger, 'WARNING') as logged:
+                response = self.client.get('/explore')
+            self.assertEqual(response.status_code, 200, fail.__name__)
+            self.assertEqual(self.stored('post_view'), [], fail.__name__)
+            self.assertTrue(any('analytics views not stored: %s' % name
+                                in line for line in logged.output))
+            self.assertFalse(any('no_such_table' in line
+                                 for line in logged.output))
+        self.client.get('/explore')
+        self.assertEqual(len(self.stored('post_view')), 1)
+
+    def test_a_visitor_who_is_not_signed_in_is_not_a_view(self):
+        self.add_post('a post')
+        response = self.app.test_client().get('/explore')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.stored('post_view'), [])
+
+
+class RenderedLinkTests(WebCase):
+    def test_a_post_page_links_each_url_through_out(self):
+        post_id = self.add_post(BODY)
+        page = self.page('/post/%d' % post_id)
+        self.assertIn(
+            'read ' + anchor(post_id, 1, 'https://example.com/first')
+            + ' and (' + anchor(post_id, 2, 'https://example.org/second')
+            + ').</span>', page)
+
+    def test_a_link_on_a_page_is_the_link_out_follows(self):
+        post_id = self.add_post(UNPARSEABLE)
+        links = LINK.findall(self.page('/explore'))
+        self.assertEqual(
+            [(int(shown), int(n), text) for shown, n, text in links],
+            [(post_id, 1, 'https://ok.example/1'),
+             (post_id, 2, 'https://ok.example/2')])
+        with self.fixed_clock():
+            for _, n, text in links:
+                response = self.client.get('/out/%d/%s' % (post_id, n))
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.headers['Location'], text)
+        self.assertEqual(self.stored('link_click'),
+                         [(post_id, self.bob_id, self.alice_id)] * 2)
+
+    def test_every_page_that_shows_a_post_links_it(self):
+        post_id = self.add_post('go to https://example.com/x now')
+        for path in ('/explore', '/user/bob', '/post/%d' % post_id):
+            self.assertIn(anchor(post_id, 1, 'https://example.com/x'),
+                          self.page(path), path)
+
+    def test_the_rest_of_the_text_stays_escaped_on_the_page(self):
+        post_id = self.add_post(
+            '<script>alert(1)</script> https://example.com/a"onmouseover='
+            '"alert(2) <img src=x onerror=alert(3)> https://example.com/b'
+            '<b>bold</b>')
+        page = self.page('/post/%d' % post_id)
+        self.assertNotIn('<script>alert(1)</script>', page)
+        self.assertNotIn('<img src=x', page)
+        self.assertNotIn('<b>bold</b>', page)
+        self.assertNotIn('onmouseover="', page)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt; '
+                      + anchor(post_id, 1, 'https://example.com/a')
+                      + '&#34;onmouseover=&#34;alert(2) &lt;img src=x '
+                      'onerror=alert(3)&gt; '
+                      + anchor(post_id, 2, 'https://example.com/b')
+                      + '&lt;b&gt;bold&lt;/b&gt;', page)
+
+    def test_a_locked_post_shows_no_text_and_no_link(self):
+        post_id = self.add_post(BODY)
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            page = self.page('/post/%d' % post_id)
+        self.assertNotIn('/out/%d/' % post_id, page)
+        self.assertNotIn('example.com/first', page)
+
+    def test_a_hidden_post_read_by_an_admin_has_no_link(self):
+        post_id = self.add_post(BODY, hidden=True)
+        page = self.page('/post/%d' % post_id, self.sign_in('root'))
+        self.assertNotIn('/out/%d/' % post_id, page)
+        self.assertIn('https://example.com/first', page)
+
+    def test_a_post_with_links_costs_the_statements_of_one_without(self):
+        with_links = self.add_post(' '.join(
+            'https://example.com/%d' % n for n in range(6)))
+        plain = self.add_post('six words and not one link')
+
+        def statements(post_id):
+            self.clean_analytics()
+            seen = []
+
+            def record(conn, cursor, statement, *rest):
+                seen.append(statement)
+
+            with self.app.app_context():
+                engine = db.engine
+            sa.event.listen(engine, 'before_cursor_execute', record)
+            try:
+                self.page('/post/%d' % post_id)
+            finally:
+                sa.event.remove(engine, 'before_cursor_execute', record)
+            return len(seen)
+
+        statements(plain)
+        self.assertEqual(statements(with_links), statements(plain))
+
+
 class ProfileHookTests(WebCase):
     def test_opening_a_profile_is_a_visit_once_per_hour(self):
         self.client.get('/user/bob')
@@ -679,6 +1249,36 @@ class LikeHookTests(WebCase):
                          [(post_id, self.bob_id, self.alice_id)])
 
 
+class GuardWebTests(WebCase):
+    def test_a_like_is_saved_when_the_hook_fails_with_a_database_error(self):
+        for fail in REAL_ERRORS:
+            post_id = self.add_post('post for %s' % fail.__name__)
+            with mock.patch('app.analytics.events.known_keys',
+                            side_effect=fail):
+                response = self.client.post('/post/%d/like' % post_id)
+            self.assertEqual(response.status_code, 302, fail.__name__)
+            with self.app.app_context():
+                self.assertIsNotNone(db.session.get(
+                    PostLike, (self.alice_id, post_id)))
+        self.assertEqual(self.stored('like'), [])
+
+    def test_a_follow_is_saved_when_the_hook_fails_with_a_database_error(
+            self):
+        for fail, action in zip(REAL_ERRORS, ('follow', 'unfollow')):
+            if action == 'unfollow':
+                self.client.post('/follow/bob')
+            with mock.patch('app.analytics.events.record_events',
+                            side_effect=fail):
+                response = self.client.post('/%s/bob' % action)
+            self.assertEqual(response.status_code, 302, fail.__name__)
+            with self.app.app_context():
+                alice = db.session.get(User, self.alice_id)
+                bob = db.session.get(User, self.bob_id)
+                self.assertEqual(alice.is_following(bob),
+                                 action == 'follow', action)
+        self.assertEqual(self.stored('unfollow'), [])
+
+
 class OutRouteTests(WebCase):
     def test_it_redirects_to_the_n_th_url_of_the_post(self):
         post_id = self.add_post(BODY)
@@ -688,15 +1288,57 @@ class OutRouteTests(WebCase):
             self.assertEqual(response.status_code, 302)
             self.assertEqual(response.headers['Location'], url)
 
-    def test_every_click_is_a_link_click(self):
+    def test_a_link_is_one_click_per_viewer_and_hour(self):
         post_id = self.add_post(BODY)
-        self.client.get('/out/%d/1' % post_id)
-        self.client.get('/out/%d/2' % post_id)
-        self.assertEqual(self.stored('link_click'), [
-            (post_id, self.bob_id, self.alice_id)] * 2)
-        with self.app.app_context():
-            self.assertEqual(len(db.session.scalars(
-                sa.select(RollupDirty)).all()), 1)
+        click = (post_id, self.bob_id, self.alice_id)
+        with self.fixed_clock():
+            for _ in range(3):
+                self.assertEqual(
+                    self.client.get('/out/%d/1' % post_id).status_code, 302)
+            self.assertEqual(self.stored('link_click'), [click])
+            self.client.get('/out/%d/2' % post_id)
+            self.assertEqual(self.stored('link_click'), [click] * 2)
+            self.assertEqual(self.dirty_count(), 1)
+        with self.fixed_clock(NOW + timedelta(hours=1)):
+            self.client.get('/out/%d/1' % post_id)
+        self.assertEqual(self.stored('link_click'), [click] * 3)
+
+    def test_another_viewer_s_click_is_a_click_of_its_own(self):
+        post_id = self.add_post(BODY)
+        with self.fixed_clock():
+            self.client.get('/out/%d/1' % post_id)
+            self.sign_in('root').get('/out/%d/1' % post_id)
+        self.assertEqual(len(self.stored('link_click')), 2)
+
+    def test_a_repeated_click_marks_no_day(self):
+        post_id = self.add_post(BODY)
+        with self.fixed_clock():
+            self.client.get('/out/%d/1' % post_id)
+            self.clean_analytics_markers()
+            self.client.get('/out/%d/1' % post_id)
+        self.assertEqual(self.dirty_count(), 0)
+
+    def test_a_real_database_error_does_not_stop_the_redirect(self):
+        post_id = self.add_post(BODY)
+        for fail in REAL_ERRORS:
+            with mock.patch('app.analytics.events.known_keys',
+                            side_effect=fail):
+                response = self.client.get('/out/%d/1' % post_id)
+            self.assertEqual(response.status_code, 302, fail.__name__)
+            self.assertEqual(response.headers['Location'],
+                             'https://example.com/first')
+            self.assertEqual(self.stored('link_click'), [], fail.__name__)
+            self.assertEqual(self.dirty_count(), 0)
+
+    def test_a_post_with_a_url_that_does_not_parse_is_not_a_500(self):
+        post_id = self.add_post(UNPARSEABLE)
+        for n, url in ((1, 'https://ok.example/1'),
+                       (2, 'https://ok.example/2')):
+            response = self.client.get('/out/%d/%d' % (post_id, n))
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.headers['Location'], url)
+        self.assertEqual(
+            self.client.get('/out/%d/3' % post_id).status_code, 404)
 
     def test_it_takes_no_address_from_the_request(self):
         post_id = self.add_post(BODY)
@@ -765,6 +1407,26 @@ class HooksTests(unittest.TestCase):
                          moderation_status='visible')
         hooks.post_rendered(post, mock.Mock(id=3), False)
         hooks.profile_opened(mock.Mock(id=1), mock.Mock(id=3))
+
+    def test_a_visitor_who_is_not_signed_in_is_not_queued(self):
+        post = mock.Mock(user_id=1, id=2, hidden=False,
+                         moderation_status='visible')
+        with create_app(TestConfig).test_request_context('/'):
+            hooks.post_rendered(post, AnonymousUserMixin(), False)
+            hooks.profile_opened(mock.Mock(id=1), AnonymousUserMixin())
+            self.assertNotIn(hooks.PENDING, g)
+            hooks.post_rendered(post, mock.Mock(id=3), False)
+            hooks.profile_opened(mock.Mock(id=1), mock.Mock(id=3))
+            self.assertEqual(
+                [item[0] for item in g.get(hooks.PENDING)],
+                ['post_view', 'profile_visit'])
+
+    def test_a_click_of_a_visitor_who_is_not_signed_in_is_not_recorded(self):
+        post = mock.Mock(user_id=1, id=2, hidden=False,
+                         moderation_status='visible')
+        with mock.patch('app.analytics.events.record_event') as record:
+            hooks.link_followed(post, AnonymousUserMixin(), 1)
+        record.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -2,7 +2,8 @@
 
 A rollup is never incremented. Recording an event marks the creator's day
 dirty (rollup_dirty); the job recomputes each dirty day from the raw events
-whose time falls in that day, in the creator's time zone, and writes the
+whose time falls in that day, in the creator's time zone (events.day_bounds,
+the same cut that decides which day an event marks dirty), and writes the
 result into rollup_day (the creator's totals) and rollup_post_day (one row per
 post that had events). A day is written only when its numbers differ from
 what is stored, so running the job again changes nothing, and a late event
@@ -13,12 +14,11 @@ gone, so it is left as it is.
 Replies and reposts have no way to happen yet and count 0. earnings_cents of
 rollup_day is not made from events and is not touched here.
 """
-from datetime import datetime, time, timedelta
-import pytz
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from app import db
-from app.analytics.events import UNCOUNTED_KINDS, as_utc, raw_cutoff
+from app.analytics.events import (
+    UNCOUNTED_KINDS, as_utc, day_bounds, raw_cutoff)
 from app.models import (
     AnalyticsEvent, RollupDay, RollupDirty, RollupPostDay, User)
 from app.moderation import utcnow
@@ -35,19 +35,6 @@ POST_COLUMNS = {
     'post_view': 'views', 'like': 'likes', 'link_click': 'link_clicks',
     'tip': 'tips'}
 ZERO_DAY = {'replies': 0, 'reposts': 0}
-
-
-def day_bounds(day, zone_name):
-    """[start, end) of the calendar day `day` in the zone `zone_name`, as
-    naive UTC datetimes."""
-    zone = pytz.timezone(zone_name)
-
-    def midnight(date):
-        return zone.localize(datetime.combine(date, time.min),
-                             is_dst=False).astimezone(
-            pytz.utc).replace(tzinfo=None)
-
-    return midnight(day), midnight(day + timedelta(days=1))
 
 
 def day_totals(creator_id, start, end):
