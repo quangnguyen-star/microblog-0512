@@ -838,6 +838,30 @@ class ListenerCase(AgentsBase):
         self.assertEqual(self.reload(agent).status, 'paused_auto')
         self.assertEqual(len(self.notices(self.alice)), 1)
 
+    def test_a_commit_without_an_earlier_flush_is_still_checked(self):
+        agent = self.make_agent()
+        post_id = self.bot_post(agent).id
+        reporter_ids = [reporter.id for reporter in self.reporters[:3]]
+        for reporter_id in reporter_ids:
+            db.session.add(Report(
+                post_id=post_id, reporter_id=reporter_id, reason='spam'))
+        self.assertEqual(len(db.session.new), 3)
+        db.session.commit()
+        self.assertEqual(self.reload(agent).status, 'paused_auto')
+        self.assertEqual(len(self.notices(self.alice)), 1)
+
+    def test_a_removal_committed_without_an_earlier_flush_is_checked(self):
+        agent = self.make_agent()
+        post_id = self.bot_post(agent).id
+        moderator_id = self.mod.id
+        db.session.add(Decision(post_id=post_id, moderator_id=moderator_id,
+                                action='remove', reason='spam'))
+        self.assertEqual(len(db.session.new), 1)
+        db.session.commit()
+        agent = self.reload(agent)
+        self.assertEqual(agent.status, 'paused_auto')
+        self.assertEqual(agent.paused_reason, 'removal')
+
     def test_a_moderator_removal_pauses_the_agent(self):
         agent = self.make_agent()
         post = self.bot_post(agent)
@@ -1125,6 +1149,38 @@ class GuardCase(AgentsBase):
             with StatementCounter() as counter:
                 self.assertFalse(request_is_from_bot())
         self.assertEqual(len(counter.statements), 1)
+
+    def test_a_write_through_the_api_looks_the_token_up_once(self):
+        bob_token = self.bob.get_token()
+        db.session.commit()
+        with mock.patch.object(User, 'check_token',
+                               side_effect=User.check_token) as lookup:
+            response = self.app.test_client().post(
+                f'/api/posts/{self.bot_post_id}/report',
+                json={'reason': 'spam'}, headers=self.api(bob_token))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(lookup.call_count, 1)
+
+    def test_every_request_looks_its_own_token_up(self):
+        client = self.app.test_client()
+        url = f'/api/users/{self.alice.id}'
+        with mock.patch.object(User, 'check_token',
+                               side_effect=User.check_token) as lookup:
+            for _ in range(2):
+                response = client.get(url, headers=self.api(self.alice_token))
+                self.assertEqual(response.status_code, 200)
+        self.assertEqual(lookup.call_count, 2)
+
+    def test_a_token_revoked_between_two_requests_is_refused_by_the_second(
+            self):
+        client = self.app.test_client()
+        url = f'/api/users/{self.alice.id}'
+        response = client.get(url, headers=self.api(self.alice_token))
+        self.assertEqual(response.status_code, 200)
+        self.alice.revoke_token()
+        db.session.commit()
+        response = client.get(url, headers=self.api(self.alice_token))
+        self.assertEqual(response.status_code, 401)
 
     def test_nobody_can_sign_in_as_a_bot(self):
         client = self.app.test_client()

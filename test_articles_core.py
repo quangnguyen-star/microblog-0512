@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 from flask_login import AnonymousUserMixin
 import sqlalchemy as sa
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm.attributes import set_committed_value
 from app import create_app, db, holidays
 from app.articles import ArticleError, publish, seo, service
@@ -33,6 +34,23 @@ class TestConfig(Config):
 
 def future():
     return utcnow() + timedelta(days=2)
+
+
+def lookup_only_before_the_commit(real):
+    """A stand-in for service.companion_of that works the first time and then
+    fails like a lost database connection: a publish makes one lookup, before
+    its commit, so a second one is a lookup after the publish was saved."""
+    lookups = []
+
+    def lookup(article):
+        if lookups:
+            raise OperationalError(
+                'SELECT post', {}, Exception('connection lost'))
+        lookups.append(article.id)
+        return real(article)
+
+    lookup.lookups = lookups
+    return lookup
 
 
 class ArticleCase(unittest.TestCase):
@@ -1098,6 +1116,15 @@ class JobTests(ArticleCase):
         self.assertEqual(second.status, 'published')
         self.assertEqual(first.status, 'scheduled')
 
+    def test_a_lookup_failing_after_the_commit_does_not_fail_the_job(self):
+        article = self.due()
+        lookup = lookup_only_before_the_commit(service.companion_of)
+        with mock.patch('app.articles.service.companion_of',
+                        side_effect=lookup):
+            self.assertEqual(self.run_job(), self.counts(published=1))
+        self.assertEqual(lookup.lookups, [article.id])
+        self.assertEqual(article.status, 'published')
+
     def test_a_link_whose_domain_was_removed_is_not_published(self):
         article = self.due(cta={'label': 'Go', 'url': 'https://example.com/x'})
         db.session.execute(sa.delete(CtaDomain))
@@ -1246,6 +1273,16 @@ class HolidayShiftTests(ArticleCase):
         self.assertEqual(result['published'], 1)
         self.assertEqual(article.status, 'published')
 
+    def test_a_seventh_day_on_a_weekend_that_is_no_holiday_is_kept(self):
+        article = self.due(when=datetime(2026, 3, 15, 9, 0))
+        with self.holidays(*(date(2026, 3, day) for day in range(15, 21))):
+            self.run_job(datetime(2026, 3, 15, 12))
+            self.assertEqual(self.scheduled_for(article),
+                             datetime(2026, 3, 22, 9, 0))
+            self.assertEqual(
+                self.run_job(datetime(2026, 3, 22, 12))['published'], 1)
+        self.assertEqual(article.status, 'published')
+
     def test_the_search_stops_after_seven_days(self):
         article = self.due(when=datetime(2026, 3, 9, 9, 0))
         every_day = mock.patch('app.articles.publish.holiday_on',
@@ -1332,6 +1369,31 @@ class SearchIndexTests(ArticleCase):
         return [call.kwargs['document']
                 for call in self.app.elasticsearch.index.call_args_list
                 if call.kwargs['id'] == post.id]
+
+    def test_a_lookup_failing_after_the_commit_does_not_fail_the_publish(self):
+        article = self.draft()
+        lookup = lookup_only_before_the_commit(service.companion_of)
+        with mock.patch('app.articles.service.companion_of',
+                        side_effect=lookup):
+            service.publish_article(self.author, article)
+        self.assertEqual(lookup.lookups, [article.id])
+        self.assertEqual(article.status, 'published')
+        self.assertEqual(self.indexed(self.companion(article))[-1],
+                         {'body': 'My first article', 'hidden': False})
+
+    def test_a_companion_that_cannot_be_loaded_is_logged_not_raised(self):
+        class Unloadable:
+            __tablename__ = 'post'
+
+            @property
+            def id(self):
+                raise OperationalError(
+                    'SELECT post', {}, Exception('connection lost'))
+
+        with self.assertLogs(self.app.logger, 'WARNING') as logs:
+            service.reindex_companion(Unloadable())
+        self.assertIn('OperationalError', logs.output[0])
+        self.app.elasticsearch.index.assert_not_called()
 
     def test_the_companion_of_a_published_article_is_indexed(self):
         article = self.draft(title='Findable title')

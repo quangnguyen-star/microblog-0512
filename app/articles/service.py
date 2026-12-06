@@ -427,15 +427,20 @@ def reindex_companion(companion):
     is still pending when the session commits, and the companion has been
     flushed by then, so without this a new post is never indexed, an edited
     title keeps its old text and a post hidden or shown again keeps its old
-    hidden flag. The change is already saved, so a search outage is logged
-    and not raised."""
+    hidden flag. The change is already saved, so a search outage, or a
+    database error loading the post, is logged and not raised."""
     if companion is None:
         return
+    post_id = None
     try:
+        # The commit expired the instance, so this first read loads it; a
+        # database error there is logged like a search outage, and the log
+        # line does not read the instance again.
+        post_id = companion.id
         search.add_to_index(companion.__tablename__, companion)
     except Exception as error:
         current_app.logger.warning(
-            'Search index update for post %s failed: %s', companion.id,
+            'Search index update for post %s failed: %s', post_id,
             type(error).__name__)
 
 
@@ -460,7 +465,10 @@ def restore_companion(article, companion):
 def finish_publish(article, actor, **detail):
     """Everything a publish does once the article's status is published:
     the companion post (made on the first publish, brought back after that),
-    its tags, the revision and the audit row. The caller commits."""
+    its tags, the revision and the audit row. The caller commits, and sends
+    the companion this returns to reindex_companion afterwards: it is read
+    here, before the commit, so a database error after the publish was saved
+    cannot fail the publish."""
     companion = companion_of(article)
     if companion is None:
         companion = Post(body=article.title, user_id=article.author_id,
@@ -477,6 +485,7 @@ def finish_publish(article, actor, **detail):
     snapshot(article)
     AuditLog.record(actor, 'article_published', post=companion,
                     target=article, slug=article.slug, **detail)
+    return companion
 
 
 # Moves
@@ -672,9 +681,9 @@ def publish_article(author, article):
     ensure_complete(article)
     move_to(article, 'published', scheduled_for=None,
             published_at=article.published_at or utcnow())
-    finish_publish(article, author)
+    companion = finish_publish(article, author)
     db.session.commit()
-    reindex_companion(companion_of(article))
+    reindex_companion(companion)
     return article
 
 

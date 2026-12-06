@@ -8,8 +8,8 @@ agent posts only through its owner's approval of a draft.
 """
 from flask import abort, request
 from flask_login import current_user
+from app.api.auth import token_user
 from app.main import bp
-from app.models import User
 
 SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
 
@@ -29,13 +29,14 @@ def request_is_from_bot():
     user, which the web reads, and the bearer token, which is all the API
     reads. A person's session cookie sent with a bot's token is still a bot's
     request, because the API acts as the bot. The token is looked up the way
-    token_auth does, so an unknown or expired one is nobody's."""
+    token_auth does and the answer is shared with it, so an unknown or expired
+    one is nobody's and a write costs one query between the two."""
     if current_user.is_authenticated and current_user.is_bot:
         return True
     token = bearer_token()
     if token is None:
         return False
-    user = User.check_token(token)
+    user = token_user(token)
     return user is not None and bool(user.is_bot)
 
 

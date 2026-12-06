@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from app import db
 from app.articles import ArticleError
 from app.articles.service import (
-    companion_of, finish_publish, publish_article, reindex_companion,
-    schedule_article, unpublish_article, unschedule_article, validate_cta)
+    finish_publish, publish_article, reindex_companion, schedule_article,
+    unpublish_article, unschedule_article, validate_cta)
 from app.holidays import holiday_on
 from app.models import Article, AuditLog, Notice, User
 from app.moderation import utcnow
@@ -45,9 +45,12 @@ def next_working_day(day, country):
     holiday, so the date stays.
 
     When none of the HOLIDAY_HOPS days is a working day, the date is the
-    last one looked at, the 7th day after `day`, even if that is still a
-    holiday (or a weekend). It is not checked again here: the next run of
-    the job finds the article due on that day and shifts it again."""
+    last one looked at, the 7th day after `day`. That day is not checked
+    again here, and what happens to it depends on what it is. A holiday is
+    shifted again: the next run of the job finds the article due on that day
+    and moves it on. A weekend that is not a holiday is not shifted: only a
+    holiday moves an article, so the article is published on that weekend
+    day."""
     for _ in range(HOLIDAY_HOPS):
         day += timedelta(days=1)
         if day.weekday() < 5 and holiday_on(day, country) is None:
@@ -90,7 +93,12 @@ def claim(article, now, **values):
 
 def return_to_draft(article, author, now, reason, **data):
     """Take a due article back to draft with the notice and the audit row,
-    and say 'returned'. `reason` goes into both; `data` into the notice."""
+    and say 'returned'. `reason` goes into both; `data` into the notice.
+
+    The reason is a code: posting_blocked (with `until` in the notice),
+    empty_body or cta_not_allowed. The inbox line stays generic ("Your
+    article was returned to draft"), so the card on the author's web page
+    renders the reason from the notice data to say why."""
     if not claim(article, now, status='draft', scheduled_for=None):
         return None
     Notice.send(author, 'article_returned_to_draft', article_id=article.id,
@@ -126,9 +134,9 @@ def publish_due(article, author, now):
     if not claim(article, now, status='published', scheduled_for=None,
                  published_at=article.published_at or now):
         return None
-    finish_publish(article, author, source='schedule')
+    companion = finish_publish(article, author, source='schedule')
     db.session.commit()
-    reindex_companion(companion_of(article))
+    reindex_companion(companion)
     return 'published'
 
 

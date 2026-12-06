@@ -5,10 +5,12 @@ written; every edit stores the version it replaces in post_edit, so the history
 is the stored rows followed by the post as it stands. Nothing here uses request
 or current_user, and messages use lazy_gettext.
 
-edit_post locks the post row first and judges the fresh row, not the instance
-it was handed: the previous version, the window and the hidden check all
-depend on what is stored now, and store_translation takes the same lock before
-it caches a translation.
+edit_post checks the author, then locks the post row and judges the fresh
+row, not the instance it was handed: the previous version, the window and the
+hidden check all depend on what is stored now, and store_translation takes the
+same lock before it caches a translation. The lock is FOR NO KEY UPDATE, which
+serialises the two and still lets the foreign key checks of the inserts into
+post_tag, post_edit, likes and reports through.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,9 +19,10 @@ from flask_babel import lazy_gettext as _l
 from langdetect import detect, LangDetectException
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import ObjectDeletedError
 from app import db
 from app.feed.serialize import iso_z
-from app.models import AuditLog, PostEdit, PostTranslation
+from app.models import AuditLog, Post, PostEdit, PostTranslation
 from app.moderation import utcnow
 from app.posts_ext import PostExtError, refuse_nul, require_visible
 from app.posts_ext.warnings import CONTENT_WARNING_MAX
@@ -95,14 +98,42 @@ def last_version(post_id):
         .where(PostEdit.post_id == post_id)) or 0
 
 
+def author_id_of(post):
+    """The id of the post's author, read from the instance, so it can be
+    checked before the row is locked: a post never changes hands. An expired
+    instance whose row is gone is a 404."""
+    try:
+        return post.user_id
+    except ObjectDeletedError:
+        raise PostExtError(404, _l('Post not found.')) from None
+
+
 def lock_post(post):
     """Reload the post from the database and hold its row lock until the
     commit or rollback, so two edits of one post run one after the other and
-    each starts from what the other left."""
-    try:
-        db.session.refresh(post, with_for_update=True)
-    except sa.exc.InvalidRequestError:
-        raise PostExtError(404, _l('Post not found.')) from None
+    each starts from what the other left. The lock is FOR NO KEY UPDATE, so
+    it does not block the foreign key checks of other inserts. A post whose
+    row is gone is a 404; a broken session is not hidden behind one."""
+    locked = db.session.execute(
+        sa.select(Post).where(Post.id == post.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)).scalar_one_or_none()
+    if locked is None:
+        raise PostExtError(404, _l('Post not found.'))
+
+
+def admin_set_warning(post):
+    """Whether the warning on the post is one an admin put there: the latest
+    change an admin made to it was to add one. An admin who is the post's own
+    author does not count, since that warning is the author's."""
+    latest = db.session.execute(
+        sa.select(AuditLog.action, AuditLog.actor_id)
+        .where(AuditLog.post_id == post.id, AuditLog.action.in_(
+            ('content_warning_added', 'content_warning_removed')))
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(1)).first()
+    return (latest is not None and latest.action == 'content_warning_added'
+            and latest.actor_id != post.user_id)
 
 
 def edit_post(user, post, body, content_warning, now=None):
@@ -118,24 +149,42 @@ def edit_post(user, post, body, content_warning, now=None):
     detects the language again, which depend on the body alone; the tag
     listener re-tags the post on the flush.
 
-    The post row is locked from the first line, and a refusal leaves the lock
-    to the caller's session end.
+    A content_warning of None means "unchanged" when an admin put the warning
+    on the post (set_content_warning; see admin_set_warning): an author's
+    edit cannot drop it without a word, so an API client that leaves the field
+    out keeps it. Only an explicit blank string removes it, and that version
+    of the warning stays in the post's history. For a warning the author
+    wrote, None is a blank one and removes it.
+
+    The author is checked on the instance before anything is locked, so only
+    the author ever holds the post row's lock (FOR NO KEY UPDATE). Every
+    refusal rolls the session back, which releases it, and so does an edit
+    that changes nothing, which commits.
     """
     now = naive_utc(now) if now else utcnow()
-    lock_post(post)
-    if post.user_id != user.id:
-        raise PostExtError(403, _l('You can only edit your own posts.'))
-    if post.hidden or post.moderation_status == 'removed':
-        raise PostExtError(409, _l('This post can no longer be edited.'))
-    if post.article_id is not None:
-        raise PostExtError(409, _l('Edit the article instead.'))
-    if now > naive_utc(post.timestamp) + EDIT_WINDOW:
-        raise PostExtError(
-            409, _l('A post can only be edited within 30 minutes.'))
-    body = clean_body(body)
-    warning = clean_content_warning(content_warning)
+    try:
+        if author_id_of(post) != user.id:
+            raise PostExtError(403, _l('You can only edit your own posts.'))
+        lock_post(post)
+        if post.hidden or post.moderation_status == 'removed':
+            raise PostExtError(409, _l('This post can no longer be edited.'))
+        if post.article_id is not None:
+            raise PostExtError(409, _l('Edit the article instead.'))
+        if now > naive_utc(post.timestamp) + EDIT_WINDOW:
+            raise PostExtError(
+                409, _l('A post can only be edited within 30 minutes.'))
+        body = clean_body(body)
+        if (content_warning is None and post.content_warning is not None
+                and admin_set_warning(post)):
+            warning = post.content_warning
+        else:
+            warning = clean_content_warning(content_warning)
+    except PostExtError:
+        db.session.rollback()
+        raise
     body_changed = body != post.body
     if not body_changed and warning == post.content_warning:
+        db.session.commit()
         return post
     version = last_version(post.id) + 1
     language = detect_language(body) if body_changed else None
@@ -167,8 +216,10 @@ def edit_post(user, post, body, content_warning, now=None):
 def post_history(post):
     """Every version of the post as PostVersion, oldest first, the version the
     post shows now last. A post hidden for everyone or announcing an
-    unpublished article has no history to show: 404."""
-    require_visible(post.id)
+    unpublished article has no history to show: 404. The current version is
+    read from the database, not from `post`, so a stale instance cannot show
+    the previous version twice and leave the newest out."""
+    shown = require_visible(post.id)
     rows = db.session.scalars(
         sa.select(PostEdit).where(PostEdit.post_id == post.id)
         .order_by(PostEdit.version)).all()
@@ -178,6 +229,6 @@ def post_history(post):
         for row in rows]
     current = rows[-1].version + 1 if rows else 1
     versions.append(PostVersion(
-        current, post.body, post.content_warning,
-        naive_utc(post.edited_at or post.timestamp), True))
+        current, shown.body, shown.content_warning,
+        naive_utc(shown.edited_at or shown.timestamp), True))
     return versions

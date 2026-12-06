@@ -11,13 +11,16 @@ class PostExtError(ServiceError):
 
 
 def require_visible(post_id):
-    """The body and language of the post, read from the database now, or a 404
-    when the post is hidden for everyone (admins included, as in every new
-    listing), is the companion of an article that is not published, or is gone.
-    Read it before spending anything on the post's behalf: a stale instance
-    cannot tell a post that was hidden after it was loaded."""
+    """The post as the database has it now, as a row of body, language,
+    content_warning, edited_at and timestamp, or a 404 when the post is hidden
+    for everyone (admins included, as in every new listing), is the companion
+    of an article that is not published, or is gone. Read it before spending
+    anything on the post's behalf, and show what it returns rather than the
+    instance: a stale instance cannot tell a post that was hidden or edited
+    after it was loaded."""
     shown = db.session.execute(
-        sa.select(Post.body, Post.language)
+        sa.select(Post.body, Post.language, Post.content_warning,
+                  Post.edited_at, Post.timestamp)
         .where(Post.id == post_id, *feed_filter(None))).first()
     if shown is None:
         raise PostExtError(404, _l('Post not found.'))
