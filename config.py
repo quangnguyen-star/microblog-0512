@@ -82,6 +82,8 @@ class Config:
         os.environ.get('ANALYTICS_EXPORTS_JOB_SECONDS') or 60)
     ANALYTICS_INSIGHTS_JOB_SECONDS = int(
         os.environ.get('ANALYTICS_INSIGHTS_JOB_SECONDS') or 3600)
+    ARTICLE_TRUST_PROXY = (os.environ.get('ARTICLE_TRUST_PROXY') or ''
+                           ).strip().lower() in ON_VALUES
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     POSTS_PER_PAGE = 25
 
