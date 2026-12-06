@@ -14,9 +14,11 @@ from app.moderation import ModerationError
 from app.moderation.appeals import can_review, decide_appeal, \
     reviewable_appeals
 from app.moderation.decisions import decide_reports
+from app.moderation.highlight import highlight_segments
 from app.moderation.reports import queue_rows
-from app.moderation.rules import DECISION_ACTIONS, REASON_LABELS, \
-    REPORT_NOTE_MAX, REPORT_REASONS
+from app.moderation.rules import CRITERIA, CRITERION_LABELS, \
+    DECISION_ACTIONS, REASON_LABELS, REPORT_NOTE_MAX, REPORT_REASONS
+from app.moderation.scores import score_for_post, score_view
 
 DECISION_LABELS = {
     'dismiss': _l('Dismiss reports'),
@@ -60,13 +62,25 @@ def require_decider(post, reports):
         abort(403)
 
 
+@bp.app_template_global()
+def ai_score_parts(post, ai):
+    """What moderation/_ai_score.html shows for a scored post: a
+    (name, label, criterion) per criterion, and the text cut at the
+    evidence as [(text, [criterion names])]."""
+    evidence = {name: ai['criteria'][name]['evidence'] for name in CRITERIA}
+    criteria = [(name, CRITERION_LABELS[name], ai['criteria'][name])
+                for name in CRITERIA]
+    return criteria, highlight_segments(post.body, evidence)
+
+
 @bp.route('/moderation')
 @moderator_required
 def moderation_queue():
     message_rows = message_queue_rows(current_user) \
         if can_handle_message_reports(current_user) else None
+    sort = 'score' if request.args.get('sort') == 'score' else 'age'
     return render_template('moderation/queue.html', title=_('Moderation'),
-                           rows=queue_rows(current_user),
+                           rows=queue_rows(current_user, sort), sort=sort,
                            appeals=reviewable_appeals(current_user),
                            message_rows=message_rows,
                            reason_labels=REASON_LABELS)
@@ -96,6 +110,7 @@ def moderation_post(post_id):
     return render_template(
         'moderation/post.html', title=_('Reported post'), post=post,
         reports=reports, form=form,
+        ai=score_view(score_for_post(post.id)),
         decisions=[(action, DECISION_LABELS[action])
                    for action in DECISION_ACTIONS],
         reasons=REPORT_REASONS, reason_labels=REASON_LABELS,
