@@ -1873,16 +1873,23 @@
         },
         {
           "kind": "action",
+          "op": "transform",
+          "intent": "build the request body with our own adult content description",
+          "_about": "An api step interpolates only the top-level string values of a body, so the nested criteria text is built here, where the tokens do resolve, and sent with body_capture.",
+          "from_capture": "before_version",
+          "expr": "{ criteria: { adult_content: \"QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}\" } }",
+          "capture": {
+            "publish_body": "$"
+          }
+        },
+        {
+          "kind": "action",
           "op": "api",
           "intent": "publish a changed adult content description",
           "method": "PUT",
           "api_path": "/api/admin/rubric",
           "status": 201,
-          "body": {
-            "criteria": {
-              "adult_content": "QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}"
-            }
-          },
+          "body_capture": "publish_body",
           "capture": {
             "new_version": "$.version"
           },
@@ -1920,11 +1927,7 @@
           "method": "PUT",
           "api_path": "/api/admin/rubric",
           "status": 200,
-          "body": {
-            "criteria": {
-              "adult_content": "QA RUN {{run_id}} adult content {{secret:QA_SEED_AI_NONCE}}"
-            }
-          },
+          "body_capture": "publish_body",
           "capture": {
             "same_version": "$.version"
           },
