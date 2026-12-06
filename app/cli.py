@@ -4,6 +4,7 @@ import click
 from sqlalchemy.exc import SQLAlchemyError
 from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
+from app.messaging.retention import purge_messages
 from app.moderation.sweep import run_sweep
 
 bp = Blueprint('cli', __name__, cli_group=None)
@@ -95,4 +96,12 @@ def moderation_sweep():
 def events_job():
     """End past events, promote waitlists and send event reminders."""
     for name, count in run_events_job().items():
+        click.echo(f'{name}: {count}')
+
+
+@bp.cli.command('purge-messages')
+def purge_messages_command():
+    """Purge direct messages past the retention period and the empty
+    conversations they leave."""
+    for name, count in purge_messages().items():
         click.echo(f'{name}: {count}')

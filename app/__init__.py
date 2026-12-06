@@ -100,6 +100,8 @@ def create_app(config_class=None):
     start_scheduler(app)
     from app.events.jobs import start_events_scheduler
     start_events_scheduler(app)
+    from app.messaging.retention import start_purge_scheduler
+    start_purge_scheduler(app)
 
     return app
 
