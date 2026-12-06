@@ -22,6 +22,7 @@ ANSWER = 'People are sharing tips and photos.'
 SEED = ['snakes are not for everyone', 'a post about code',
         'a post about tea']
 BUCKET = 'hour:2026-12-06T10'
+NEXT_BUCKET = 'hour:2026-12-06T11'
 
 
 class TestConfig(Config):
@@ -96,6 +97,7 @@ class SummaryCase(unittest.TestCase):
         self.tag_id = self.python.id
         self.addCleanup(summary._generating.clear)
         self.addCleanup(summary.cooldown.clear)
+        self.addCleanup(summary.spent_buckets.clear)
 
     def tearDown(self):
         db.session.remove()
@@ -225,6 +227,54 @@ class GetSummaryTests(FakeGeminiCase):
         self.assertEqual(len(self.fake.calls), 1)
 
 
+class StagedSessionTests(FakeGeminiCase):
+    """A session with staged rows is refused the same way whether or not a
+    summary is stored, and is left as the caller had it."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed(tag=self.other)
+        self.carol = self.add_user('carol')
+        db.session.commit()
+        self.add_summary('Stored earlier.', timedelta(minutes=10))
+        self.stagings = {
+            'new': lambda: db.session.add(Tag(name='staged')),
+            'changed': lambda: setattr(self.alice, 'email', 'new@example.com'),
+            'deleted': lambda: db.session.delete(self.carol),
+        }
+
+    def test_staged_rows_are_refused_on_a_hit_and_on_a_miss(self):
+        for kind, stage in self.stagings.items():
+            for stored, tag in ((True, self.python), (False, self.other)):
+                for call in (summarise_tag, get_summary):
+                    with self.subTest(kind=kind, stored=stored,
+                                      call=call.__name__):
+                        stage()
+                        with self.clock():
+                            with self.assertRaises(RuntimeError):
+                                call(tag)
+                        self.assertTrue(db.session.new or db.session.dirty
+                                        or db.session.deleted)
+                        db.session.rollback()
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(usage.used('tag_summary', 0, 'hour'), 0)
+        self.assertEqual(len(stored_summaries()), 1)
+
+    def test_a_tag_name_is_refused_too_before_any_query_flushes_the_rows(self):
+        db.session.add(Tag(name='staged'))
+        with self.clock():
+            with self.assertRaises(RuntimeError):
+                summarise_tag('python')
+        self.assertEqual([tag.name for tag in db.session.new], ['staged'])
+
+    def test_a_session_with_nothing_staged_is_served_on_a_hit_and_a_miss(self):
+        with self.clock():
+            self.assertEqual(summarise_tag(self.python).text,
+                             'Stored earlier.')
+            self.assertEqual(summarise_tag(self.other).text, ANSWER)
+        self.assertEqual(len(self.fake.calls), 1)
+
+
 class CacheTests(FakeGeminiCase):
     def test_a_second_call_within_the_hour_makes_no_call_and_keeps_the_time(
             self):
@@ -335,6 +385,39 @@ class PromptTests(FakeGeminiCase):
         posts = posts_of(self.prompt())
         self.assertEqual(len(posts), 30)
         self.assertEqual(posts[-1], 'post number 30')
+
+    def test_posts_with_nothing_left_do_not_use_up_the_thirty(self):
+        for number in range(30):
+            body = ('@alice' if number % 2
+                    else 'https://example.com/%d' % number)
+            self.add_post(self.bob, body, minutes=number)
+        self.assertEqual(posts_of(self.prompt()), SEED)
+
+    def test_blank_posts_among_the_latest_are_skipped_and_thirty_are_the_most(
+            self):
+        for number in range(1, 71):
+            body = ('https://example.com/%d' % number if number % 2 == 0
+                    else 'post number %d' % number)
+            self.add_post(self.bob, body, minutes=number)
+        self.assertEqual(
+            posts_of(self.prompt()),
+            ['post number %d' % number for number in range(1, 60, 2)])
+
+    def test_it_looks_at_ninety_posts_and_no_further(self):
+        for number in range(90):
+            self.add_post(self.bob, '@alice', minutes=number)
+        self.assertIsNone(get_summary(self.python))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(usage.used('tag_summary', 0, 'hour'), 0)
+
+    def test_the_author_of_a_post_with_nothing_left_is_still_a_name_to_avoid(
+            self):
+        carol = self.add_user('carol')
+        self.add_post(carol, 'https://example.com/carol', minutes=1)
+        self.fake.text = 'Carol shared a link.'
+        self.assertIsNone(get_summary(self.python))
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(stored_summaries(), [])
 
     def test_it_asks_for_sixty_words_without_naming_anyone(self):
         prompt = self.prompt()
@@ -614,18 +697,27 @@ class CooldownTests(FakeGeminiCase):
             summary.cooldown, 'clock', lambda: self.now[0])
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(
+            usage, 'current_bucket', return_value=BUCKET)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def assert_rests_for_a_minute(self):
+        """The failed call took one use of the budget; the tag at rest takes
+        none, because the rest is checked before a use is reserved."""
         self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(usage.used('tag_summary', 0, 'hour'), 1)
         self.fake.error = None
         self.fake.text = ANSWER
         self.now[0] += 59
         self.assertIsNone(get_summary(self.python))
         self.assertIsNone(summarise_tag(self.python))
         self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(usage.used('tag_summary', 0, 'hour'), 1)
         self.now[0] += 1
         self.assertEqual(get_summary(self.python).text, ANSWER)
         self.assertEqual(len(self.fake.calls), 2)
+        self.assertEqual(usage.used('tag_summary', 0, 'hour'), 2)
 
     def test_a_failed_call_rests_the_tag_for_a_minute(self):
         self.fake.error = gemini.GeminiError('timeout')
@@ -770,15 +862,50 @@ class CostGuardTests(BareFakeCase):
             get_summary(self.python)
             self.assertEqual(usage.used('tag_summary', 0, 'hour'), 1)
 
-    def test_the_budget_of_the_hour_spent_makes_no_call(self):
-        self.seed()
+    def spend_the_budget(self):
         db.session.add(UsageCounter(
             scope='tag_summary', subject_id=0, bucket=BUCKET, count=200))
         db.session.commit()
+
+    def test_the_budget_of_the_hour_spent_makes_no_call(self):
+        self.seed()
+        self.spend_the_budget()
         with mock.patch.object(usage, 'current_bucket', return_value=BUCKET):
             self.assertIsNone(get_summary(self.python))
         self.assertEqual(self.fake.calls, [])
         self.assertEqual(stored_summaries(), [])
+
+    def test_a_spent_budget_is_not_looked_into_again_until_the_next_hour(self):
+        self.seed()
+        self.seed(tag=self.other)
+        self.spend_the_budget()
+        with mock.patch.object(
+                usage, 'current_bucket', return_value=BUCKET) as bucket:
+            with mock.patch.object(summary, 'latest_posts',
+                                   wraps=summary.latest_posts) as posts:
+                with mock.patch.object(usage, 'reserve',
+                                       wraps=usage.reserve) as reserve:
+                    for tag in (self.python, self.python, self.other):
+                        self.assertIsNone(get_summary(tag))
+            self.assertEqual(posts.call_count, 1)
+            self.assertEqual(reserve.call_count, 1)
+            self.assertEqual(self.fake.calls, [])
+            self.assertEqual(usage.used('tag_summary', 0, 'hour'), 200)
+            bucket.return_value = NEXT_BUCKET
+            self.assertEqual(get_summary(self.python).text, ANSWER)
+            self.assertEqual(usage.used('tag_summary', 0, 'hour'), 1)
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_a_stored_summary_is_still_served_when_the_budget_is_spent(self):
+        self.seed()
+        self.spend_the_budget()
+        with mock.patch.object(usage, 'current_bucket', return_value=BUCKET):
+            self.assertIsNone(get_summary(self.python))
+            self.add_summary('Stored meanwhile.', timedelta(minutes=5))
+            with self.clock():
+                self.assertEqual(get_summary(self.python).text,
+                                 'Stored meanwhile.')
+        self.assertEqual(self.fake.calls, [])
 
 
 class ThroughTheClientTests(SummaryCase):

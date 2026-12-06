@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from app import create_app, db
 from app.feed import FeedError
 from app.feed.serialize import post_dict, post_dicts, post_page
-from app.feed.signals import SIGNAL_KINDS, record_signal
+from app.feed.signals import SIGNAL_KINDS
 from app.feed.visibility import feed_filter
 from app.models import (
     Affinity, Agent, AgentDraft, Article, ArticleRevision, CtaDomain, Digest,
@@ -101,12 +101,11 @@ PART_ERRORS = (
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
 WEB_STUBS = (
-    ('get', '/trending'), ('get', '/tag/python'), ('get', '/for-you'),
+    ('get', '/for-you'),
     ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
     ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
-    ('get', '/api/tags/python/posts'),
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
     ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
@@ -209,7 +208,7 @@ LEGACY_USER_TEMPLATE = r'''{% extends "base.html" %}
                 {% if user.last_seen %}
                 <p>{{ _('Last seen on') }}: {{ moment(user.last_seen).format('LLL') }}</p>
                 {% endif %}
-                <p>{{ _('%(count)d followers', count=user.followers_count()) }}, {{ _('%(count)d following', count=user.following_count()) }}</p>
+                <p>{{ _('%(count)d followers', count=user.followers_count()) }}, {{ _('%(count)d following', count=user.following_count()) }}</p>{% include 'profile/actions/_mute.html' %}
                 {% if user == current_user %}
                 <p><a href="{{ url_for('main.edit_profile') }}">{{ _('Edit your profile') }}</a></p>
                 {% if not current_user.get_task_in_progress('export_posts') %}
@@ -933,24 +932,22 @@ class SeamTests(unittest.TestCase):
             importlib.import_module(name)
 
     def test_stub_functions_raise_not_implemented(self):
-        from app.agents.drafting import agents_tick
         from app.digest.jobs import digest_tick
-        from app.feed.for_you import for_you_job
         from app.practice.jobs import practice_job
         from app.practice.scoring import score_pending
         calls = [
-            for_you_job, digest_tick, agents_tick,
-            practice_job, score_pending]
+            digest_tick, practice_job, score_pending]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
 
-    def test_the_scheduler_start_and_the_signal_are_harmless_no_ops(self):
+    def test_the_scheduler_start_is_a_harmless_no_op(self):
         from app import jobs
         self.assertIsNone(jobs.start_job_scheduler(create_app(TestConfig)))
+
+    def test_the_signal_kinds_are_frozen(self):
         self.assertEqual(SIGNAL_KINDS, ('follow_author', 'like', 'bookmark',
                                         'show_less', 'follow_tag'))
-        self.assertIsNone(record_signal(1, 'like', post=None, tag_ids=(2,)))
 
     def test_create_app_starts_the_job_scheduler(self):
         with mock.patch('app.jobs.start_job_scheduler') as start:
@@ -1264,6 +1261,11 @@ class SettingsTests(WebCase):
         self.assertIn('/auth/login', response.headers['Location'])
 
     def test_with_every_section_empty_the_page_says_so(self):
+        self.app.jinja_loader = ChoiceLoader([
+            DictLoader({'settings/_mute.html': '',
+                        'settings/_digest.html': '',
+                        'settings/_language.html': ''}),
+            self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)
         self.assertIn('data-testid="settings-empty"', html)

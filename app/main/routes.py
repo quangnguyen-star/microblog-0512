@@ -9,6 +9,8 @@ from langdetect import detect, LangDetectException
 from app import db
 from app.analytics import hooks as analytics_hooks
 from app.countries import country_name, flag_emoji, get_countries
+from app.feed.listing import listed_for
+from app.feed.timelines import explore_query, home_query
 from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
     SearchForm
 from app.messaging.blocks import is_blocking
@@ -104,9 +106,8 @@ def create_post_from_form(form):
 def home_posts_page(page):
     """One page of the posts the home feed shows the current user."""
     return db.paginate(
-        current_user.following_posts(include_hidden=current_user.is_admin),
-        page=page, per_page=current_app.config['POSTS_PER_PAGE'],
-        error_out=False)
+        home_query(current_user), page=page,
+        per_page=current_app.config['POSTS_PER_PAGE'], error_out=False)
 
 
 @bp.route('/', methods=['GET', 'POST'])
@@ -142,9 +143,7 @@ def index():
 @login_required
 def explore():
     page = requested_page()
-    query = sa.select(Post).where(Post.visible_to(current_user)).order_by(
-        Post.timestamp.desc())
-    posts = db.paginate(query, page=page,
+    posts = db.paginate(explore_query(current_user), page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
     out_of_range = last_page_redirect('main.explore', page, posts.total)
@@ -394,7 +393,7 @@ def search():
     out_of_range = last_page_redirect('main.search', page, total, q=q)
     if out_of_range:
         return out_of_range
-    posts = list(posts)
+    posts = listed_for(current_user, posts)
     next_url = url_for('main.search', q=q, page=page + 1) \
         if total > page * per_page else None
     prev_url = url_for('main.search', q=q, page=page - 1) \
