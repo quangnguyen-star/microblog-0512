@@ -936,11 +936,10 @@ class SeamTests(unittest.TestCase):
         from app.agents.drafting import agents_tick
         from app.feed.for_you import for_you_job
         from app.practice.jobs import practice_job
-        from app.practice.rooms import sweep_idle
         from app.practice.scoring import score_pending
         calls = [
             for_you_job, agents_tick,
-            practice_job, sweep_idle, score_pending]
+            practice_job, score_pending]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
