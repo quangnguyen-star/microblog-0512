@@ -557,6 +557,8 @@ class NavCase(ModerationWebCase):
                 'notifications': url_for('main.notices'),
                 'events': url_for('main.events'),
                 'message_reports': url_for('main.message_reports'),
+                'ai_rubric': url_for('main.ai_rubric'),
+                'ai_calibration': url_for('main.ai_calibration'),
             }
 
     def testids(self, html):
@@ -593,14 +595,18 @@ class NavCase(ModerationWebCase):
     def test_an_admin_sees_every_link(self):
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-audit', 'nav-events', 'nav-message-reports',
-            'nav-moderation', 'nav-notifications', 'nav-transparency',
-            'nav-users'])
+            'nav-ai-calibration', 'nav-ai-rubric', 'nav-audit',
+            'nav-events', 'nav-message-reports', 'nav-moderation',
+            'nav-notifications', 'nav-transparency', 'nav-users'])
         urls = self.urls()
         self.assertEqual(found['nav-users'], ('Users', urls['users']))
         self.assertEqual(found['nav-audit'], ('Audit log', urls['audit']))
         self.assertEqual(found['nav-message-reports'],
                          ('Message reports', urls['message_reports']))
+        self.assertEqual(found['nav-ai-rubric'],
+                         ('AI rubric', urls['ai_rubric']))
+        self.assertEqual(found['nav-ai-calibration'],
+                         ('Calibration', urls['ai_calibration']))
 
     def test_the_badge_counts_unread_notices_and_hides_at_zero(self):
         html = self.get_html('pat', '/index')

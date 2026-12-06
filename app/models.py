@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from hashlib import md5
 import json
 import secrets
@@ -669,6 +669,108 @@ class Task(db.Model):
         return job.meta.get('progress', 0) if job is not None else 100
 
 
+class RubricVersion(db.Model):
+    # The id is the version number, handed out by current_rubric and
+    # publish_rubric: two writers racing for the same number lose on the key.
+    id: so.Mapped[int] = so.mapped_column(primary_key=True,
+                                          autoincrement=False)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    created_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_rubric_version_created_by_id_user'))
+    criteria_json: so.Mapped[str] = so.mapped_column(sa.Text)
+
+    created_by: so.Mapped[Optional[User]] = so.relationship()
+
+    @property
+    def criteria(self):
+        return json.loads(self.criteria_json)
+
+
+class RescoreBatch(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    rubric_version_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(
+            RubricVersion.id,
+            name='fk_rescore_batch_rubric_version_id_rubric_version'))
+    requested_limit: so.Mapped[int]
+    total: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    skipped: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='running', server_default='running')
+    created_by_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_rescore_batch_created_by_id_user'))
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow)
+
+    rubric_version: so.Mapped[RubricVersion] = so.relationship()
+    created_by: so.Mapped[User] = so.relationship()
+
+
+class ModerationScore(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint(
+            'post_id', 'rubric_version_id',
+            name='uq_moderation_score_post_id_rubric_version_id'),
+        sa.Index('ix_moderation_score_status_next_attempt_at', 'status',
+                 'next_attempt_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_moderation_score_post_id_post'))
+    rubric_version_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(
+            RubricVersion.id,
+            name='fk_moderation_score_rubric_version_id_rubric_version'))
+    prompt_version: so.Mapped[str] = so.mapped_column(sa.String(16))
+    source: so.Mapped[str] = so.mapped_column(sa.String(8))
+    batch_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(RescoreBatch.id,
+                      name='fk_moderation_score_batch_id_rescore_batch'))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='queued', server_default='queued')
+    attempts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    next_attempt_at: so.Mapped[Optional[datetime]]
+    lease_until: so.Mapped[Optional[datetime]]
+    suggestion: so.Mapped[Optional[str]] = so.mapped_column(sa.String(8))
+    max_score: so.Mapped[Optional[int]]
+    dropped_count: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    criteria_json: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    scored_at: so.Mapped[Optional[datetime]]
+
+    post: so.Mapped[Post] = so.relationship()
+    rubric_version: so.Mapped[RubricVersion] = so.relationship()
+    batch: so.Mapped[Optional[RescoreBatch]] = so.relationship()
+
+    @property
+    def criteria(self):
+        return json.loads(self.criteria_json) if self.criteria_json else {}
+
+
+class AiCallLog(db.Model):
+    # One row per Gemini call. It holds counts and codes only: never the post
+    # text, the prompt or the reply.
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    kind: so.Mapped[str] = so.mapped_column(sa.String(8))
+    score_id: so.Mapped[int]
+    post_id: so.Mapped[int]
+    rubric_version_id: so.Mapped[int]
+    prompt_version: so.Mapped[str] = so.mapped_column(sa.String(16))
+    duration_ms: so.Mapped[int]
+    prompt_tokens: so.Mapped[Optional[int]]
+    output_tokens: so.Mapped[Optional[int]]
+    http_status: so.Mapped[Optional[int]]
+    outcome: so.Mapped[str] = so.mapped_column(sa.String(24))
+
+
+class AiUsage(db.Model):
+    day: so.Mapped[date] = so.mapped_column(sa.Date, primary_key=True)
+    calls: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+
+
 class Decision(db.Model):
     id: so.Mapped[int] = so.mapped_column(primary_key=True)
     post_id: so.Mapped[int] = so.mapped_column(sa.ForeignKey(Post.id))
@@ -677,9 +779,15 @@ class Decision(db.Model):
     reason: so.Mapped[Optional[str]] = so.mapped_column(sa.String(32))
     note: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
     created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    ai_score_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(ModerationScore.id,
+                      name='fk_decision_ai_score_id_moderation_score'))
+    ai_suggestion: so.Mapped[Optional[str]] = so.mapped_column(sa.String(8))
+    ai_agreed: so.Mapped[Optional[bool]]
 
     post: so.Mapped[Post] = so.relationship(foreign_keys=[post_id])
     moderator: so.Mapped[User] = so.relationship()
+    ai_score: so.Mapped[Optional[ModerationScore]] = so.relationship()
 
 
 class Report(db.Model):

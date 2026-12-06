@@ -23,6 +23,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 MODERATION_HEAD = 'b4e7c1d92f58'
 EVENTS_HEAD = 'c2f6a9d83e15'
 DM_HEAD = 'e8a4d1f6b392'
+AI_HEAD = 'f3b8c2e47a19'
 COUNTRIES = [('DE', 'Germany'), ('VN', 'Vietnam')]
 GENERIC = 'You have a new notification.'
 DROP = object()
@@ -88,7 +89,8 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [DM_HEAD])
+        self.assertEqual(script.get_heads(), [AI_HEAD])
+        self.assertEqual(script.get_revision(AI_HEAD).down_revision, DM_HEAD)
         self.assertEqual(script.get_revision(DM_HEAD).down_revision,
                          EVENTS_HEAD)
         self.assertEqual(script.get_revision(EVENTS_HEAD).down_revision,

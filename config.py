@@ -46,6 +46,9 @@ class Config:
     REDIS_URL = os.environ.get('REDIS_URL') or 'redis://'
     MODERATION_SWEEP_SECONDS = int(
         os.environ.get('MODERATION_SWEEP_SECONDS') or 900)
+    AI_DAILY_CALL_CAP = int(os.environ.get('AI_DAILY_CALL_CAP') or 300)
+    AI_SCORING_SECONDS = int(os.environ.get('AI_SCORING_SECONDS') or 60)
+    AI_SCORING_TICK_LIMIT = int(os.environ.get('AI_SCORING_TICK_LIMIT') or 10)
     NAGER_HOLIDAYS_URL = (os.environ.get('NAGER_HOLIDAYS_URL') or
                           'https://date.nager.at/api/v3/PublicHolidays')
     EVENTS_JOB_SECONDS = int(os.environ.get('EVENTS_JOB_SECONDS') or 300)

@@ -55,6 +55,14 @@
               <a class="nav-link" href="{{ url_for('main.message_reports') }}" data-testid="nav-message-reports">{{ _('Message reports') }}</a>
             </li>
             {% endif %}
+            {% if current_user.is_authenticated and current_user.is_admin %}
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.ai_rubric') }}" data-testid="nav-ai-rubric">{{ _('AI rubric') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.ai_calibration') }}" data-testid="nav-ai-calibration">{{ _('Calibration') }}</a>
+            </li>
+            {% endif %}
             {% if g.search_form %}
             <form class="navbar-form navbar-left" method="get" action="{{ url_for('main.search') }}">
                 <div class="form-group">

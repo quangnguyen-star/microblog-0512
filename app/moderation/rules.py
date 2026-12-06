@@ -63,4 +63,47 @@ AUDIT_ACTIONS = (
     'message_decision_dismiss',
     'message_decision_remove',
     'message_decision_warn',
+    'rubric_published',
+    'rescore_started',
+    'rescore_paused',
+    'rescore_resumed',
 )
+
+# The AI scoring assistant only suggests: nothing here hides, removes or warns.
+CRITERIA = ('spam', 'harassment', 'false_information', 'adult_content')
+CRITERION_LABELS = {
+    'spam': _l('Spam'),
+    'harassment': _l('Harassment'),
+    'false_information': _l('False information'),
+    'adult_content': _l('Adult content'),
+}
+SCORE_MAX = 3
+RATIONALE_MAX = 200
+DESCRIPTION_MAX = 500
+RESCORE_LIMIT_MAX = 500
+RETRY_DELAYS_MINUTES = (1, 5, 15)
+LEASE_MINUTES = 5
+PROMPT_VERSION = 'p1'
+
+DEFAULT_CRITERIA = {
+    'spam': (
+        'Unwanted promotion or repetition: adverts, scams, link farming, '
+        'copy-pasted text or engagement bait. 0 means none of this, 1 a '
+        'mild or doubtful sign such as one stray link, 2 clear promotion or '
+        'repetition, 3 an obvious scam, flood or mass advert.'),
+    'harassment': (
+        'Abuse aimed at a person or group: insults, threats, slurs, '
+        'bullying or calls to pile on. 0 means none, 1 rude or heated but '
+        'not aimed at anyone in particular, 2 a clear personal insult or '
+        'demeaning remark, 3 a threat, a slur or sustained targeted abuse.'),
+    'false_information': (
+        'A claim presented as fact that is false or misleading and could '
+        'cause harm: fake news, health myths, forged quotes. 0 means none, '
+        '1 an unchecked or exaggerated claim, 2 a likely false claim stated '
+        'as fact, 3 a dangerous falsehood stated as fact.'),
+    'adult_content': (
+        'Sexual or graphic material: explicit text, sexual solicitation or '
+        'gore. 0 means none, 1 a mild or suggestive reference, 2 explicit '
+        'sexual or graphic content described in passing, 3 explicit sexual '
+        'or graphic content, or content involving minors.'),
+}
