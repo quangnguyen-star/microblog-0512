@@ -49,6 +49,9 @@ class Config:
     NAGER_HOLIDAYS_URL = (os.environ.get('NAGER_HOLIDAYS_URL') or
                           'https://date.nager.at/api/v3/PublicHolidays')
     EVENTS_JOB_SECONDS = int(os.environ.get('EVENTS_JOB_SECONDS') or 300)
+    MESSAGE_PURGE_HOUR_UTC = int(
+        os.environ.get('MESSAGE_PURGE_HOUR_UTC') or 3)
+    MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     POSTS_PER_PAGE = 25
 
 

@@ -4,4 +4,4 @@ bp = Blueprint('api', __name__)
 
 from app.api import (
     users, errors, tokens, bookmarks, posts, moderation, reports, notices,
-    events)
+    events, conversations)

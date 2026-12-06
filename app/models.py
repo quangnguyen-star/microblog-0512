@@ -13,6 +13,7 @@ import jwt
 import redis
 import rq
 from app import db, login
+from app.messaging.rules import BODY_MAX
 from app.moderation import utcnow
 from app.events.rules import PLACE_MAX, TITLE_MAX
 from app.moderation.rules import (
@@ -131,6 +132,8 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     is_moderator: so.Mapped[bool] = so.mapped_column(
         default=False, server_default=sa.false())
     posting_blocked_until: so.Mapped[Optional[datetime]]
+    message_privacy: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='follow_back', server_default='follow_back')
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -277,11 +280,30 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         return db.session.get(User, id)
 
     def unread_message_count(self):
-        last_read_time = self.last_message_read_time or datetime(1900, 1, 1)
-        query = sa.select(Message).where(Message.recipient == self,
-                                         Message.timestamp > last_read_time)
-        return db.session.scalar(sa.select(sa.func.count()).select_from(
-            query.subquery()))
+        other_id = sa.case(
+            (Conversation.user_low_id == self.id, Conversation.user_high_id),
+            else_=Conversation.user_low_id)
+        blocked_by_me = sa.exists().where(
+            UserBlock.blocker_id == self.id,
+            UserBlock.blocked_id == other_id).correlate(Conversation)
+        query = (
+            sa.select(sa.func.count())
+            .select_from(DirectMessage)
+            .join(Conversation,
+                  Conversation.id == DirectMessage.conversation_id)
+            .join(ConversationParticipant, sa.and_(
+                ConversationParticipant.conversation_id == Conversation.id,
+                ConversationParticipant.user_id == self.id))
+            .where(
+                DirectMessage.sender_id != self.id,
+                DirectMessage.seen_at.is_(None),
+                DirectMessage.deleted_at.is_(None),
+                sa.or_(ConversationParticipant.cleared_at.is_(None),
+                       DirectMessage.created_at
+                       > ConversationParticipant.cleared_at),
+                ~blocked_by_me)
+        )
+        return db.session.scalar(query)
 
     def add_notification(self, name, data):
         db.session.execute(self.notifications.delete().where(
@@ -453,6 +475,163 @@ class Message(db.Model):
 
     def __repr__(self):
         return '<Message {}>'.format(self.body)
+
+
+class Conversation(db.Model):
+    __table_args__ = (
+        sa.CheckConstraint('user_low_id < user_high_id',
+                           name='ck_conversation_user_low_id_lt_user_high_id'),
+        sa.UniqueConstraint('user_low_id', 'user_high_id',
+                            name='uq_conversation_user_low_id_user_high_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_low_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_conversation_user_low_id_user'))
+    user_high_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_conversation_user_high_id_user'))
+    created_by_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_conversation_created_by_id_user'))
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    last_message_at: so.Mapped[Optional[datetime]] = so.mapped_column(
+        index=True)
+
+    participants: so.Mapped[list['ConversationParticipant']] = (
+        so.relationship(back_populates='conversation',
+                        cascade='all, delete-orphan'))
+    messages: so.WriteOnlyMapped['DirectMessage'] = so.relationship(
+        back_populates='conversation')
+
+    @classmethod
+    def pair_ids(cls, a, b):
+        if a == b:
+            raise ValueError('a conversation needs two different users')
+        return (a, b) if a < b else (b, a)
+
+    def other_user(self, viewer):
+        if viewer.id == self.user_low_id:
+            return db.session.get(User, self.user_high_id)
+        if viewer.id == self.user_high_id:
+            return db.session.get(User, self.user_low_id)
+        raise ValueError('the viewer is not in this conversation')
+
+
+class ConversationParticipant(db.Model):
+    conversation_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(
+            Conversation.id,
+            name='fk_conversation_participant_conversation_id_conversation'),
+        primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id,
+                      name='fk_conversation_participant_user_id_user'),
+        primary_key=True)
+    cleared_at: so.Mapped[Optional[datetime]]
+
+    conversation: so.Mapped[Conversation] = so.relationship(
+        back_populates='participants')
+    user: so.Mapped[User] = so.relationship()
+
+
+class DirectMessage(db.Model):
+    __table_args__ = (
+        sa.Index('ix_direct_message_conversation_id_created_at',
+                 'conversation_id', 'created_at'),
+        sa.Index('ix_direct_message_sender_id_created_at',
+                 'sender_id', 'created_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    conversation_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Conversation.id,
+                      name='fk_direct_message_conversation_id_conversation'),
+        index=True)
+    sender_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_direct_message_sender_id_user'))
+    body: so.Mapped[str] = so.mapped_column(
+        sa.String(BODY_MAX), default='', server_default='')
+    gif_url: so.Mapped[Optional[str]] = so.mapped_column(sa.String(512))
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    seen_at: so.Mapped[Optional[datetime]]
+    deleted_at: so.Mapped[Optional[datetime]]
+    deleted_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_direct_message_deleted_by_id_user'))
+
+    sender: so.Mapped[User] = so.relationship(foreign_keys=[sender_id])
+    conversation: so.Mapped[Conversation] = so.relationship(
+        back_populates='messages')
+    image: so.Mapped[Optional['DirectMessageImage']] = so.relationship(
+        back_populates='message', uselist=False,
+        cascade='all, delete-orphan')
+
+
+class DirectMessageImage(db.Model):
+    message_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(
+            DirectMessage.id, ondelete='CASCADE',
+            name='fk_direct_message_image_message_id_direct_message'),
+        primary_key=True)
+    mime: so.Mapped[str] = so.mapped_column(sa.String(32))
+    width: so.Mapped[int]
+    height: so.Mapped[int]
+    data: so.Mapped[bytes] = so.mapped_column(sa.LargeBinary)
+
+    message: so.Mapped[DirectMessage] = so.relationship(
+        back_populates='image')
+
+
+class UserBlock(db.Model):
+    blocker_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_block_blocker_id_user'),
+        primary_key=True)
+    blocked_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_block_blocked_id_user'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+
+    blocker: so.Mapped[User] = so.relationship(foreign_keys=[blocker_id])
+    blocked: so.Mapped[User] = so.relationship(foreign_keys=[blocked_id])
+
+
+class MessageDecision(db.Model):
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    message_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(DirectMessage.id,
+                      name='fk_message_decision_message_id_direct_message'))
+    moderator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_message_decision_moderator_id_user'))
+    action: so.Mapped[str] = so.mapped_column(sa.String(16))
+    reason: so.Mapped[Optional[str]] = so.mapped_column(sa.String(32))
+    note: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+
+    message: so.Mapped[Optional[DirectMessage]] = so.relationship()
+    moderator: so.Mapped[User] = so.relationship()
+
+
+class MessageReport(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('reporter_id', 'message_id',
+                            name='uq_message_report_reporter_id_message_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    message_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(DirectMessage.id,
+                      name='fk_message_report_message_id_direct_message'))
+    reporter_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_message_report_reporter_id_user'))
+    reason: so.Mapped[str] = so.mapped_column(sa.String(32))
+    note: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(REPORT_NOTE_MAX))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='open', server_default='open')
+    created_at: so.Mapped[datetime] = so.mapped_column(default=utcnow)
+    decided_at: so.Mapped[Optional[datetime]]
+    decision_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(MessageDecision.id,
+                      name='fk_message_report_decision_id_message_decision'))
+
+    message: so.Mapped[Optional[DirectMessage]] = so.relationship()
+    reporter: so.Mapped[User] = so.relationship()
+    decision: so.Mapped[Optional[MessageDecision]] = so.relationship()
 
 
 class Notification(db.Model):

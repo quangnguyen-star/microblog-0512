@@ -22,6 +22,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'migrations')
 MODERATION_HEAD = 'b4e7c1d92f58'
 EVENTS_HEAD = 'c2f6a9d83e15'
+DM_HEAD = 'e8a4d1f6b392'
 COUNTRIES = [('DE', 'Germany'), ('VN', 'Vietnam')]
 GENERIC = 'You have a new notification.'
 DROP = object()
@@ -82,11 +83,14 @@ class MigrationCase(unittest.TestCase):
                        ['constrained_columns'] for name in tables}
             return tables, columns, indexes, uniques, keys, primary
 
-    def test_there_is_a_single_head_on_top_of_the_moderation_revision(self):
+    def test_there_is_a_single_head_and_events_sit_on_the_moderation_revision(
+            self):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [EVENTS_HEAD])
+        self.assertEqual(script.get_heads(), [DM_HEAD])
+        self.assertEqual(script.get_revision(DM_HEAD).down_revision,
+                         EVENTS_HEAD)
         self.assertEqual(script.get_revision(EVENTS_HEAD).down_revision,
                          MODERATION_HEAD)
 
