@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Reported post') }}</h1>
+    <p><a href="{{ url_for('main.moderation_queue') }}">{{ _('Back to the queue') }}</a></p>
+    {% include 'moderation/_post_card.html' %}
+
+    <h2 class="h4">{{ _('Open reports') }}</h2>
+    {% if reports %}
+    <ul class="list-group mb-4">
+        {% for report in reports %}
+        <li class="list-group-item" data-testid="report-{{ report.id }}">
+            <strong>{{ reason_labels.get(report.reason, report.reason) }}</strong>
+            {% if report.note %}
+            <div>{{ report.note }}</div>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+
+    <h2 class="h4">{{ _('Record a decision') }}</h2>
+    <form method="post" action="{{ url_for('main.moderation_post', post_id=post.id) }}" data-testid="decision-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="decision-action">{{ _('Decision') }}</label>
+            <select class="form-select" id="decision-action" name="action">
+                {% for action, label in decisions %}
+                <option value="{{ action }}">{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="decision-reason">{{ _('Removal reason') }}</label>
+            <select class="form-select" id="decision-reason" name="reason" aria-describedby="decision-reason-help">
+                <option value="">{{ _('Choose a reason') }}</option>
+                {% for reason in reasons %}
+                <option value="{{ reason }}">{{ reason_labels[reason] }}</option>
+                {% endfor %}
+            </select>
+            <div class="form-text" id="decision-reason-help">{{ _('Only used when you remove the post.') }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="decision-note">{{ _('Removal note (optional)') }}</label>
+            <textarea class="form-control" id="decision-note" name="note" rows="3" maxlength="{{ note_max }}" aria-describedby="decision-note-counter"></textarea>
+            <div class="form-text" id="decision-note-counter"><span id="decision-note-length" data-testid="decision-note-length">0</span> / {{ note_max }}</div>
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="decision-submit">{{ _('Record decision') }}</button>
+    </form>
+    <script>
+      (function () {
+        const note = document.getElementById('decision-note');
+        const length = document.getElementById('decision-note-length');
+        function update() {
+          length.textContent = note.value.length;
+        }
+        note.addEventListener('input', update);
+        update();
+      })();
+    </script>
+    {% else %}
+    <p data-testid="no-open-reports">{{ _('This post has no open reports.') }}</p>
+    {% endif %}
+{% endblock %}

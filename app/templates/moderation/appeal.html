@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Appeal review') }}</h1>
+    <p><a href="{{ url_for('main.moderation_queue') }}">{{ _('Back to the queue') }}</a></p>
+    {% include 'moderation/_post_card.html' %}
+
+    {% set decision = appeal.removal_decision %}
+    <dl class="row">
+        <dt class="col-sm-3">{{ _('Removal reason') }}</dt>
+        <dd class="col-sm-9" data-testid="appeal-removal-reason">
+            {% if decision and decision.reason %}{{ reason_labels.get(decision.reason, decision.reason) }}{% else %}{{ _('None') }}{% endif %}
+        </dd>
+        <dt class="col-sm-3">{{ _('Removal note') }}</dt>
+        <dd class="col-sm-9" data-testid="appeal-removal-note">
+            {% if decision and decision.note %}{{ decision.note }}{% else %}{{ _('None') }}{% endif %}
+        </dd>
+        <dt class="col-sm-3">{{ _('Appeal note') }}</dt>
+        <dd class="col-sm-9" data-testid="appeal-note">{{ appeal.note or _('None') }}</dd>
+    </dl>
+
+    {% if appeal.status == 'open' %}
+    <form method="post" action="{{ url_for('main.moderation_appeal', appeal_id=appeal.id) }}" data-testid="appeal-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <button type="submit" name="outcome" value="restore" class="btn btn-primary" data-testid="appeal-restore">{{ _('Restore post') }}</button>
+        <button type="submit" name="outcome" value="uphold" class="btn btn-outline-danger" data-testid="appeal-uphold">{{ _('Uphold removal') }}</button>
+    </form>
+    {% elif appeal.status == 'restored' %}
+    <p data-testid="appeal-closed">{{ _('Closed: the post was restored.') }}</p>
+    {% else %}
+    <p data-testid="appeal-closed">{{ _('Closed: the removal stands.') }}</p>
+    {% endif %}
+{% endblock %}

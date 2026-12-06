@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Moderation') }}</h1>
+    {% if rows %}
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Post') }}</th>
+                    <th scope="col">{{ _('Author') }}</th>
+                    <th scope="col">{{ _('Reasons') }}</th>
+                    <th scope="col">{{ _('Reports') }}</th>
+                    <th scope="col">{{ _('Oldest report') }}</th>
+                    <th scope="col">{{ _('Status') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Actions') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr data-testid="queue-row-{{ row.post.id }}">
+                    <td>
+                        <div class="text-truncate" style="max-width: 20rem;" title="{{ row.post.body }}">{{ row.post.body }}</div>
+                    </td>
+                    <td><a href="{{ url_for('main.user', username=row.author.username) }}">{{ row.author.username }}</a></td>
+                    <td>
+                        {% for reason, count in row.reasons.most_common() %}
+                        <span class="badge text-bg-light border">{{ reason_labels.get(reason, reason) }} ({{ count }})</span>
+                        {% endfor %}
+                    </td>
+                    <td data-testid="queue-count-{{ row.post.id }}">{{ row.count }}</td>
+                    <td data-testid="queue-age-{{ row.post.id }}">{{ _('%(hours)s h', hours=row.age_hours) }}</td>
+                    <td>
+                        {% if row.overdue %}
+                        <span class="badge text-bg-danger" data-testid="queue-overdue-{{ row.post.id }}">{{ _('Overdue') }}</span>
+                        {% endif %}
+                        {% if row.escalated %}
+                        <span class="badge text-bg-warning" data-testid="queue-escalated-{{ row.post.id }}">{{ _('Escalated') }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        <a class="btn btn-sm btn-primary" href="{{ url_for('main.moderation_post', post_id=row.post.id) }}" data-testid="queue-review-{{ row.post.id }}">{{ _('Review') }}</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p data-testid="queue-empty">{{ _('No reported posts.') }}</p>
+    {% endif %}
+
+    <h2 class="mt-5">{{ _('Appeals') }}</h2>
+    {% if appeals %}
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Post') }}</th>
+                    <th scope="col">{{ _('Author') }}</th>
+                    <th scope="col">{{ _('Appeal note') }}</th>
+                    <th scope="col">{{ _('Filed') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Actions') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for appeal in appeals %}
+                <tr data-testid="appeal-row-{{ appeal.id }}">
+                    <td>
+                        <div class="text-truncate" style="max-width: 20rem;" title="{{ appeal.post.body }}">{{ appeal.post.body }}</div>
+                    </td>
+                    <td><a href="{{ url_for('main.user', username=appeal.author.username) }}">{{ appeal.author.username }}</a></td>
+                    <td>
+                        <div class="text-truncate" style="max-width: 20rem;" title="{{ appeal.note or '' }}">{{ appeal.note or '' }}</div>
+                    </td>
+                    <td>{{ moment(appeal.created_at).fromNow() }}</td>
+                    <td class="text-end">
+                        <a class="btn btn-sm btn-primary" href="{{ url_for('main.moderation_appeal', appeal_id=appeal.id) }}" data-testid="appeal-review-{{ appeal.id }}">{{ _('Review appeal') }}</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p data-testid="appeals-empty">{{ _('No appeals to review.') }}</p>
+    {% endif %}
+{% endblock %}

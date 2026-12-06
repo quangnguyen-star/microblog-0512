@@ -29,6 +29,22 @@
             <li class="nav-item">
               <a class="nav-link" aria-current="page" href="{{ url_for('main.explore') }}">{{ _('Explore') }}</a>
             </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.transparency') }}" data-testid="nav-transparency">{{ _('Transparency') }}</a>
+            </li>
+            {% if current_user.is_authenticated and current_user.can_moderate() %}
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.moderation_queue') }}" data-testid="nav-moderation">{{ _('Moderation') }}</a>
+            </li>
+            {% endif %}
+            {% if current_user.is_authenticated and current_user.is_admin %}
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.user_list') }}" data-testid="nav-users">{{ _('Users') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.audit_log') }}" data-testid="nav-audit">{{ _('Audit log') }}</a>
+            </li>
+            {% endif %}
             {% if g.search_form %}
             <form class="navbar-form navbar-left" method="get" action="{{ url_for('main.search') }}">
                 <div class="form-group">
@@ -51,6 +67,14 @@
                                          {% else %}hidden{% endif %};">
                     {{ unread_message_count }}
                 </span>
+              </a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.notices') }}" data-testid="nav-notifications">{{ _('Notifications') }}
+                {% set unread_notice_count = current_user.unread_notice_count() %}
+                {% if unread_notice_count %}
+                <span class="badge text-bg-danger" data-testid="nav-notice-count">{{ unread_notice_count }}</span>
+                {% endif %}
               </a>
             </li>
             <li class="nav-item">
