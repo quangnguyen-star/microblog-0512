@@ -731,8 +731,19 @@ class PostTests(ServiceCase):
             ('g', changed(0, idem_key='k' * 97)),
             ('g', changed(0, idem_key='k\x00')),
             ('g', changed(0, user_id='1')),
+            ('g', changed(0, type='t\x00')),
             ('g', changed(0, provider_ref='r' * 65)),
+            ('g', changed(0, provider_ref='r\x00')),
+            ('g', changed(0, user_id=True)),
+            ('g', changed(0, user_id=0)),
+            ('g', changed(0, user_id=-1)),
+            ('g', changed(0, user_id=2 ** 31)),
+            ('g', changed(0, account='user:%d' % (2 ** 31))),
             ('g', changed(0, related_id=1.5)),
+            ('g', changed(0, related_id=True)),
+            ('g', changed(0, related_id=0)),
+            ('g', changed(0, related_id=-1)),
+            ('g', changed(0, related_id=2 ** 31)),
         ]
         for group_key, rows in bad:
             with self.assertRaises(ValueError, msg=repr((group_key, rows))):
@@ -798,6 +809,69 @@ class PostTests(ServiceCase):
             dialect=postgresql.dialect()))
         self.assertIn('FOR UPDATE', sql)
         self.assertIn('ledger_account', sql)
+
+    def test_an_id_at_the_edge_of_its_column_is_written(self):
+        rows = self.pair()
+        rows[0].update(user_id=self.fan.id, related_id=ledger.MAX_ROW_ID)
+        entry = ledger.post('g1', rows)[0]
+        self.assertEqual(entry.related_id, ledger.MAX_ROW_ID)
+        self.assertEqual(ledger.check_row_id(ledger.MAX_ROW_ID, 'user_id'),
+                         ledger.MAX_ROW_ID)
+        self.assertIsNone(ledger.check_row_id(None, 'user_id'))
+
+    def test_the_id_bound_is_what_the_columns_hold_on_postgresql(self):
+        table = LedgerEntry.__table__
+        for name in ('user_id', 'related_id'):
+            self.assertEqual(table.c[name].type.compile(
+                dialect=postgresql.dialect()), 'INTEGER')
+        self.assertEqual(ledger.MAX_ROW_ID, 2 ** 31 - 1)
+
+
+class PayoutLockTests(ServiceCase):
+    """A payout locks `external` and the creator's account in the one sorted
+    order that every other event locks in, before it checks availability."""
+
+    def locked_names(self):
+        return mock.patch.object(ledger, 'lock_account',
+                                 wraps=ledger.lock_account)
+
+    def test_the_helper_locks_external_before_the_creator(self):
+        creator = 'user:%d' % self.creator.id
+        with self.locked_names() as lock:
+            row = ledger.lock_for_payout(self.creator.id)
+        names = [call.args[0] for call in lock.call_args_list]
+        self.assertEqual(names, ['external', creator])
+        self.assertEqual(names, sorted(names))
+        self.assertEqual((row.account, row.balance_cents), (creator, 0))
+        self.assertEqual(
+            {account.account for account in
+             db.session.scalars(sa.select(LedgerAccount))},
+            {'external', creator})
+
+    def test_the_helper_reads_the_balance_fresh(self):
+        ledger.post_charge('c1', self.creator.id, 3000)
+        row = ledger.lock_for_payout(self.creator.id)
+        self.assertEqual(row.balance_cents, 2700)
+
+    def test_the_post_after_the_helper_takes_nothing_in_a_new_order(self):
+        creator = 'user:%d' % self.creator.id
+        ledger.post_charge('c1', self.creator.id, 3000)
+        with self.locked_names() as lock:
+            row = ledger.lock_for_payout(self.creator.id)
+            self.assertGreaterEqual(row.balance_cents, 2000)
+            provider.payout(self.creator, 2000, 'payout-1')
+            ledger.post_payout('p1', self.creator.id, 2000)
+        names = [call.args[0] for call in lock.call_args_list]
+        self.assertEqual(names, ['external', creator, 'external', creator])
+        self.assertEqual(ledger.balance(creator), 700)
+        self.check_books()
+
+    def test_the_helper_refuses_an_id_that_is_not_a_real_int(self):
+        for bad in (True, 0, -1, 1.0, None, '1', 10 ** 18):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                ledger.lock_for_payout(bad)
+        db.session.flush()
+        self.assertEqual(self.count(LedgerAccount), 0)
 
 
 class OverdraftTests(ServiceCase):
@@ -968,7 +1042,7 @@ class EventTests(ServiceCase):
     def test_a_full_refund_gives_back_what_the_charge_split(self):
         ledger.post_charge('c1', self.creator.id, 1000, payer_id=self.fan.id)
         entries = ledger.post_refund('r1', self.creator.id, 1000,
-                                     payer_id=self.fan.id)
+                                     refunded_before=0, payer_id=self.fan.id)
         creator = self.account(self.creator)
         self.assertEqual(
             [(e.account, e.type, e.amount_cents) for e in entries],
@@ -993,7 +1067,7 @@ class EventTests(ServiceCase):
         ledger.post_charge('c1', self.creator.id, 1000)
         ledger.post_payout('p1', self.creator.id, 900)
         self.assertEqual(ledger.balance(creator), 0)
-        ledger.post_refund('r1', self.creator.id, 1000)
+        ledger.post_refund('r1', self.creator.id, 1000, refunded_before=0)
         self.assertEqual(ledger.balance(creator), -900)
         self.assertEqual(ledger.balance('platform'), 0)
         self.assertEqual(ledger.balance('external'), 900)
@@ -1061,7 +1135,8 @@ class EventTests(ServiceCase):
             lambda: ledger.post_unspent_return('return', 3, self.brand.id,
                                                100),
             lambda: ledger.post_charge('charge', self.creator.id, 1000),
-            lambda: ledger.post_refund('refund', self.creator.id, 200),
+            lambda: ledger.post_refund('refund', self.creator.id, 200,
+                                       refunded_before=0),
             lambda: ledger.post_payout('payout', self.creator.id, 100)]
         for event in events:
             first = event()
@@ -1082,7 +1157,8 @@ class EventTests(ServiceCase):
             lambda cents: ledger.post_unspent_return(
                 'e', 3, self.brand.id, cents),
             lambda cents: ledger.post_charge('e', self.creator.id, cents),
-            lambda cents: ledger.post_refund('e', self.creator.id, cents),
+            lambda cents: ledger.post_refund(
+                'e', self.creator.id, cents, refunded_before=0),
             lambda cents: ledger.post_payout('e', self.creator.id, cents)]
         for event in events:
             for cents in (0, -1, 1.5, True, '5', None):
@@ -1240,17 +1316,51 @@ class RefundPostingTests(ServiceCase):
         self.check_books()
 
     def test_a_refund_with_no_ref_takes_the_figure_it_is_given(self):
-        ledger.post_refund('group-0', self.creator.id, 100)
+        ledger.post_refund('group-0', self.creator.id, 100, refunded_before=0)
         ledger.post_refund('group-1', self.creator.id, 555,
                            refunded_before=100)
         self.assertEqual(self.rows('group-1')[2], ('platform', 'refund', -56))
+
+    def test_a_refund_names_its_charge_or_what_was_refunded_before(self):
+        with self.assertRaises(ValueError):
+            ledger.post_refund('group-0', self.creator.id, 100,
+                               payer_id=self.fan.id)
+        db.session.flush()
+        self.assertEqual(self.count(LedgerEntry), 4)
+        self.assertEqual(ledger.group_entries('group-0'), [])
+
+    def test_the_refunds_own_ref_is_refused_not_given_a_wrong_share(self):
+        self.refund(0, 100)
+        provider.refund(self.ref, 555, 'refund-1')
+        own = provider.payment_for('refund-1').provider_ref
+        self.assertRegex(own, r'^re_[0-9a-f]{20}$')
+        for before in (None, 100):
+            with self.assertRaises(ValueError, msg=repr(before)):
+                ledger.post_refund(
+                    'group-1', self.creator.id, 555, refunded_before=before,
+                    payer_id=self.fan.id, provider_ref=own)
+        db.session.flush()
+        self.assertEqual(ledger.group_entries('group-1'), [])
+        ledger.post_refund('group-1', self.creator.id, 555,
+                           payer_id=self.fan.id, provider_ref=self.ref)
+        self.assertEqual(self.rows('group-1')[2], ('platform', 'refund', -56))
+
+    def test_a_ref_no_charge_row_carries_is_refused(self):
+        ledger.post_payout('payout', self.creator.id, 100,
+                           provider_ref='po_1')
+        for ref in ('ch_missing', 'po_1', ''):
+            with self.assertRaises(ValueError, msg=repr(ref)):
+                ledger.post_refund('group-0', self.creator.id, 100,
+                                   refunded_before=0, provider_ref=ref)
+        db.session.flush()
+        self.assertEqual(ledger.group_entries('group-0'), [])
 
     def test_a_bad_figure_or_ref_is_refused(self):
         for before in (-1, 1.5, True, '5'):
             with self.assertRaises(ValueError, msg=repr(before)):
                 ledger.post_refund('g', self.creator.id, 100,
                                    refunded_before=before)
-        for ref in (5, 'r' * 65):
+        for ref in (5, 'r' * 65, 'r\x00'):
             with self.assertRaises(ValueError, msg=repr(ref)):
                 ledger.post_refund('g', self.creator.id, 100,
                                    provider_ref=ref)
@@ -1289,6 +1399,27 @@ class AccountNameTests(ServiceCase):
             self.assertEqual(function(10 ** 18 - 1),
                              prefix + '999999999999999999')
 
+    def test_an_id_the_user_and_related_columns_cannot_hold_is_refused(self):
+        big = ledger.MAX_ROW_ID + 1
+        events = [
+            lambda: ledger.post_charge('e', big, 100),
+            lambda: ledger.post_charge('e', self.creator.id, 100,
+                                       payer_id=big),
+            lambda: ledger.post_charge('e', self.creator.id, 100,
+                                       related_id=big),
+            lambda: ledger.post_refund('e', self.creator.id, 100,
+                                       refunded_before=0, payer_id=big),
+            lambda: ledger.post_payout('e', big, 100),
+            lambda: ledger.post_topup('e', big, 100),
+            lambda: ledger.post_campaign_launch('e', big, 1, 100),
+            lambda: ledger.post_unspent_return('e', 1, big, 100)]
+        for event in events:
+            with self.assertRaises(ValueError):
+                event()
+        db.session.flush()
+        self.assertEqual(self.count(LedgerEntry), 0)
+        self.assertEqual(self.count(LedgerAccount), 0)
+
     def test_every_event_refuses_an_id_that_is_not_a_real_int(self):
         for bad in (True, 1.0, None, '1', 0):
             events = [
@@ -1301,7 +1432,7 @@ class AccountNameTests(ServiceCase):
                 lambda: ledger.post_unspent_return('e', bad, 1, 100),
                 lambda: ledger.post_unspent_return('e', 1, bad, 100),
                 lambda: ledger.post_charge('e', bad, 100),
-                lambda: ledger.post_refund('e', bad, 100),
+                lambda: ledger.post_refund('e', bad, 100, refunded_before=0),
                 lambda: ledger.post_payout('e', bad, 100)]
             for event in events:
                 with self.assertRaises(ValueError, msg=repr(bad)):
