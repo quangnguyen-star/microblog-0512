@@ -19,8 +19,13 @@ writer anyway. Every event touches `external` or `platform` or both, so money
 events of all callers queue on those two rows until the first commits: a job
 that posts many events (the renewals) must commit once per subscription, never
 once for the whole run. A caller that checks a balance before posting (a payout
-needs money available) must `lock_account` that account first and check after,
-or two requests both pass the check.
+needs money available) must lock every account the posting will take, in that
+one sorted order, and check after, or two requests both pass the check: a
+payout calls `lock_for_payout(creator_id)` (which locks `external` and the
+creator's account) before it reads the balance. Locking the creator's account
+alone and letting `post_payout` take `external` after it is the reverse of the
+order a tip, refund or top-up takes (`external`, `platform`, `user:<id>`), a
+cycle that PostgreSQL ends by aborting one side.
 
 The lock order across the package is the charge's `payment` row first (what
 `provider.refund` locks), then the ledger accounts in sorted order.
@@ -74,6 +79,10 @@ FEE_PERCENT = 10
 MAX_CENTS = 10 ** 12
 # One past the largest id ACCOUNT_PATTERN reads (eighteen digits).
 MAX_ACCOUNT_ID = 10 ** 18
+# The largest user_id and related_id: both columns are 32-bit integers, far
+# narrower than an account id, and an id beyond them fails on PostgreSQL at
+# flush rather than here.
+MAX_ROW_ID = 2 ** 31 - 1
 # Room for ':<row number>' in the 96-character idem_key column.
 GROUP_KEY_MAX = 90
 IDEM_KEY_MAX = 96
@@ -137,10 +146,21 @@ def check_group_key(group_key):
 
 def check_provider_ref(provider_ref):
     if provider_ref is not None and (not isinstance(provider_ref, str)
-                                     or len(provider_ref) > PROVIDER_REF_MAX):
-        raise ValueError('a provider_ref is a string of at most %d characters'
-                         % PROVIDER_REF_MAX)
+                                     or len(provider_ref) > PROVIDER_REF_MAX
+                                     or '\x00' in provider_ref):
+        raise ValueError('a provider_ref is a string of at most %d '
+                         'characters, without NUL' % PROVIDER_REF_MAX)
     return provider_ref
+
+
+def check_row_id(value, what):
+    """`value` when it is None or a real int from 1 up to what the 32-bit
+    user_id and related_id columns hold; `what` names it in the error."""
+    if value is not None and (not is_int(value)
+                              or not 0 < value <= MAX_ROW_ID):
+        raise ValueError('a %s is a positive whole-number id of at most %d, '
+                         'or None' % (what, MAX_ROW_ID))
+    return value
 
 
 def clean_row(group_key, index, row):
@@ -154,9 +174,10 @@ def clean_row(group_key, index, row):
     if not is_int(amount) or amount == 0 or abs(amount) > MAX_CENTS:
         raise ValueError('a row moves a whole number of cents, not zero')
     kind = row.get('type')
-    if not isinstance(kind, str) or not 0 < len(kind) <= TYPE_MAX:
-        raise ValueError('a row has a type of at most %d characters'
-                         % TYPE_MAX)
+    if (not isinstance(kind, str) or not 0 < len(kind) <= TYPE_MAX
+            or '\x00' in kind):
+        raise ValueError('a row has a type of at most %d characters, '
+                         'without NUL' % TYPE_MAX)
     idem_key = row.get('idem_key') or '%s:%d' % (group_key, index)
     if (not isinstance(idem_key, str) or len(idem_key) > IDEM_KEY_MAX
             or '\x00' in idem_key):
@@ -165,12 +186,9 @@ def clean_row(group_key, index, row):
     user_id = row.get('user_id')
     if user_id is None and account.startswith('user:'):
         user_id = int(account[len('user:'):])
-    if user_id is not None and not is_int(user_id):
-        raise ValueError('a user_id is an integer or None')
+    check_row_id(user_id, 'user_id')
     provider_ref = check_provider_ref(row.get('provider_ref'))
-    related_id = row.get('related_id')
-    if related_id is not None and not is_int(related_id):
-        raise ValueError('a related_id is an integer or None')
+    related_id = check_row_id(row.get('related_id'), 'related_id')
     return {'account': account, 'user_id': user_id, 'type': kind,
             'amount_cents': amount, 'idem_key': idem_key,
             'provider_ref': provider_ref, 'related_id': related_id}
@@ -213,6 +231,18 @@ def lock_accounts(names):
     """Lock the accounts in `names` in sorted order and return their
     ledger_account rows by name."""
     return {name: lock_account(name) for name in sorted(names)}
+
+
+def lock_for_payout(creator_id):
+    """Lock what a payout of `creator_id` takes, `external` and the creator's
+    account, in sorted order (`external` first), and return the creator's
+    ledger_account row, read fresh. Call it BEFORE the availability check and
+    keep the check, `provider.payout` and `post_payout` in the same
+    transaction: `post_payout` then finds both rows already held. Locking the
+    creator's account alone first is the reverse of the order a tip, refund or
+    top-up locks in and deadlocks against them."""
+    creator = user_account(creator_id)
+    return lock_accounts({EXTERNAL, creator})[creator]
 
 
 def group_entries(group_key):
@@ -337,6 +367,17 @@ def refunds_held(group_key, provider_ref):
     return int(db.session.scalar(total))
 
 
+def charge_posted(provider_ref):
+    """Whether a `charge` row on `external` carries `provider_ref`: the ref
+    of a charge `post_charge` wrote, and no other (a refund's own ref is on
+    `refund` rows only). Scans the `external` account, like `refunds_held`."""
+    return db.session.scalar(
+        sa.select(LedgerEntry.id)
+        .where(LedgerEntry.account == EXTERNAL, LedgerEntry.type == CHARGE,
+               LedgerEntry.provider_ref == provider_ref)
+        .limit(1)) is not None
+
+
 def post_refund(group_key, creator_id, cents, refunded_before=None,
                 payer_id=None, provider_ref=None, related_id=None):
     """A refund of `cents` of a charge: external +r, creator -(r - f),
@@ -345,16 +386,21 @@ def post_refund(group_key, creator_id, cents, refunded_before=None,
     so a full refund in any number of steps leaves the creator and the
     platform at zero.
 
-    `f` depends on what the charge had already refunded. Pass `provider_ref`,
-    the provider_ref of the CHARGE being refunded (the ref `post_charge` wrote
-    on its rows, not the ref of the refund), and the figure is read from the
-    refund rows the ledger already holds for that ref: it does not depend on
-    whether `provider.refund` ran before or after this call, nor on how many
-    refunds came later when this group is repeated. `refunded_before`, if also
-    given, must equal that figure (ValueError otherwise, nothing written): it
-    exists for a charge whose rows carry no ref, where it is the cents refunded
-    before this refund and defaults to 0. Never pass `Payment.refunded_cents`
-    read after `provider.refund`: that includes this refund.
+    `f` depends on what the charge had already refunded, so one of
+    `provider_ref` and `refunded_before` is required (ValueError otherwise).
+    Pass `provider_ref`, the provider_ref of the CHARGE being refunded (the ref
+    `post_charge` wrote on its rows, not the ref of the refund), and the
+    figure is read from the refund rows the ledger already holds for that ref:
+    it does not depend on whether `provider.refund` ran before or after this
+    call, nor on how many refunds came later when this group is repeated. A
+    `provider_ref` that no `charge` row on `external` carries is a ValueError,
+    which is what a refund's own `re_` ref is: it would count no earlier
+    refund and give every step after the first a wrong fee share.
+    `refunded_before`, if also given, must equal that figure (ValueError
+    otherwise, nothing written): on its own it is for a charge whose rows
+    carry no ref, where it is the cents refunded before this refund (0 for the
+    first). Never pass `Payment.refunded_cents` read after `provider.refund`:
+    that includes this refund.
     """
     check_cents(cents)
     creator = user_account(creator_id)
@@ -363,7 +409,15 @@ def post_refund(group_key, creator_id, cents, refunded_before=None,
     if refunded_before is not None and (not is_int(refunded_before)
                                         or refunded_before < 0):
         raise ValueError('refunded_before is whole cents, zero or more')
+    if provider_ref is None and refunded_before is None:
+        raise ValueError(
+            'a refund needs the charge\'s provider_ref, or refunded_before '
+            'for a charge whose rows carry no ref')
     if provider_ref is not None:
+        if not charge_posted(provider_ref):
+            raise ValueError(
+                'provider_ref is not the ref of a charge in the ledger: pass '
+                'the CHARGE\'s ref, not the refund\'s own')
         lock_accounts({EXTERNAL, PLATFORM, creator})
         held = refunds_held(group_key, provider_ref)
         if refunded_before is not None and refunded_before != held:
@@ -372,7 +426,6 @@ def post_refund(group_key, creator_id, cents, refunded_before=None,
                 'charge: pass the charge\'s provider_ref and let the ledger '
                 'count the earlier refunds')
         refunded_before = held
-    refunded_before = refunded_before or 0
     fee = fee_for(refunded_before + cents) - fee_for(refunded_before)
     return post_event(group_key, [
         line(EXTERNAL, REFUND, cents, payer_id, provider_ref, related_id),

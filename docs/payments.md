@@ -78,6 +78,14 @@ amount, account, type, user, ref, related id, idem_key or row count) is a 409
 `key_in_use` and writes nothing. An `idem_key` another group holds is a 409.
 `balance_after` is computed. `balance(account)` reads a balance.
 
+A row's `type` and `provider_ref` may not contain a NUL character, like a key,
+and `user_id` and `related_id` are `None` or a positive whole number of at most
+`MAX_ROW_ID` (2**31 - 1: both columns are 32-bit integers). Each is a
+`ValueError` before anything is written, so a bad value never reaches
+PostgreSQL and becomes a flush error. An account id is bounded separately (18
+digits), but a `user:<id>` row takes its `user_id` from the account, so an id
+past `MAX_ROW_ID` is refused there too.
+
 Each account has a `ledger_account` row, inserted if missing and locked with
 SELECT ... FOR UPDATE in sorted account order, so balances are serialised per
 account.
@@ -99,7 +107,7 @@ One function per event, each returning the entries of its group (the fee is
 | Function | Rows |
 | --- | --- |
 | `post_charge(key, creator_id, A, payer_id=None, ...)` | external -A (`charge`), creator +A (`earning`), creator -F (`fee`), platform +F (`fee`) |
-| `post_refund(key, creator_id, r, refunded_before=None, payer_id=None, provider_ref=None, ...)` | external +r, creator -(r-f), platform -f (all `refund`); `f` is the fee share of the refund, so steps add up to the fee exactly (see Refunds) |
+| `post_refund(key, creator_id, r, refunded_before=None, payer_id=None, provider_ref=None, ...)` | external +r, creator -(r-f), platform -f (all `refund`); `f` is the fee share of the refund, so steps add up to the fee exactly; one of `refunded_before` and `provider_ref` is required (see Refunds) |
 | `post_payout(key, creator_id, X, ...)` | creator -X, external +X (`payout`) |
 | `post_topup(key, brand_id, T, ...)` | external -T, brand +T (`topup`) |
 | `post_campaign_launch(key, brand_id, campaign_id, B, ...)` | brand -B, campaign +B (`campaign_launch`) |
@@ -116,7 +124,11 @@ is what the 7-day available balance reads.
 The fee share `f` of a refund depends on how much of the charge was refunded
 before it. `post_refund` reads that from the ledger: pass `provider_ref`, the
 ref of the CHARGE (the one `post_charge` wrote on its rows, not the refund's
-own ref), and it sums the `refund` rows on `external` that carry that ref. The
+own ref, which starts `re_`), and it sums the `refund` rows on `external` that
+carry that ref. A `provider_ref` that no `charge` row on `external` carries is
+a `ValueError`, so the refund's own ref, a typo and a payout's ref are all
+refused instead of counting no earlier refund and giving every step after the
+first a wrong fee share. The
 figure counts only the refunds written before the group when the group is
 already there, so repeating a refund group later, after more refunds, writes
 nothing. Because it comes from the ledger rather than from the `payment` row,
@@ -135,8 +147,10 @@ includes this refund. If `refunded_before` is also given it must equal what the
 ledger holds for that ref, else `ValueError` and nothing is written, so the
 wrong figure fails loudly instead of posting a wrong fee share (the group would
 still sum to zero). `refunded_before` alone, without a `provider_ref`, is for a
-charge whose rows carry no ref; it then defaults to 0, which is right only for
-the first refund. Reading the refund rows scans the `external` account (nothing
+charge whose rows carry no ref; it is then the cents refunded before this
+refund, 0 for the first. One of the two is required: a call with neither is a
+`ValueError`, not a silent 0 that is wrong for every refund after the first.
+Reading the charge and refund rows scans the `external` account (nothing
 indexes `provider_ref`); refunds are rare.
 
 ## Locks and commits
@@ -151,15 +165,54 @@ order.
   app waits behind an open transaction that has posted. A job that handles many
   items (the renewals) must commit once per subscription, never once for the
   whole run, or it blocks all other money for its duration.
-- **Check after you lock.** A payout availability check (balance minus the last
-  seven days of net earnings, at least 2,000 cents) must first
-  `ledger.lock_account(ledger.user_account(creator_id))`, then read the balance
-  and the window, then `provider.payout` and `ledger.post_payout`. A check made
-  before the lock lets two requests both pass it and overdraw the account.
+- **Check after you lock, in the one order.** A payout availability check
+  (balance minus the last seven days of net earnings, at least 2,000 cents)
+  must first call `ledger.lock_for_payout(creator_id)`, which locks
+  `ledger.lock_accounts({EXTERNAL, user_account(creator_id)})` in sorted order
+  (`external`, then `user:<id>`) and returns the creator's `ledger_account` row;
+  then read the balance and the window, then `provider.payout` and
+  `ledger.post_payout`, all in the one transaction. A check made before the
+  lock lets two requests both pass it and overdraw the account.
   `provider.payout` and `post_payout` do not check availability themselves, and
   a payout row cannot take a `user:` account below zero, so the second would
   be a 409 rather than silent.
+
+  Do not lock the creator's account alone first
+  (`lock_account(user_account(id))`) and leave `external` to `post_payout`.
+  That holds `user:<id>` while waiting for `external`, which sorts before it;
+  a tip, refund or top-up holds `external` (it locks `external`, `platform`,
+  `user:<id>` in that order) and waits for `user:<id>`: a cycle, and PostgreSQL
+  aborts one of the two with a deadlock. The rule for any caller that checks
+  before it posts is to lock every account its posting takes, in sorted order,
+  before the check.
 - **Amounts are bounded technically, not by the business.** `MAX_CENTS` is
   10**12 cents, the room the 64-bit columns leave, enforced by `check_cents` so
   nothing can overflow. A tip or a top-up that a person types must be capped
   by its own service far below that.
+
+## Idempotency keys for the cards built on this
+
+`provider.charge` replays strictly (see Provider calls): a key repeated for the
+same token, amount and kind returns the first result, and the same key with
+anything different is a 409 `key_in_use`. Design every key for that rule, or a
+legitimate retry fails.
+
+- **A renewal retried with a new card carries the card or the attempt in its
+  key.** `POST /api/subscriptions/<id>/retry {card_token}` pays an overdue
+  period with a new card. A key made of the subscription and period alone
+  (`renewal:<subscription>:<period_start>`) is the key of the declined first
+  attempt: it replays as declined without charging anything, and with a new
+  card it is a 409 `key_in_use`. Use the payment method or an attempt number
+  as well (`renewal:<subscription>:<period_start>:<payment_method_id>`, or
+  `...:attempt:<n>` for the hourly job), so each card and each attempt has its
+  own key, and the same attempt repeated after a crash still replays to its
+  first result.
+- **A tier-change charge retried after a crash charges the same cents.** The
+  upgrade charge is the prorated difference for the rest of the period, which
+  depends on the clock. Recomputed on the retry it is a different amount under
+  the same key, a 409. Store the prorated amount (on the pending change or the
+  subscription) or pin the instant it is computed from before the first
+  `provider.charge`, and charge that stored figure every time.
+- The ledger group key of an event follows the same rule: a repeat must build
+  the same rows, so derive the group key from what identifies the event and
+  take the amounts from the stored record, never from a recomputation.
