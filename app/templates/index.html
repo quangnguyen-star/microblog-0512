@@ -25,6 +25,8 @@
         </div>
         {{ form.submit(class='btn btn-primary mb-3') }}
     </form>
+    {% elif posting_blocked %}
+    <p class="alert alert-warning" data-testid="posting-blocked">{{ posting_blocked }}</p>
     {% endif %}
     {% for post in posts %}
         {% include '_post.html' %}

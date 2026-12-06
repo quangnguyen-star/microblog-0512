@@ -1,0 +1,28 @@
+{% set view = moderation[post.id] %}
+<div class="card card-body mt-3" data-testid="post-moderation-{{ post.id }}">
+    {% if view.status == 'hidden_pending' %}
+    <p class="mb-0 fw-semibold" data-testid="post-status-{{ post.id }}">{{ _('Hidden while under review') }}</p>
+    {% elif view.status == 'removed' %}
+    <p class="mb-1 fw-semibold" data-testid="post-status-{{ post.id }}">{{ _('Removed') }}</p>
+    {% if view.reason_label %}
+    <p class="mb-1" data-testid="removal-reason-{{ post.id }}">{{ _('Reason: %(reason)s', reason=view.reason_label) }}</p>
+    {% endif %}
+    {% if view.note %}
+    <p class="mb-1" data-testid="removal-note-{{ post.id }}">{{ view.note }}</p>
+    {% endif %}
+    {% endif %}
+    {% if view.appeal %}
+    {% set appeal_labels = {'open': _('Appeal: open'), 'restored': _('Appeal: restored'), 'upheld': _('Appeal: upheld')} %}
+    <p class="mb-0" data-testid="appeal-status-{{ post.id }}">{{ appeal_labels.get(view.appeal.status, view.appeal.status) }}</p>
+    {% elif view.can_appeal %}
+    <form class="mt-2" method="post" action="{{ url_for('main.appeal_post', post_id=post.id) }}" data-testid="appeal-form-{{ post.id }}">
+        {{ appeal_form.csrf_token(id=False) if appeal_form.csrf_token }}
+        <div class="mb-2">
+            <label for="appeal-note-{{ post.id }}" class="form-label">{{ _('Appeal note') }}</label>
+            <textarea id="appeal-note-{{ post.id }}" name="note" class="form-control" rows="3" maxlength="500"></textarea>
+            <div class="form-text" data-testid="appeal-note-counter" data-counter-for="appeal-note-{{ post.id }}">0 / 500</div>
+        </div>
+        <button type="submit" class="btn btn-outline-primary btn-sm">{{ _('Appeal removal') }}</button>
+    </form>
+    {% endif %}
+</div>

@@ -8,10 +8,17 @@ from flask_babel import _, lazy_gettext as _l
 from app import db
 from app.gifs import is_giphy_url
 from app.models import User
+from app.moderation.rules import REASON_LABELS, REPORT_REASONS
 
 
 def strip_whitespace(value):
     return value.strip() if isinstance(value, str) else value
+
+
+def normalize_newlines(value):
+    # A browser counts a line break as one character in maxlength but submits
+    # it as two, so the note would be over the limit for the service.
+    return value.replace('\r\n', '\n') if isinstance(value, str) else value
 
 
 class EditProfileForm(FlaskForm):
@@ -76,3 +83,20 @@ class MessageForm(FlaskForm):
     message = TextAreaField(_l('Message'), validators=[
         DataRequired(), Length(min=1, max=140)])
     submit = SubmitField(_l('Submit'))
+
+
+class ReportForm(FlaskForm):
+    # The reason and the note are checked by report_post, which answers with
+    # the message the page flashes, so the form only guards the CSRF token.
+    reason = SelectField(
+        _l('Reason'), validate_choice=False,
+        choices=[(reason, REASON_LABELS[reason])
+                 for reason in REPORT_REASONS])
+    note = TextAreaField(_l('Note (optional)'),
+                         filters=[normalize_newlines])
+    submit = SubmitField(_l('Send report'))
+
+
+class AppealForm(FlaskForm):
+    note = TextAreaField(_l('Appeal note'), filters=[normalize_newlines])
+    submit = SubmitField(_l('Appeal removal'))

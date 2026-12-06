@@ -8,9 +8,10 @@ import sqlalchemy as sa
 from langdetect import detect, LangDetectException
 from app import db
 from app.countries import country_name, flag_emoji, get_countries
-from app.main.forms import EditProfileForm, EmptyForm, PostForm, SearchForm, \
-    MessageForm
+from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
+    SearchForm, MessageForm
 from app.models import User, Post, Message, Notification
+from app.moderation.author import MODERATED_STATUSES, moderation_views
 from app.pagination import requested_page, last_page_redirect
 from app.translate import translate
 from app.main import bp
@@ -63,6 +64,13 @@ def get_visible_post_or_404(post_id):
         Post.id == post_id, Post.visible_to(current_user)))
 
 
+def posting_block_message(user):
+    if not user.is_posting_blocked():
+        return None
+    return _('You cannot post until %(until)s UTC.',
+             until=user.posting_blocked_until.strftime('%Y-%m-%d %H:%M'))
+
+
 def commit_bookmark_change():
     try:
         db.session.commit()
@@ -74,8 +82,12 @@ def commit_bookmark_change():
 @bp.route('/index', methods=['GET', 'POST'])
 @login_required
 def index():
-    form = PostForm()
-    if form.validate_on_submit():
+    blocked_message = posting_block_message(current_user)
+    if blocked_message and request.method == 'POST':
+        flash(blocked_message)
+        return redirect(url_for('main.index'))
+    form = None if blocked_message else PostForm()
+    if form is not None and form.validate_on_submit():
         try:
             language = detect(form.post.data)
         except LangDetectException:
@@ -101,6 +113,7 @@ def index():
     return render_template('index.html', title=_('Home'), form=form,
                            posts=posts.items, next_url=next_url,
                            prev_url=prev_url,
+                           posting_blocked=blocked_message,
                            bookmarked_ids=bookmarked_ids_of(posts.items))
 
 
@@ -131,8 +144,15 @@ def explore():
 def user(username):
     user = db.first_or_404(sa.select(User).where(User.username == username))
     page = requested_page()
-    query = user.posts.select().where(
-        Post.visible_to(current_user)).order_by(Post.timestamp.desc())
+    own_profile = user.id == current_user.id
+    shown = Post.visible_to(current_user)
+    if own_profile:
+        # An author still sees the posts that are hidden pending review or
+        # removed, labelled; nobody else does, and a post an admin hid by hand
+        # stays out of it.
+        shown = sa.or_(shown,
+                       Post.moderation_status.in_(MODERATED_STATUSES))
+    query = user.posts.select().where(shown).order_by(Post.timestamp.desc())
     posts = db.paginate(query, page=page,
                         per_page=current_app.config['POSTS_PER_PAGE'],
                         error_out=False)
@@ -145,8 +165,11 @@ def user(username):
     prev_url = url_for('main.user', username=user.username,
                        page=posts.prev_num) if posts.has_prev else None
     form = EmptyForm()
+    moderation = moderation_views(posts.items) if own_profile else {}
     return render_template('user.html', user=user, posts=posts.items,
                            next_url=next_url, prev_url=prev_url, form=form,
+                           moderation=moderation,
+                           appeal_form=AppealForm() if moderation else None,
                            bookmarked_ids=bookmarked_ids_of(posts.items))
 
 
@@ -274,8 +297,11 @@ def set_post_hidden(post_id, hidden):
     form = EmptyForm()
     if form.validate_on_submit():
         post = db.get_or_404(Post, post_id)
-        post.hidden = hidden
-        db.session.commit()
+        if not hidden and post.moderation_status in MODERATED_STATUSES:
+            flash(_('This post is under moderation and cannot be unhidden.'))
+        else:
+            post.hidden = hidden
+            db.session.commit()
     else:
         flash(_('The post could not be updated. Please try again.'))
     return redirect(safe_next_url(request.form.get('next'))

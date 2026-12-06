@@ -56,4 +56,7 @@
         {% include '_post.html' %}
     {% endfor %}
     {% include '_pagination.html' %}
+    {% if appeal_form %}
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+    {% endif %}
 {% endblock %}

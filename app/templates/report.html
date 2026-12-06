@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Report a post') }}</h1>
+    <blockquote class="blockquote border-start ps-3 mb-4" data-testid="report-post-body">
+        {{ post.body }}
+    </blockquote>
+    <form action="" method="post">
+        {{ form.hidden_tag() }}
+        {%- for field, errors in form.errors.items() %}
+            {%- if form[field].widget.input_type == 'hidden' %}
+                {%- for error in errors %}
+        <div class="text-danger small mb-2" role="alert">{{ error }}</div>
+                {%- endfor %}
+            {%- endif %}
+        {%- endfor %}
+        <div class="mb-3">
+            {{ form.reason.label(class='form-label') }}
+            {{ form.reason(class='form-select') }}
+        </div>
+        <div class="mb-3">
+            {{ form.note.label(class='form-label') }}
+            {{ form.note(class='form-control', rows=3, maxlength=300) }}
+            <div class="form-text" data-testid="report-note-counter" data-counter-for="note">{{ (form.note.data or '')|length }} / 300</div>
+        </div>
+        {{ form.submit(class='btn btn-primary') }}
+        <a class="btn btn-link" href="{{ url_for('main.index') }}">{{ _('Cancel') }}</a>
+    </form>
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+{% endblock %}

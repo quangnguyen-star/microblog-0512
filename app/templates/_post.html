@@ -45,8 +45,15 @@
                     {% endif %}
                 </form>
                 {% endif %}
+                {% if current_user.is_authenticated and post.user_id != current_user.id and not post.hidden and post.moderation_status in ('visible', 'restored') %}
+                <br>
+                <a class="small" href="{{ url_for('main.report_post', post_id=post.id) }}" data-testid="report-post-{{ post.id }}">{{ _('Report') }}</a>
+                {% endif %}
+                {% if moderation is defined and post.id in moderation %}
+                {% include '_post_moderation.html' %}
+                {% endif %}
             </td>
-            {% if bookmarked_ids is defined %}
+            {% if bookmarked_ids is defined and (not post.hidden or current_user.is_admin) %}
             {% set is_bookmarked = post.id in bookmarked_ids %}
             {% set bookmark_label = _('Remove bookmark') if is_bookmarked else _('Bookmark post') %}
             <td width="40px" class="text-end">
