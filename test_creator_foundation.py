@@ -167,7 +167,7 @@ WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
              ('get', '/moderation/lists'))
 API_STUBS = (
-    ('post', '/api/payments/cards'), ('get', '/api/audio-rooms'),
+    ('get', '/api/audio-rooms'),
     ('get', '/api/audio-rooms/1'), ('post', '/api/audio-rooms/1/interest'),
     ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
     ('get', '/api/me/tiers'), ('post', '/api/me/tiers/help'),
