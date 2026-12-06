@@ -7,20 +7,29 @@ The services are in `app/articles/` and are described in their docstrings (`serv
 | Path | What it does |
 | --- | --- |
 | `GET /articles` | The author's own articles, newest change first, each with its status and its updated date. An admin also sees a link to the domains page. |
-| `GET`, `POST /articles/new` | The editor for a new article. Saving makes a draft and opens `/articles/<id>/edit`. |
+| `GET`, `POST /articles/new` | The editor for a new article. Saving makes a draft and opens `/articles/<id>/edit`. A form sent twice (a double click) saves one draft: the same author sending the same title and text within 10 seconds gets the draft that already exists. The form also turns its button off once it is sent (`static/submit_once.js`). |
 | `GET`, `POST /articles/<id>/edit` | The editor: title, Markdown body, tags, a cover GIF from the GIF picker, the call to action (heading, text, button label and link) and the address (slug). A blank slug keeps the current one; a new one is checked before anything is saved, and the old one keeps redirecting. |
-| `POST /articles/<id>/schedule`, `draft`, `publish`, `unpublish`, `delete` | The state buttons. `schedule` takes `publish_at` (a `datetime-local` value, read as UTC), `draft` is the move from scheduled back to draft. A move the article cannot make (409), a text with nothing in it (400) and a blocked author (403) are flashed on the editor; an article of someone else is a 404. |
+| `POST /articles/<id>/schedule`, `draft`, `publish`, `unpublish` | The state buttons. `schedule` takes `publish_at` (a `datetime-local` value, read in the author's time zone, see below), `draft` is the move from scheduled back to draft. A move the article cannot make (409), a text with nothing in it (400) and a blocked author (403) are flashed on the editor; an article of someone else is a 404. |
+| `GET`, `POST /articles/<id>/delete` | Deleting is never one click. The editor's Delete link opens a page that says the delete is for good, and only the POST of that page (it carries `confirm=yes` and the CSRF token) deletes the draft or unpublished article. A POST without the confirmation deletes nothing and says so on the editor. The GET of an article that cannot be deleted goes back to the editor with the reason. |
 | `GET /articles/<id>/revisions` | The versions that were live, newest first. A draft has none. |
+
+The times on these pages are in the author's own time zone (`User.effective_timezone()`: the zone they chose, else the first zone of their country, else UTC), each with its offset from UTC, for example `2027-07-15 12:00 UTC-04:00`. The schedule field is labelled with the zone name, for example `Publish at (America/New_York)`. A time that the clocks skip when they go forward is a 400 that names the problem (`... does not exist in America/New_York ...`); a time they show twice when they go back is read as the first of the two. The API is not affected: its `publish_at` carries its own offset and a time without one is UTC.
 
 ## Public pages (no sign-in)
 
 | Path | What it does |
 | --- | --- |
-| `GET /a/<slug>` | The article. The head has the title, the description, the canonical address (built on `PUBLIC_BASE_URL`), the Open Graph tags and the JSON-LD `Article` (`</` is escaped). It shows the call to action only while its domain is still on the allow-list, and a Report link to the companion post. An old slug answers a 301 to the current one. A draft, a scheduled or an unpublished article, and an article whose companion post is hidden or removed, are a 404 for everyone but the author, who sees it under a banner and with `noindex`. |
-| `GET /sitemap.xml` | Published articles with their last modified time. An article whose companion post is hidden is left out. |
-| `GET /authors/<username>/rss.xml` | RSS 2.0 of the author's 50 newest published articles. |
+| `GET /a/<slug>` | The article. The head has the title, the description, the canonical address (built on `PUBLIC_BASE_URL`), the Open Graph tags and the JSON-LD `Article` (`</` is escaped). It shows the call to action only while its domain is still on the allow-list, and a Report link to the companion post. An old slug answers a 301 to the current one. A draft, a scheduled or an unpublished article, and an article whose companion post is hidden or removed, are a 404 for everyone but the author. The author sees it under a banner, and a page with a banner is private: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex` and a `robots` meta tag. The meta tag follows the banner, not the status, so a published article that moderators hold gets it too. |
+| `GET /sitemap.xml` | Published articles with their last modified time. An article whose companion post is hidden is left out. It reads only the slug and the two dates of up to 50000 articles, never their text. |
+| `GET /authors/<username>/rss.xml` | RSS 2.0 of the author's 50 newest published articles. Each item's `guid` is `article-<id>@<host>` with `isPermaLink="false"`, so a new slug does not make readers see a new item. |
 
-A timeline shows the companion post of a published article with an "Article" badge and a link to the page (`post/badges/_article.html`).
+The article page for an anonymous reader, the sitemap and the feed are answered with `Cache-Control: public, max-age=300` and an `ETag` of the body, so a request that sends it back in `If-None-Match` gets a 304. A signed-in reader's page carries their name and their forms, so it gets `Cache-Control: private, no-cache` and is kept by their browser alone.
+
+A timeline shows the companion post of a published article with an "Article" badge and a link to the page (`post/badges/_article.html`). The articles of all the posts on a page are read in one query before it renders, as the like counts are.
+
+### Known limit: moderators and a hidden article
+
+A moderator gets a 404 for an article whose companion post is hidden or removed, like everyone but its author. The spec says so. Moderators work on the companion post (`/moderation`, `/moderation/post/<id>`), so there is no moderator view of the article page itself while it is held.
 
 ## Call to action domains (admin only)
 
@@ -28,7 +37,7 @@ A timeline shows the companion post of a published article with an "Article" bad
 
 ## API
 
-Every endpoint needs a bearer token and works on the signed-in author's own articles; someone else's article, an unknown id and an id past the database range are a 404. Errors are `{"error": message}`. The body of a write is a JSON object and a field that is not named below is a 400.
+Every endpoint needs a bearer token and works on the signed-in author's own articles; someone else's article, an unknown id and an id past the database range are a 404. Errors are `{"error": message}`. The body of a write is a JSON object and a field that is not named below is a 400. Text the database cannot store, a NUL character or a lone surrogate (which does not encode to UTF-8), in the title, the body, a tag or a call to action field is a 400 as well.
 
 | Endpoint | Body | Answer |
 | --- | --- | --- |

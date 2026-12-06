@@ -7,9 +7,9 @@
     {% if article %}
     <p class="text-body-secondary">
         <span class="badge text-bg-secondary fs-6" data-testid="article-status">{{ status_labels[article.status] }}</span>
-        <span class="ms-2" data-testid="article-updated">{{ _('Updated %(when)s UTC', when=article.updated_at.strftime(time_format)) }}</span>
+        <span class="ms-2" data-testid="article-updated">{{ _('Updated %(when)s', when=local_time(article.updated_at)) }}</span>
         {% if article.status == 'scheduled' and article.scheduled_for %}
-        <span class="ms-2" data-testid="article-scheduled">{{ _('Goes out %(when)s UTC', when=article.scheduled_for.strftime(time_format)) }}</span>
+        <span class="ms-2" data-testid="article-scheduled">{{ _('Goes out %(when)s', when=local_time(article.scheduled_for)) }}</span>
         {% endif %}
         <a class="ms-2" href="{{ url_for('main.article_page', slug=article.slug) }}" data-testid="article-view">{{ _('View article') if article.status == 'published' else _('Preview') }}</a>
         <a class="ms-2" href="{{ url_for('main.article_revisions', article_id=article.id) }}" data-testid="article-revisions-link">{{ ngettext('%(num)d revision', '%(num)d revisions', revision_count) }}</a>
@@ -18,7 +18,7 @@
     {% if error %}
     <div class="alert alert-danger" role="alert" data-testid="article-form-error">{{ error }}</div>
     {% endif %}
-    <form action="{{ form_url }}" method="post" novalidate data-testid="article-form">
+    <form action="{{ form_url }}" method="post" novalidate data-submit-once data-testid="article-form">
         {{ form.hidden_tag() }}
         {{ wtf.form_field(form.title, true) }}
         <div class="mb-3">
@@ -64,7 +64,7 @@
         <form class="row g-2 align-items-end mb-3" method="post" action="{{ url_for('main.article_schedule', article_id=article.id) }}" data-testid="article-schedule-form">
             {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
             <div class="col-auto">
-                <label class="form-label" for="publish-at">{{ _('Publish at (UTC)') }}</label>
+                <label class="form-label" for="publish-at">{{ _('Publish at (%(zone)s)', zone=zone_name) }}</label>
                 <input type="datetime-local" class="form-control" id="publish-at" name="publish_at" data-testid="article-publish-at">
             </div>
             <div class="col-auto">
@@ -91,11 +91,9 @@
         </form>
         {% endif %}
         {% if article.status in ('draft', 'unpublished') %}
-        <form class="d-inline" method="post" action="{{ url_for('main.article_delete', article_id=article.id) }}">
-            {{ state_form.csrf_token(id=False) if state_form.csrf_token }}
-            <button type="submit" class="btn btn-outline-danger" data-testid="article-delete">{{ _('Delete article') }}</button>
-        </form>
+        <a class="btn btn-outline-danger" href="{{ url_for('main.article_delete', article_id=article.id) }}" data-testid="article-delete">{{ _('Delete article') }}</a>
         {% endif %}
     </section>
     {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
 {% endblock %}

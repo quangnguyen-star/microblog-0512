@@ -18,9 +18,9 @@
                 <span class="badge text-bg-secondary" data-testid="article-status-{{ article.id }}">{{ status_labels[article.status] }}</span>
             </div>
             <div class="text-body-secondary small">
-                <span class="me-3" data-testid="article-updated-{{ article.id }}">{{ _('Updated %(when)s UTC', when=article.updated_at.strftime(time_format)) }}</span>
+                <span class="me-3" data-testid="article-updated-{{ article.id }}">{{ _('Updated %(when)s', when=local_time(article.updated_at)) }}</span>
                 {% if article.status == 'scheduled' and article.scheduled_for %}
-                <span class="me-3" data-testid="article-scheduled-{{ article.id }}">{{ _('Goes out %(when)s UTC', when=article.scheduled_for.strftime(time_format)) }}</span>
+                <span class="me-3" data-testid="article-scheduled-{{ article.id }}">{{ _('Goes out %(when)s', when=local_time(article.scheduled_for)) }}</span>
                 {% endif %}
                 {% if article.status == 'published' %}
                 <a class="me-3" href="{{ url_for('main.article_page', slug=article.slug) }}" data-testid="article-view-{{ article.id }}">{{ _('View') }}</a>

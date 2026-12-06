@@ -13,7 +13,7 @@
                 <span class="fw-semibold text-break">{{ revision.title }}</span>
                 <span class="badge text-bg-secondary">{{ _('Revision %(number)d', number=revision.number) }}</span>
             </div>
-            <div class="text-body-secondary small">{{ _('Saved %(when)s UTC', when=revision.created_at.strftime('%Y-%m-%d %H:%M')) }}</div>
+            <div class="text-body-secondary small">{{ _('Saved %(when)s', when=local_time(revision.created_at)) }}</div>
             <details class="mt-2">
                 <summary>{{ _('Show this version') }}</summary>
                 <pre class="mt-2 text-break" style="white-space: pre-wrap;">{{ revision.body_md }}</pre>

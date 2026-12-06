@@ -1,11 +1,13 @@
 #!/usr/bin/env python
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 import json
 import re
 import unittest
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
+from flask import render_template_string
 import sqlalchemy as sa
 from app import create_app, db
 from app.articles import ArticleError, domains, service
@@ -35,6 +37,10 @@ class TestConfig(Config):
     ELASTICSEARCH_URL = None
     WTF_CSRF_ENABLED = False
     PUBLIC_BASE_URL = BASE
+
+
+class CsrfConfig(TestConfig):
+    WTF_CSRF_ENABLED = True
 
 
 def testids(page):
@@ -67,13 +73,51 @@ def path_of(response):
     return urlsplit(response.headers['Location']).path
 
 
+def robots_of(page):
+    """The content of the robots meta tag of `page`, None without one."""
+    match = re.search(r'<meta name="robots" content="([^"]*)">', page)
+    return match.group(1) if match else None
+
+
+class MetaCollector(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.metas = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'meta':
+            self.metas.append(dict(attrs))
+
+
+def meta_content(page, **match):
+    """The content of the meta tag of `page` whose attributes include
+    `match`, as a browser reads it, None when there is no such tag."""
+    collector = MetaCollector()
+    collector.feed(page)
+    for meta in collector.metas:
+        if all(meta.get(name) == value for name, value in match.items()):
+            return meta.get('content')
+    return None
+
+
+def token_of(html):
+    return re.search(r'name="csrf_token"[^>]*value="([^"]+)"', html).group(1)
+
+
+def form_of(html, action):
+    return re.search(r'<form[^>]*action="%s".*?</form>' % re.escape(action),
+                     html, re.S).group(0)
+
+
 def future(days=2):
     return utcnow() + timedelta(days=days)
 
 
 class ArticlesWebCase(unittest.TestCase):
+    config = TestConfig
+
     def setUp(self):
-        self.app = create_app(TestConfig)
+        self.app = create_app(self.config)
         self.clients = {}
         self.ids = {}
         self.tokens = {}
@@ -468,7 +512,7 @@ class StateButtonTests(ArticlesWebCase):
     def test_delete_removes_a_draft_and_goes_to_the_list(self):
         article_id, _slug = self.make()
         response = self.post(
-            'writer', '/articles/%d/delete' % article_id)
+            'writer', '/articles/%d/delete' % article_id, {'confirm': 'yes'})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(path_of(response), '/articles')
         self.assertEqual(self.count(Article), 0)
@@ -476,9 +520,56 @@ class StateButtonTests(ArticlesWebCase):
     def test_a_published_article_is_not_deleted(self):
         article_id, _slug = self.make('published')
         response = self.post(
-            'writer', '/articles/%d/delete' % article_id, follow=True)
+            'writer', '/articles/%d/delete' % article_id, {'confirm': 'yes'},
+            follow=True)
         self.assertIn('cannot be deleted', response.get_data(as_text=True))
         self.assertEqual(self.count(Article), 1)
+
+    def test_the_editor_offers_delete_as_a_link_to_a_confirmation(self):
+        article_id, _slug = self.make()
+        page = self.page('writer', '/articles/%d/edit' % article_id)
+        link = tag_of(page, 'article-delete')
+        self.assertTrue(link.startswith('<a '))
+        self.assertEqual(attribute_of(link, 'href'),
+                         '/articles/%d/delete' % article_id)
+        self.assertNotIn('action="/articles/%d/delete"' % article_id, page)
+
+    def test_the_confirmation_page_asks_before_anything_is_deleted(self):
+        article_id, _slug = self.make(title='Worth keeping')
+        page = self.page('writer', '/articles/%d/delete' % article_id)
+        self.assertIn('Worth keeping', page)
+        self.assertIn('article-delete-warning', testids(page))
+        self.assertIn('article-delete-confirm', testids(page))
+        cancel = tag_of(page, 'article-delete-cancel')
+        self.assertEqual(attribute_of(cancel, 'href'),
+                         '/articles/%d/edit' % article_id)
+        self.assertEqual(self.count(Article), 1)
+
+    def test_a_post_without_the_confirmation_deletes_nothing(self):
+        article_id, _slug = self.make()
+        response = self.post(
+            'writer', '/articles/%d/delete' % article_id, follow=True)
+        self.assertIn('confirm on the page that opens',
+                      response.get_data(as_text=True))
+        self.assertEqual(self.count(Article), 1)
+
+    def test_the_confirmation_page_of_a_published_article_is_the_editor(self):
+        article_id, _slug = self.make('published')
+        response = self.get('writer', '/articles/%d/delete' % article_id,
+                            follow_redirects=True)
+        self.assertEqual(response.request.path,
+                         '/articles/%d/edit' % article_id)
+        self.assertIn('cannot be deleted', response.get_data(as_text=True))
+
+    def test_the_confirmation_page_is_the_authors_alone(self):
+        article_id, _slug = self.make()
+        url = '/articles/%d/delete' % article_id
+        self.assertEqual(self.get('reader', url).status_code, 404)
+        response = self.get(None, url)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/auth/login', response.headers['Location'])
+        self.assertEqual(self.get('writer', '/articles/999999/delete'
+                                  ).status_code, 404)
 
 
 class RevisionPageTests(ArticlesWebCase):
@@ -536,6 +627,7 @@ class PublicPageTests(ArticlesWebCase):
         self.assertIn('<meta property="og:url" content="%s/a/%s">'
                       % (BASE, slug), page)
         self.assertIn('<meta name="twitter:card" content="summary">', page)
+        self.assertIsNone(robots_of(page))
         self.assertNotIn('noindex', page)
 
     def test_the_json_ld_is_an_article(self):
@@ -605,7 +697,7 @@ class PublicPageTests(ArticlesWebCase):
                     (status, viewer))
             page = self.page('writer', '/a/' + slug)
             self.assertIn('data-testid="article-banner"', page)
-            self.assertIn('noindex', page)
+            self.assertEqual(robots_of(page), 'noindex')
             self.assertIn('article-edit-link-%d' % article_id, testids(page))
 
     def test_an_unknown_slug_is_a_404(self):
@@ -699,7 +791,8 @@ class ListingTests(ArticlesWebCase):
         return ET.fromstring(response.get_data()).find('channel')
 
     def test_the_feed_has_the_authors_published_articles_newest_first(self):
-        _id, first = self.make('published', title='First out', tags=['one'])
+        first_id, first = self.make(
+            'published', title='First out', tags=['one'])
         _id, second = self.make('published', title='Second out')
         self.make('draft', title='A draft')
         self.make('unpublished', title='Taken down')
@@ -713,7 +806,9 @@ class ListingTests(ArticlesWebCase):
                           '%s/a/%s' % (BASE, first)])
         oldest = items[1]
         self.assertEqual(oldest.find('title').text, 'First out')
-        self.assertEqual(oldest.find('guid').text, '%s/a/%s' % (BASE, first))
+        guid = oldest.find('guid')
+        self.assertEqual(guid.text, 'article-%d@blog.example.com' % first_id)
+        self.assertEqual(guid.get('isPermaLink'), 'false')
         self.assertEqual(oldest.find('description').text, 'Some bold words.')
         self.assertEqual([c.text for c in oldest.findall('category')],
                          ['one'])
@@ -1082,6 +1177,640 @@ class ArticleApiTests(ArticlesWebCase):
         self.assertEqual(self.call(
             'get', '/api/articles/%d/revisions' % draft
         ).get_json()['items'], [])
+
+
+
+def nth_sunday(year, month, number):
+    """The `number`-th Sunday of `month`, at midnight."""
+    first = datetime(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (number - 1))
+
+
+def upcoming(make):
+    """The first of `make(year)` that is more than two days away."""
+    now = utcnow()
+    for year in range(now.year, now.year + 3):
+        moment = make(year)
+        if moment > now + timedelta(days=2):
+            return moment
+
+
+def form_value(moment):
+    return moment.strftime('%Y-%m-%dT%H:%M')
+
+
+class SurrogateApiTests(ArticlesWebCase):
+    """A JSON body can carry a lone surrogate, which no database driver can
+    store: it is a 400, not a 500."""
+
+    def send(self, method, url, body):
+        return getattr(self.app.test_client(), method)(
+            url, data=json.dumps(body), content_type='application/json',
+            headers={'Authorization': 'Bearer ' + self.tokens['writer']})
+
+    def bad_fields(self):
+        link = CTA['url']
+        yield 'title', {'title': 'a\ud800b'}
+        yield 'body', {'body_md': 'a\udfffb'}
+        yield 'a tag in a list', {'tags': ['fine', 'a\ud800']}
+        yield 'tags in a string', {'tags': 'one \ud800'}
+        yield 'cta heading', {'cta': dict(CTA, heading='a\ud800')}
+        yield 'cta text', {'cta': dict(CTA, text='\udbffa')}
+        yield 'cta label', {'cta': dict(CTA, label='G\udc00o')}
+        yield 'cta url', {'cta': dict(CTA, url=link + '/\ud800')}
+
+    def test_create_refuses_a_lone_surrogate(self):
+        for name, fields in self.bad_fields():
+            body = dict({'title': 'Fine', 'body_md': 'Fine'}, **fields)
+            response = self.send('post', '/api/articles', body)
+            self.assertEqual(response.status_code, 400, name)
+            self.assertIn('error', response.get_json(), name)
+        self.assertEqual(self.count(Article), 0)
+
+    def test_update_refuses_a_lone_surrogate_and_keeps_the_article(self):
+        article_id = self.make(tags=['keep'], cta=CTA)[0]
+        for name, fields in self.bad_fields():
+            response = self.send(
+                'put', '/api/articles/%d' % article_id, fields)
+            self.assertEqual(response.status_code, 400, name)
+        row = self.row(article_id)
+        self.assertEqual(row['title'], 'A fine article')
+        self.assertEqual(row['body_md'], 'Some **bold** words.')
+        with self.app.app_context():
+            article = db.session.get(Article, article_id)
+            self.assertEqual(service.tag_names_of(article), ['keep'])
+            self.assertEqual(service.current_cta(article), CTA)
+
+    def test_the_answer_names_the_problem(self):
+        response = self.send('post', '/api/articles',
+                             {'title': 'a\ud800b', 'body_md': 'Fine'})
+        self.assertIn('surrogate', response.get_json()['error'])
+
+    def test_a_surrogate_pair_is_one_character_and_is_accepted(self):
+        emoji = '\U0001F600'
+        response = self.send('post', '/api/articles', {
+            'title': 'Grin ' + emoji, 'body_md': 'Body ' + emoji,
+            'tags': ['fine']})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()['title'], 'Grin ' + emoji)
+
+
+class StatementTests(ArticlesWebCase):
+    def statements_of(self, run):
+        """The SQL statements `run()` sends to the database."""
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        with self.app.app_context():
+            engine = db.engine
+        sa.event.listen(engine, 'before_cursor_execute', record)
+        try:
+            run()
+        finally:
+            sa.event.remove(engine, 'before_cursor_execute', record)
+        return statements
+
+    def test_the_sitemap_reads_three_columns_and_no_article_text(self):
+        self.make('published', title='In the sitemap', body='x' * 5000)
+        statements = self.statements_of(
+            lambda: self.get(None, '/sitemap.xml'))
+        articles = [statement for statement in statements
+                    if re.search(r'\bFROM article\b', statement)]
+        self.assertEqual(len(articles), 1)
+        for column in ('slug', 'updated_at', 'published_at'):
+            self.assertIn('article.' + column, articles[0])
+        self.assertNotIn('body_md', articles[0])
+        self.assertFalse([statement for statement in statements
+                          if 'body_md' in statement])
+
+    def test_the_sitemap_still_lists_what_it_selects(self):
+        _id, slug = self.make('published', title='In the sitemap')
+        response = self.get(None, '/sitemap.xml')
+        root = ET.fromstring(response.get_data())
+        self.assertEqual(
+            [node.text for node in root.findall('s:url/s:loc', SITEMAP_NS)],
+            ['%s/a/%s' % (BASE, slug)])
+
+    def test_a_timeline_asks_for_its_articles_in_one_query(self):
+        def card_queries():
+            statements = self.statements_of(
+                lambda: self.page('reader', '/explore'))
+            return [statement for statement in statements
+                    if re.search(r'SELECT article\.id, article\.slug\s+FROM '
+                                 r'article\b', statement)]
+
+        with self.app.app_context():
+            db.session.add(
+                Post(body='Just a post', user_id=self.ids['writer']))
+            db.session.commit()
+        self.assertEqual(card_queries(), [])
+        self.make('published', title='Card 0')
+        self.assertEqual(len(card_queries()), 1)
+        for number in range(1, 6):
+            self.make('published', title='Card %d' % number)
+        queries = card_queries()
+        self.assertEqual(len(queries), 1)
+        self.assertNotIn('body_md', queries[0])
+        page = self.page('reader', '/explore')
+        links = [name for name in testids(page)
+                 if name.startswith('article-link-')]
+        self.assertEqual(len(links), 6)
+
+    def card_html(self, article_id):
+        """The article badge of the companion post of `article_id` rendered
+        without the page having loaded the cards of its posts."""
+        with self.app.test_request_context('/'):
+            post = db.session.get(Post, self.row(article_id)['companion'])
+            return render_template_string(
+                "{% include 'post/badges/_article.html' %}", post=post)
+
+    def test_a_post_the_page_did_not_list_still_gets_its_card(self):
+        article_id, slug = self.make('published')
+        html = self.card_html(article_id)
+        self.assertIn('data-testid="article-link-%d"' % article_id, html)
+        self.assertIn('href="/a/%s"' % slug, html)
+
+    def test_the_post_of_an_unpublished_article_gets_no_card(self):
+        article_id, _slug = self.make('unpublished')
+        self.assertEqual(self.card_html(article_id).strip(), '')
+
+
+class CacheHeaderTests(ArticlesWebCase):
+    SHARED = 'public, max-age=300'
+
+    def test_the_authors_preview_of_a_draft_is_private_and_not_indexed(self):
+        for status in ('draft', 'scheduled', 'unpublished'):
+            _id, slug = self.make(status, title='Is ' + status)
+            response = self.get('writer', '/a/' + slug)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers['Cache-Control'],
+                             'private, no-store', status)
+            self.assertEqual(response.headers['X-Robots-Tag'], 'noindex')
+            self.assertEqual(
+                robots_of(response.get_data(as_text=True)), 'noindex')
+            self.assertNotIn('ETag', response.headers)
+
+    def test_a_published_article_held_by_moderators_is_not_indexed(self):
+        article_id, slug = self.make('published')
+        self.hide(article_id)
+        response = self.get('writer', '/a/' + slug)
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn('data-testid="article-banner"', page)
+        self.assertEqual(robots_of(page), 'noindex')
+        self.assertEqual(response.headers['Cache-Control'],
+                         'private, no-store')
+        self.assertEqual(response.headers['X-Robots-Tag'], 'noindex')
+
+    def test_the_meta_tag_follows_the_banner_not_the_status(self):
+        _id, slug = self.make('published')
+        response = self.get('writer', '/a/' + slug)
+        page = response.get_data(as_text=True)
+        self.assertNotIn('article-banner', testids(page))
+        self.assertIsNone(robots_of(page))
+        self.assertNotIn('X-Robots-Tag', response.headers)
+
+    def test_a_public_page_can_be_cached_and_revalidated(self):
+        _id, slug = self.make('published')
+        response = self.get(None, '/a/' + slug)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['Cache-Control'], self.SHARED)
+        self.assertNotIn('X-Robots-Tag', response.headers)
+        self.assertIsNone(robots_of(response.get_data(as_text=True)))
+        etag = response.headers['ETag']
+        again = self.get(None, '/a/' + slug,
+                         headers={'If-None-Match': etag})
+        self.assertEqual(again.status_code, 304)
+        self.assertEqual(again.get_data(), b'')
+        self.assertEqual(again.headers['ETag'], etag)
+        other = self.get(None, '/a/' + slug,
+                         headers={'If-None-Match': '"something-else"'})
+        self.assertEqual(other.status_code, 200)
+
+    def test_an_edit_changes_the_etag(self):
+        article_id, slug = self.make('published')
+        before = self.get(None, '/a/' + slug).headers['ETag']
+        with self.app.app_context():
+            service.update_article(
+                self.user('writer'), db.session.get(Article, article_id),
+                body_md='Different words.')
+        response = self.get(None, '/a/' + slug,
+                            headers={'If-None-Match': before})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(response.headers['ETag'], before)
+
+    def test_a_signed_in_reader_gets_a_page_only_their_browser_keeps(self):
+        _id, slug = self.make('published')
+        for viewer in ('reader', 'writer'):
+            response = self.get(viewer, '/a/' + slug)
+            self.assertEqual(response.headers['Cache-Control'],
+                             'private, no-cache', viewer)
+            self.assertIn('ETag', response.headers)
+
+    def test_the_sitemap_can_be_cached_and_revalidated(self):
+        self.make('published')
+        response = self.get(None, '/sitemap.xml')
+        self.assertEqual(response.headers['Cache-Control'], self.SHARED)
+        again = self.get(None, '/sitemap.xml',
+                         headers={'If-None-Match': response.headers['ETag']})
+        self.assertEqual(again.status_code, 304)
+        self.make('published', title='Another one')
+        changed = self.get(None, '/sitemap.xml',
+                           headers={'If-None-Match': response.headers['ETag']})
+        self.assertEqual(changed.status_code, 200)
+
+    def test_the_feed_can_be_cached_and_revalidated(self):
+        self.make('published')
+        url = '/authors/writer/rss.xml'
+        response = self.get(None, url)
+        self.assertEqual(response.headers['Cache-Control'], self.SHARED)
+        again = self.get(None, url,
+                         headers={'If-None-Match': response.headers['ETag']})
+        self.assertEqual(again.status_code, 304)
+
+
+class ScheduleZoneTests(ArticlesWebCase):
+    ZONE = 'America/New_York'
+
+    def setUp(self):
+        super().setUp()
+        with self.app.app_context():
+            self.user('writer').timezone = self.ZONE
+            db.session.commit()
+
+    def schedule(self, article_id, moment, follow=True):
+        return self.post(
+            'writer', '/articles/%d/schedule' % article_id,
+            {'publish_at': form_value(moment)}, follow=follow)
+
+    def test_the_field_is_labelled_with_the_zone_name(self):
+        article_id, _slug = self.make()
+        page = self.page('writer', '/articles/%d/edit' % article_id)
+        self.assertIn('Publish at (America/New_York)', page)
+        self.assertNotIn('Publish at (UTC)', page)
+
+    def test_an_author_without_a_zone_is_asked_in_utc(self):
+        article_id, _slug = self.make(author='reader')
+        page = self.page('reader', '/articles/%d/edit' % article_id)
+        self.assertIn('Publish at (UTC)', page)
+
+    def test_the_time_typed_is_read_in_the_authors_zone(self):
+        moment = upcoming(lambda year: datetime(year, 1, 15, 12, 0))
+        article_id, _slug = self.make()
+        page = self.schedule(article_id, moment).get_data(as_text=True)
+        self.assertIn('Article scheduled.', page)
+        self.assertEqual(self.row(article_id)['scheduled_for'],
+                         moment + timedelta(hours=5))
+        self.assertEqual(
+            text_of(page, 'article-scheduled'),
+            'Goes out %s UTC-05:00' % moment.strftime('%Y-%m-%d %H:%M'))
+
+    def test_the_list_shows_times_in_that_zone(self):
+        moment = upcoming(lambda year: datetime(year, 7, 15, 12, 0))
+        article_id, _slug = self.make()
+        self.schedule(article_id, moment)
+        stamp = moment.strftime('%Y-%m-%d %H:%M')
+        self.assertEqual(self.row(article_id)['scheduled_for'],
+                         moment + timedelta(hours=4))
+        listing = self.page('writer', '/articles')
+        self.assertEqual(text_of(listing, 'article-scheduled-%d' % article_id),
+                         'Goes out %s UTC-04:00' % stamp)
+        self.assertRegex(
+            text_of(listing, 'article-updated-%d' % article_id),
+            r'^Updated \d{4}-\d\d-\d\d \d\d:\d\d UTC[+-]\d\d:\d\d$')
+
+    def test_a_utc_author_sees_the_utc_offset(self):
+        article_id, _slug = self.make(author='reader')
+        page = self.page('reader', '/articles/%d/edit' % article_id)
+        self.assertRegex(text_of(page, 'article-updated'),
+                         r'^Updated \d{4}-\d\d-\d\d \d\d:\d\d UTC\+00:00$')
+
+    def test_a_time_the_clocks_skip_is_a_400_that_says_so(self):
+        moment = upcoming(lambda year: nth_sunday(year, 3, 2).replace(
+            hour=2, minute=30))
+        article_id, _slug = self.make()
+        page = self.schedule(article_id, moment).get_data(as_text=True)
+        self.assertIn('does not exist in America/New_York', page)
+        self.assertIn(moment.strftime('%Y-%m-%d %H:%M'), page)
+        self.assertEqual(self.row(article_id)['status'], 'draft')
+        self.assertIsNone(self.row(article_id)['scheduled_for'])
+
+    def test_the_minute_after_the_gap_is_accepted(self):
+        moment = upcoming(lambda year: nth_sunday(year, 3, 2).replace(
+            hour=3, minute=0))
+        article_id, _slug = self.make()
+        self.schedule(article_id, moment)
+        self.assertEqual(self.row(article_id)['scheduled_for'],
+                         moment + timedelta(hours=4))
+
+    def test_a_time_shown_twice_is_the_first_one(self):
+        moment = upcoming(lambda year: nth_sunday(year, 11, 1).replace(
+            hour=1, minute=30))
+        article_id, _slug = self.make()
+        page = self.schedule(article_id, moment).get_data(as_text=True)
+        self.assertEqual(self.row(article_id)['scheduled_for'],
+                         moment + timedelta(hours=4))
+        self.assertIn('UTC-04:00', text_of(page, 'article-scheduled'))
+
+    def test_a_time_already_past_in_the_zone_is_refused(self):
+        article_id, _slug = self.make()
+        past = utcnow() - timedelta(days=1)
+        page = self.schedule(article_id, past).get_data(as_text=True)
+        self.assertIn('Pick a time in the future.', page)
+        self.assertEqual(self.row(article_id)['status'], 'draft')
+
+    def test_a_date_at_the_edge_of_the_calendar_is_a_400_not_a_500(self):
+        article_id, _slug = self.make()
+        for value in ('0001-01-01T00:00', '9999-12-31T23:59'):
+            response = self.post(
+                'writer', '/articles/%d/schedule' % article_id,
+                {'publish_at': value}, follow=True)
+            self.assertEqual(response.status_code, 200, value)
+            self.assertEqual(self.row(article_id)['status'], 'draft')
+
+    def test_the_api_keeps_reading_a_time_without_an_offset_as_utc(self):
+        article_id, _slug = self.make()
+        when = future(3).replace(microsecond=0)
+        response = self.app.test_client().post(
+            '/api/articles/%d/schedule' % article_id,
+            json={'publish_at': when.isoformat()},
+            headers={'Authorization': 'Bearer ' + self.tokens['writer']})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.row(article_id)['scheduled_for'], when)
+
+
+class DuplicateSubmitTests(ArticlesWebCase):
+    FIELDS = {'title': 'Sent twice', 'body_md': 'The same words.',
+              'tags': '', 'gif_url': '', 'cta_heading': '', 'cta_text': '',
+              'cta_label': '', 'cta_url': ''}
+
+    def test_a_form_sent_twice_saves_one_draft(self):
+        first = self.post('writer', '/articles/new', self.FIELDS)
+        second = self.post('writer', '/articles/new', self.FIELDS)
+        self.assertEqual(self.count(Article), 1)
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(path_of(first), path_of(second))
+        with self.app.app_context():
+            article = db.session.scalar(sa.select(Article))
+            self.assertEqual(path_of(second),
+                             '/articles/%d/edit' % article.id)
+
+    def test_a_different_title_or_text_is_a_new_draft(self):
+        self.post('writer', '/articles/new', self.FIELDS)
+        self.post('writer', '/articles/new',
+                  dict(self.FIELDS, title='Another title'))
+        self.post('writer', '/articles/new',
+                  dict(self.FIELDS, body_md='Other words.'))
+        self.assertEqual(self.count(Article), 3)
+
+    def test_another_author_with_the_same_text_has_their_own_draft(self):
+        self.post('writer', '/articles/new', self.FIELDS)
+        self.post('reader', '/articles/new', self.FIELDS)
+        self.assertEqual(self.count(Article), 2)
+        self.assertEqual(
+            self.count(Article, Article.author_id == self.ids['reader']), 1)
+
+    def test_the_same_text_after_ten_seconds_is_a_new_draft(self):
+        self.post('writer', '/articles/new', self.FIELDS)
+        with self.app.app_context():
+            article = db.session.scalar(sa.select(Article))
+            article.created_at = utcnow() - timedelta(seconds=11)
+            db.session.commit()
+        self.post('writer', '/articles/new', self.FIELDS)
+        self.assertEqual(self.count(Article), 2)
+
+    def test_a_draft_that_moved_on_is_not_taken_for_the_new_one(self):
+        article_id, _slug = self.make(
+            title=self.FIELDS['title'], body=self.FIELDS['body_md'])
+        self.post('writer', '/articles/%d/publish' % article_id)
+        self.post('writer', '/articles/new', self.FIELDS)
+        self.assertEqual(self.count(Article), 2)
+
+    def test_text_the_service_refuses_is_still_refused(self):
+        response = self.post('writer', '/articles/new',
+                             dict(self.FIELDS, title='a\x00b'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('NUL character', response.get_data(as_text=True))
+        self.assertEqual(self.count(Article), 0)
+
+    def test_the_form_turns_its_button_off_once_sent(self):
+        page = self.page('writer', '/articles/new')
+        form = tag_of(page, 'article-form')
+        self.assertIn('data-submit-once', form)
+        self.assertIn('src="/static/submit_once.js"', page)
+        script = self.get(None, '/static/submit_once.js')
+        self.assertEqual(script.status_code, 200)
+        self.assertIn(b'disabled = true', script.get_data())
+        script.close()
+
+
+class CsrfTests(ArticlesWebCase):
+    """Every form of the articles pages carries a token and refuses a post
+    without one, the way the like button does: the editors show the form
+    again with a message, the buttons go back to their page with one."""
+    config = CsrfConfig
+    SAVE_FAILED = 'The form could not be saved. Please try again.'
+    BUTTON_FAILED = 'Your request could not be completed. Please try again.'
+    FIELDS = {'title': 'Hello world', 'body_md': 'Body text', 'tags': '',
+              'gif_url': '', 'cta_heading': '', 'cta_text': '',
+              'cta_label': '', 'cta_url': '', 'slug': ''}
+
+    def client_of(self, username):
+        if username not in self.clients:
+            client = self.app.test_client()
+            html = client.get('/auth/login').get_data(as_text=True)
+            response = client.post('/auth/login', data={
+                'username': username, 'password': 'cat',
+                'csrf_token': token_of(html)})
+            self.assertEqual(response.status_code, 302)
+            self.clients[username] = client
+        return self.clients[username]
+
+    def test_the_new_article_form_needs_its_token(self):
+        response = self.post('writer', '/articles/new', self.FIELDS)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assertEqual(self.count(Article), 0)
+        html = self.page('writer', '/articles/new')
+        response = self.post('writer', '/articles/new', dict(
+            self.FIELDS, csrf_token=token_of(form_of(html, '/articles/new'))))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.count(Article), 1)
+
+    def test_the_editor_needs_its_token(self):
+        article_id, _slug = self.make()
+        url = '/articles/%d/edit' % article_id
+        response = self.post('writer', url, dict(
+            self.FIELDS, title='Changed'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assertEqual(self.row(article_id)['title'], 'A fine article')
+        html = self.page('writer', url)
+        response = self.post('writer', url, dict(
+            self.FIELDS, title='Changed',
+            csrf_token=token_of(form_of(html, url))))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.row(article_id)['title'], 'Changed')
+
+    def press(self, article_id, action, status, expected, data=None):
+        """Post the button `action` of an article that is `status` without
+        its token, then with the one the page carries."""
+        url = '/articles/%d/%s' % (article_id, action)
+        response = self.post('writer', url, data, follow=True)
+        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True),
+                      action)
+        self.assertEqual(self.row(article_id)['status'], status, action)
+        html = self.page('writer', '/articles/%d/edit' % article_id)
+        response = self.post('writer', url, dict(
+            data or {}, csrf_token=token_of(form_of(html, url))))
+        self.assertEqual(response.status_code, 302, action)
+        self.assertEqual(self.row(article_id)['status'], expected, action)
+
+    def test_the_state_buttons_need_their_token(self):
+        when = form_value(future(3))
+        draft, _slug = self.make()
+        self.press(draft, 'schedule', 'draft', 'scheduled',
+                   {'publish_at': when})
+        self.press(draft, 'draft', 'scheduled', 'draft')
+        self.press(draft, 'publish', 'draft', 'published')
+        self.press(draft, 'unpublish', 'published', 'unpublished')
+
+    def test_delete_needs_its_token_even_with_the_confirmation(self):
+        article_id, _slug = self.make()
+        url = '/articles/%d/delete' % article_id
+        response = self.post('writer', url, {'confirm': 'yes'}, follow=True)
+        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True))
+        self.assertEqual(self.count(Article), 1)
+        html = self.page('writer', url)
+        form = form_of(html, url)
+        self.assertIn('name="confirm"', form)
+        response = self.post('writer', url, {
+            'confirm': 'yes', 'csrf_token': token_of(form)})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.count(Article), 0)
+
+    def test_the_domain_forms_need_their_token(self):
+        response = self.post('boss', '/admin/cta-domains',
+                             {'domain': 'shop.example.org'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assertEqual(self.count(CtaDomain), 1)
+        html = self.page('boss', '/admin/cta-domains')
+        response = self.post('boss', '/admin/cta-domains', {
+            'domain': 'shop.example.org',
+            'csrf_token': token_of(form_of(html, '/admin/cta-domains'))})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.count(CtaDomain), 2)
+
+        remove = '/admin/cta-domains/shop.example.org/remove'
+        response = self.post('boss', remove, follow=True)
+        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True))
+        self.assertEqual(self.count(CtaDomain), 2)
+        html = self.page('boss', '/admin/cta-domains')
+        response = self.post('boss', remove, {
+            'csrf_token': token_of(form_of(html, remove))})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.count(CtaDomain), 1)
+
+
+class HostileInputTests(ArticlesWebCase):
+    def test_markup_in_the_text_stays_inside_the_head_tags(self):
+        title = 'Say "hi" <!-- & <i>x</i> ]]> end'
+        body = ('Quote " and \' with <!-- and ]]> & <script>alert(1)'
+                '</script>\u2028line')
+        _id, slug = self.make('published', title=title, body=body)
+        page = self.page(None, '/a/' + slug)
+        self.assertEqual(
+            meta_content(page, property='og:title'), title)
+        description = meta_content(page, name='description')
+        self.assertIn('Quote " and \' with <!-- and ]]> & ', description)
+        self.assertEqual(
+            meta_content(page, property='og:description'), description)
+        self.assertEqual(
+            meta_content(page, property='og:url'), '%s/a/%s' % (BASE, slug))
+        outside = page.replace(json_ld_of(page), '')
+        self.assertNotIn('<!-- and', outside)
+        self.assertNotIn('<i>x</i>', outside)
+        self.assertNotIn('<script>alert(1)', outside)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+
+    def test_the_json_ld_survives_comment_and_line_separator_text(self):
+        title = 'Look <!-- here </script> ]]> & "there"'
+        body = 'First\u2028second\u2029third <!-- and </script> done'
+        _id, slug = self.make('published', title=title, body=body)
+        block = json_ld_of(self.page(None, '/a/' + slug))
+        for text in ('<!--', '</', '\u2028', '\u2029'):
+            self.assertNotIn(text, block, repr(text))
+        data = json.loads(block)
+        self.assertEqual(data['headline'], title)
+        self.assertEqual(data['description'],
+                         'First second third <!-- and </script> done')
+
+    def test_a_script_a_javascript_link_and_a_foreign_image_are_inert(self):
+        body = '\n\n'.join((
+            '<script>alert(1)</script>',
+            '[click](javascript:alert(2)) [data](data:text/html;base64,AAAA) '
+            '[fine](https://example.com/x)',
+            '![tracker](https://evil.example.net/pixel.png)',
+            '![fun](%s)' % COVER))
+        _id, slug = self.make('published', body=body)
+        page = self.page(None, '/a/' + slug)
+        outside = page.replace(json_ld_of(page), '')
+        self.assertNotIn('<script>alert(1)', outside)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+        self.assertNotIn('href="javascript:', page)
+        self.assertNotIn('href="data:', page)
+        self.assertIn('<a href="https://example.com/x" '
+                      'rel="nofollow ugc noopener">fine</a>', page)
+        self.assertNotIn('evil.example.net', page)
+        self.assertIn('tracker', page)
+        self.assertIn('<img src="%s" alt="fun"' % COVER, page)
+
+    def test_the_feed_and_the_sitemap_escape_xml_markup(self):
+        title = 'Fish & chips <b>x</b> ]]> end'
+        body = 'Salt & <vinegar> ]]> too'
+        _id, slug = self.make('published', title=title, body=body,
+                              tags=['fish'])
+        feed = self.get(None, '/authors/writer/rss.xml').get_data()
+        item = ET.fromstring(feed).find('channel/item')
+        self.assertEqual(item.find('title').text, title)
+        self.assertIn('Salt & <vinegar> ]]> too',
+                      item.find('description').text)
+        for raw in (b'<b>x</b>', b'<vinegar>', b']]>'):
+            self.assertNotIn(raw, feed)
+        sitemap = self.get(None, '/sitemap.xml').get_data()
+        locations = ET.fromstring(sitemap).findall('s:url/s:loc', SITEMAP_NS)
+        self.assertEqual([node.text for node in locations],
+                         ['%s/a/%s' % (BASE, slug)])
+        self.assertRegex(slug, r'^[a-z0-9-]+$')
+        for raw in (b'<b>', b'<vinegar>', b']]>'):
+            self.assertNotIn(raw, sitemap)
+
+    def test_the_old_slug_of_an_unpublished_article_is_a_404(self):
+        article_id, first = self.make('published')
+        with self.app.app_context():
+            service.set_slug(self.user('writer'),
+                             db.session.get(Article, article_id), 'renamed')
+        self.post('writer', '/articles/%d/unpublish' % article_id)
+        for viewer in (None, 'reader', 'mod'):
+            for slug in (first, 'renamed'):
+                response = self.get(viewer, '/a/' + slug)
+                self.assertEqual(response.status_code, 404, (viewer, slug))
+                self.assertNotIn('Location', response.headers)
+
+    def test_the_old_slug_of_an_article_with_a_hidden_post_is_a_404(self):
+        article_id, first = self.make('published')
+        with self.app.app_context():
+            service.set_slug(self.user('writer'),
+                             db.session.get(Article, article_id), 'renamed')
+        self.hide(article_id)
+        for viewer in (None, 'reader', 'mod'):
+            for slug in (first, 'renamed'):
+                response = self.get(viewer, '/a/' + slug)
+                self.assertEqual(response.status_code, 404, (viewer, slug))
+                self.assertNotIn('Location', response.headers)
 
 
 if __name__ == '__main__':

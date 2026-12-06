@@ -2,11 +2,13 @@
 an article between drafts, scheduled, published and unpublished, and the
 revisions. The admin page of the domains a call to action may link to is
 here too."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import abort, current_app, flash, redirect, render_template, \
     request, url_for
 from flask_babel import _
 from flask_login import current_user, login_required
+import pytz
+from pytz.exceptions import AmbiguousTimeError, NonExistentTimeError
 import sqlalchemy as sa
 from app import db
 from app.api.bookmarks import MAX_POST_ID
@@ -18,10 +20,12 @@ from app.main.article_forms import ArticleForm, CtaDomainForm
 from app.main.forms import EmptyForm
 from app.main.routes import admin_required
 from app.models import Article, ArticleRevision
+from app.moderation import utcnow
 from app.pagination import last_page_redirect, requested_page
 
 CTA_FIELDS = ('heading', 'text', 'label', 'url')
 TIME_FORMAT = '%Y-%m-%d %H:%M'
+DUPLICATE_WINDOW = timedelta(seconds=10)
 
 
 def status_labels():
@@ -35,6 +39,22 @@ def status_labels():
 
 def author_of_request():
     return current_user._get_current_object()
+
+
+def author_zone():
+    """The time zone the signed-in author types and reads times in."""
+    return pytz.timezone(current_user.effective_timezone())
+
+
+def local_time(value):
+    """`value`, a naive UTC datetime, as the signed-in author reads it: the
+    date and the time in their zone, and the zone's offset from UTC then."""
+    moment = pytz.utc.localize(value).astimezone(author_zone())
+    minutes = int(moment.utcoffset().total_seconds() // 60)
+    hours, minutes_past = divmod(abs(minutes), 60)
+    return '%s UTC%s%02d:%02d' % (
+        moment.strftime(TIME_FORMAT), '-' if minutes < 0 else '+', hours,
+        minutes_past)
 
 
 def own_article(article_id):
@@ -91,6 +111,24 @@ def submitted_fields(form):
     }
 
 
+def recent_duplicate(author, fields):
+    """The draft `author` saved in the last DUPLICATE_WINDOW with the title
+    and the text in `fields`, None when there is none. A form sent twice, by
+    a double click, saves one draft. Text the service would refuse is not
+    looked up, so that its refusal is the answer."""
+    try:
+        title = service.clean_title(fields['title'])
+        body_md = service.clean_body(fields['body_md'])
+    except ArticleError:
+        return None
+    return db.session.scalar(
+        sa.select(Article)
+        .where(Article.author_id == author.id, Article.status == 'draft',
+               Article.title == title, Article.body_md == body_md,
+               Article.created_at >= utcnow() - DUPLICATE_WINDOW)
+        .order_by(Article.id.desc()).limit(1))
+
+
 @bp.route('/articles')
 @login_required
 def articles():
@@ -109,7 +147,7 @@ def articles():
         if rows.has_prev else None
     return render_template(
         'articles/index.html', title=_('Articles'), articles=rows.items,
-        status_labels=status_labels(), time_format=TIME_FORMAT,
+        status_labels=status_labels(), local_time=local_time,
         can_manage_domains=current_user.is_admin, next_url=next_url,
         prev_url=prev_url, newer_label=_('Newer articles'),
         older_label=_('Older articles'))
@@ -147,8 +185,9 @@ def handle_article_form(article):
                     save_changes(author, article, slug=slug,
                                  **submitted_fields(form))
                 else:
-                    article = service.create_article(
-                        author, **submitted_fields(form))
+                    fields = submitted_fields(form)
+                    article = recent_duplicate(author, fields) \
+                        or service.create_article(author, **fields)
             except ArticleError as failure:
                 if failure.status == 404:
                     abort(404)
@@ -161,21 +200,40 @@ def handle_article_form(article):
         title=_('Edit article') if editing else _('New article'),
         form=form, article=article, error=error,
         state_form=EmptyForm(formdata=None), status_labels=status_labels(),
-        time_format=TIME_FORMAT,
+        local_time=local_time, zone_name=author_zone().zone,
         public_address=public_url(article.slug) if editing else None,
         revision_count=revision_count(article) if editing else 0,
         form_url=edit_url(article) if editing else url_for('main.article_new'),
         cancel_url=url_for('main.articles'))
 
 
-def parse_when(value):
+def parse_when(value, zone):
     """A datetime from what the schedule form sent (a datetime-local value,
-    which is UTC here), None when it is missing or not one."""
+    which is a time in `zone`, the author's), None when it is missing or not
+    one. The service reads a time without an offset as UTC, so it is
+    converted here. A time that the clocks skip on the way into summer time
+    is a 400 that says so, and one they show twice on the way out is the
+    first of the two."""
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.strip())
+        when = datetime.fromisoformat(value.strip())
     except ValueError:
+        return None
+    if when.tzinfo is not None:
+        return when
+    try:
+        try:
+            local = zone.localize(when, is_dst=None)
+        except AmbiguousTimeError:
+            local = zone.localize(when, is_dst=True)
+        return local.astimezone(pytz.utc).replace(tzinfo=None)
+    except NonExistentTimeError:
+        raise ArticleError(400, _(
+            '%(time)s does not exist in %(zone)s: the clocks skip it when '
+            'they go forward. Pick a time before or after it.',
+            time=when.strftime(TIME_FORMAT), zone=zone.zone)) from None
+    except OverflowError:
         return None
 
 
@@ -209,7 +267,8 @@ def article_schedule(article_id):
     return act(
         article_id,
         lambda author, article: service.schedule_article(
-            author, article, parse_when(request.form.get('publish_at'))),
+            author, article,
+            parse_when(request.form.get('publish_at'), author_zone())),
         _('Article scheduled.'))
 
 
@@ -233,11 +292,33 @@ def article_unpublish(article_id):
                _('Article unpublished.'))
 
 
-@bp.route('/articles/<int:article_id>/delete', methods=['POST'])
+def delete_confirmed(author, article):
+    """Delete `article` once the confirmation page sent its answer."""
+    if request.form.get('confirm') != 'yes':
+        raise ArticleError(400, _(
+            'To delete an article, use Delete article and confirm on the '
+            'page that opens.'))
+    service.delete_article(author, article)
+
+
+@bp.route('/articles/<int:article_id>/delete', methods=['GET', 'POST'])
 @login_required
 def article_delete(article_id):
-    return act(article_id, service.delete_article, _('Article deleted.'),
-               leave=url_for('main.articles'))
+    """GET asks whether to delete a draft or an unpublished article for good,
+    and the POST of that page deletes it. A POST that does not carry the
+    answer deletes nothing."""
+    if request.method == 'POST':
+        return act(article_id, delete_confirmed, _('Article deleted.'),
+                   leave=url_for('main.articles'))
+    article = own_article(article_id)
+    if article.status not in service.DELETABLE:
+        flash(_('A %(status)s article cannot be deleted. Take it back to a '
+                'draft or unpublish it first.', status=article.status),
+              'danger')
+        return redirect(edit_url(article))
+    return render_template(
+        'articles/delete.html', title=_('Delete article'), article=article,
+        form=EmptyForm(formdata=None))
 
 
 @bp.route('/articles/<int:article_id>/revisions')
@@ -250,7 +331,7 @@ def article_revisions(article_id):
         rows=[{'revision': revision,
                'cta': service.revision_dict(revision)['cta']}
               for revision in revisions],
-        time_format=TIME_FORMAT)
+        local_time=local_time)
 
 
 @bp.route('/admin/cta-domains', methods=['GET', 'POST'])

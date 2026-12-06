@@ -7,8 +7,9 @@ hidden or removed, which is the same rule as the article page.
 from datetime import timezone
 from email.utils import format_datetime
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import xml.etree.ElementTree as ET
+from flask import current_app
 from flask_babel import gettext as _
 import sqlalchemy as sa
 from app import db
@@ -23,18 +24,39 @@ XML_ILLEGAL = re.compile(
     r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]')
 
 
-def published_articles(author=None, limit=SITEMAP_LIMIT):
-    """The newest published articles, of `author` when one is given."""
+def is_listed():
+    """The conditions of an article the public may list: it is published and
+    its companion post, when it has one, is not hidden or removed."""
+    return sa.and_(Article.status == 'published',
+                   sa.or_(Post.id.is_(None), Post.hidden.is_(False)))
+
+
+def published_articles(author=None, limit=FEED_LIMIT):
+    """The newest published articles, of `author` when one is given, as whole
+    entities. The feed needs the text of each, so keep `limit` small."""
     query = (
         sa.select(Article)
         .outerjoin(Post, Post.id == Article.companion_post_id)
-        .where(Article.status == 'published',
-               sa.or_(Post.id.is_(None), Post.hidden.is_(False)))
+        .where(is_listed())
         .order_by(Article.published_at.desc(), Article.id.desc())
         .limit(limit))
     if author is not None:
         query = query.where(Article.author_id == author.id)
     return list(db.session.scalars(query))
+
+
+def sitemap_entries(limit=SITEMAP_LIMIT):
+    """The newest published articles as rows of the three columns the sitemap
+    reads. An article carries up to BODY_MAX characters of text, which a
+    sitemap of SITEMAP_LIMIT entries must not load."""
+    query = (
+        sa.select(Article.slug, Article.updated_at, Article.published_at)
+        .select_from(Article)
+        .outerjoin(Post, Post.id == Article.companion_post_id)
+        .where(is_listed())
+        .order_by(Article.published_at.desc(), Article.id.desc())
+        .limit(limit))
+    return list(db.session.execute(query))
 
 
 def clean_text(value):
@@ -47,7 +69,8 @@ def last_modified(article):
 
 
 def sitemap_xml(articles):
-    """The sitemap of `articles` as UTF-8 XML."""
+    """The sitemap of `articles`, anything with a slug, an updated_at and a
+    published_at, as UTF-8 XML."""
     urlset = ET.Element('urlset', xmlns=SITEMAP_NAMESPACE)
     for article in articles:
         url = ET.SubElement(urlset, 'url')
@@ -69,6 +92,13 @@ def tag_names_by_article(article_ids):
     for article_id, name in rows:
         names.setdefault(article_id, []).append(name)
     return names
+
+
+def guid_of(article):
+    """An identifier of the feed item that follows the article, not its
+    address: a new slug does not make readers see a new item."""
+    host = urlsplit(current_app.config['PUBLIC_BASE_URL']).hostname
+    return 'article-%d@%s' % (article.id, host)
 
 
 def rfc822(value):
@@ -95,7 +125,8 @@ def rss_xml(author, articles):
         link = public_url(article.slug)
         ET.SubElement(item, 'title').text = clean_text(article.title)
         ET.SubElement(item, 'link').text = link
-        ET.SubElement(item, 'guid', isPermaLink='true').text = link
+        ET.SubElement(item, 'guid', isPermaLink='false').text = guid_of(
+            article)
         if article.published_at is not None:
             ET.SubElement(item, 'pubDate').text = rfc822(article.published_at)
         ET.SubElement(item, 'description').text = clean_text(
