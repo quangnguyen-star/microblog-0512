@@ -10,6 +10,7 @@ from app.moderation import ModerationError
 from app.moderation.appeals import file_appeal
 from app.moderation.reports import REPORTABLE_STATUSES, \
     report_post as file_report
+from app.post_view import post_view
 
 
 def refuse(error):
@@ -38,7 +39,8 @@ def report_post(post_id):
         flash(_('Your report was sent. Thank you.'))
         return redirect(url_for('main.index'))
     return render_template('report.html', title=_('Report a post'),
-                           post=post, form=form)
+                           post=post, view=post_view(post, current_user),
+                           form=form)
 
 
 @bp.route('/post/<int:post_id>/appeal', methods=['POST'])

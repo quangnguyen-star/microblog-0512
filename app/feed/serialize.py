@@ -3,6 +3,7 @@ from datetime import timezone
 import sqlalchemy as sa
 from app import db
 from app.models import PaginatedAPIMixin, PostLike, PostTag, Tag, User
+from app.post_view import post_view
 
 POST_KEYS = (
     'id', 'body', 'timestamp', 'language', 'gif_url', 'content_warning',
@@ -57,10 +58,13 @@ def bot_of(author, owners):
 
 def post_dicts(posts, viewer=None):
     """post_dict for each of `posts`, with the tags, likes, authors and bot
-    owners read in one query each rather than one per post."""
+    owners read in one query each rather than one per post. The body and the
+    GIF come from post_view, so a post `viewer` may not read (a subscriber-only
+    one) shows the lock text and no GIF in every listing."""
     posts = list(posts)
     if not posts:
         return []
+    views = [post_view(post, viewer) for post in posts]
     post_ids = [post.id for post in posts]
     tags = tag_names_by_post(post_ids)
     likes = like_counts_by_post(post_ids)
@@ -69,10 +73,10 @@ def post_dicts(posts, viewer=None):
                             if author.is_bot and author.owner_id})
     return [{
         'id': post.id,
-        'body': post.body,
+        'body': str(view.body),
         'timestamp': iso_z(post.timestamp),
         'language': post.language,
-        'gif_url': post.gif_url,
+        'gif_url': view.gif_url,
         'content_warning': post.content_warning,
         'user_id': post.user_id,
         'username': authors[post.user_id].username,
@@ -81,12 +85,11 @@ def post_dicts(posts, viewer=None):
         'edited_at': iso_z(post.edited_at),
         'article_id': post.article_id,
         'bot': bot_of(authors[post.user_id], owners),
-    } for post in posts]
+    } for post, view in zip(posts, views)]
 
 
 def post_dict(post, viewer=None):
-    """The post as the API shows it. `viewer` is part of the frozen
-    signature; no frozen key depends on who is asking."""
+    """The post as the API shows it to `viewer`."""
     return post_dicts([post], viewer)[0]
 
 

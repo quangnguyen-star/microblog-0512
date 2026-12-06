@@ -83,6 +83,17 @@ These keys have a default, so none is required in any environment. They are read
 | `ARTICLES_JOB_SECONDS` | 60 | Seconds between runs of the scheduled articles job. |
 | `AGENTS_JOB_SECONDS` | 60 | Seconds between runs of the agent drafting job. |
 | `PRACTICE_JOB_SECONDS` | 60 | Seconds between runs of the practice interview job. |
+| `ROOMS_TICK_JOB_SECONDS` | 60 | Seconds between runs of the `rooms_tick` job, which cancels scheduled audio rooms 30 minutes late and ends live rooms that had no host or co-host for 5 minutes. |
+| `ROOM_RECAPS_JOB_SECONDS` | 60 | Seconds between runs of the `room_recaps` job (one recap per ended room). |
+| `CHAT_PURGE_JOB_SECONDS` | 86400 | Seconds between runs of the `chat_purge` job, which deletes room chat older than 30 days. |
+| `RENEWALS_JOB_SECONDS` | 3600 | Seconds between runs of the `renewals` job, which charges due subscription periods once each. |
+| `PAYOUTS_JOB_SECONDS` | 300 | Seconds between runs of the `payouts` job. A run pays only when the payout is due: Monday 06:00 UTC, once per ISO week. |
+| `SPONSOR_OFFERS_JOB_SECONDS` | 300 | Seconds between runs of the `sponsor_offers` job, which expires sent offers after 72 hours. |
+| `SPONSOR_PACING_JOB_SECONDS` | 300 | Seconds between runs of the `sponsor_pacing` job: it creates pacing slots, completes campaigns and returns unspent funds. |
+| `ANALYTICS_ROLLUP_JOB_SECONDS` | 900 | Seconds between runs of the `analytics_rollup` job, which recomputes the rollups of every changed creator and day. |
+| `ANALYTICS_PURGE_JOB_SECONDS` | 86400 | Seconds between runs of the `analytics_purge` job, which deletes raw events older than 90 days (the rollups stay). |
+| `ANALYTICS_EXPORTS_JOB_SECONDS` | 60 | Seconds between runs of the `analytics_exports` job, which builds queued exports and expires them after 7 days. |
+| `ANALYTICS_INSIGHTS_JOB_SECONDS` | 3600 | Seconds between runs of the `analytics_insights` job. A run writes insights only on Monday, once per creator and ISO week. |
 
 A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. `docs/ai-platform.md` describes the scheduler.
 

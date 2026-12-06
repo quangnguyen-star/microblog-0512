@@ -9,7 +9,7 @@ from app import db
 from app.main import bp
 from app.models import Event, Notice
 from app.moderation import utcnow
-from app.moderation.rules import REASON_LABELS
+from app.moderation.rules import NOTICE_KINDS, REASON_LABELS
 from app.pagination import requested_page, last_page_redirect
 
 EVENT_KINDS = ('event_reminder', 'event_cancelled', 'event_updated',
@@ -25,6 +25,14 @@ FEED_NOTICE_TEXTS = {
         'A content warning was removed from your post.'),
     'practice_report_ready': _l('Your practice interview report is ready.'),
 }
+
+# The kinds of the room, subscription, payment, brand, offer, list and export
+# families. Each may carry {text, url}; the inbox shows a clean text and links
+# a site-relative url, else this line, so a notice never fails to render.
+CREATOR_NOTICE_PREFIXES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_',
+                           'list_', 'export_')
+CREATOR_NOTICE_TEXT_MAX = 200
+GENERIC_NOTICE_TEXT = _l('You have a new notification.')
 
 
 def notice_data(notice):
@@ -50,6 +58,33 @@ def utc_minute(value):
 def blocked_until(data):
     """The `until` of a posting_blocked notice as 'YYYY-MM-DD HH:MM' UTC."""
     return utc_minute(data.get('until'))
+
+
+def is_creator_notice(kind):
+    """True for the kinds of the creator and live families."""
+    return kind in NOTICE_KINDS and kind.startswith(CREATOR_NOTICE_PREFIXES)
+
+
+def creator_notice_text(data):
+    """The `text` a creator notice carries, None when it is missing, not a
+    string, blank or longer than CREATOR_NOTICE_TEXT_MAX."""
+    text = data.get('text')
+    if (not isinstance(text, str) or not text.strip()
+            or len(text) > CREATOR_NOTICE_TEXT_MAX):
+        return None
+    return text
+
+
+def creator_notice_url(notice):
+    """The site-relative `url` a creator notice carries, None for any other
+    kind and for a url that is not a path on this site."""
+    if not is_creator_notice(notice.kind):
+        return None
+    url = notice_data(notice).get('url')
+    if (isinstance(url, str) and url.isprintable() and url.startswith('/')
+            and not url.startswith('//') and '\\' not in url):
+        return url
+    return None
 
 
 def event_id_of(data):
@@ -145,6 +180,8 @@ def notice_text(notice):
             return text
     elif kind in FEED_NOTICE_TEXTS:
         return str(FEED_NOTICE_TEXTS[kind])
+    elif is_creator_notice(kind):
+        return creator_notice_text(data) or str(GENERIC_NOTICE_TEXT)
     return _('You have a new notification.')
 
 
@@ -165,7 +202,8 @@ def notices():
     # unread when it was requested still shows its New badge
     rows = [{'id': notice.id, 'text': notice_text(notice),
              'created_at': notice.created_at, 'is_new': notice.read_at is None,
-             'event_id': event_link_id(notice), 'event_url': None}
+             'event_id': event_link_id(notice), 'event_url': None,
+             'url': creator_notice_url(notice)}
             for notice in paged.items]
     event_ids = {row['event_id'] for row in rows
                  if row['event_id'] is not None}

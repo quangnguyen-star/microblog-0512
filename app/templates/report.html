@@ -3,7 +3,7 @@
 {% block content %}
     <h1>{{ _('Report a post') }}</h1>
     <blockquote class="blockquote border-start ps-3 mb-4" data-testid="report-post-body">
-        {{ post.body }}
+        {{ view.body }}
     </blockquote>
     <form action="" method="post">
         {{ form.hidden_tag() }}

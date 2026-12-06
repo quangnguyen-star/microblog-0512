@@ -39,6 +39,7 @@
         {%- for error in form.event_id.errors %}
         <div class="text-danger small mb-3" role="alert" data-testid="post-event-error">{{ error }}</div>
         {%- endfor %}
+        {% include '_post_box_tier.html' %}
         {{ form.submit(class='btn btn-primary mb-3') }}
     </form>
     {% elif posting_blocked %}
@@ -46,6 +47,7 @@
     {% endif %}
     {% for post in posts %}
         {% include '_post.html' %}
+        {% include '_promoted_item.html' %}
     {% endfor %}
     {% include '_pagination.html' %}
 {% endblock %}

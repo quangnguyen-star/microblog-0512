@@ -32,6 +32,7 @@ MIGRATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'migrations')
 AI_HEAD = 'f3b8c2e47a19'
 FEED_HEAD = 'a5c9e2b73d18'
+CREATOR_HEAD = 'b6d1f3a89c24'
 NOW_TEXT = '2026-12-07 10:30:15.000000'
 
 NEW_TABLES = (
@@ -1423,7 +1424,9 @@ class MigrationCase(unittest.TestCase):
         config = AlembicConfig()
         config.set_main_option('script_location', MIGRATIONS)
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), [FEED_HEAD])
+        self.assertEqual(script.get_heads(), [CREATOR_HEAD])
+        self.assertEqual(script.get_revision(CREATOR_HEAD).down_revision,
+                         FEED_HEAD)
         self.assertEqual(script.get_revision(FEED_HEAD).down_revision,
                          AI_HEAD)
 

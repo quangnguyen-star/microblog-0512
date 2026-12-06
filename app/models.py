@@ -10,6 +10,7 @@ from flask import current_app, url_for
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash
 import jwt
+import pytz
 import redis
 import rq
 from app import db, login
@@ -157,6 +158,16 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
                       ondelete='SET NULL'))
     avatar_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
         sa.String(512))
+    is_creator: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    creator_terms_at: so.Mapped[Optional[datetime]]
+    brand_status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='none', server_default='none')
+    brand_name: so.Mapped[Optional[str]] = so.mapped_column(sa.String(80))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    email_insights: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
 
     posts: so.WriteOnlyMapped['Post'] = so.relationship(
         back_populates='author')
@@ -214,13 +225,33 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         digest = md5(self.email.lower().encode('utf-8')).hexdigest()
         return f'https://www.gravatar.com/avatar/{digest}?d=identicon&s={size}'
 
+    def effective_timezone(self):
+        """The time zone this user's days are cut in.
+
+        A stored zone other than 'UTC' wins when pytz knows it. 'UTC' is the
+        default, so it is read as "never chose one", and so is a stored name
+        that is not a zone: the first zone of the profile country applies
+        when it has one, else 'UTC'. A user who explicitly picks UTC and has
+        a country therefore gets that country's zone.
+        """
+        if self.timezone and self.timezone != 'UTC' \
+                and self.timezone in pytz.all_timezones_set:
+            return self.timezone
+        zones = pytz.country_timezones.get(self.country) \
+            if self.country else None
+        return zones[0] if zones else 'UTC'
+
     def follow(self, user):
         if not self.is_following(user):
             self.following.add(user)
+            from app.analytics import events
+            events.record_event('follow', user.id, actor_id=self.id)
 
     def unfollow(self, user):
         if self.is_following(user):
             self.following.remove(user)
+            from app.analytics import events
+            events.record_event('unfollow', user.id, actor_id=self.id)
 
     def is_following(self, user):
         query = self.following.select().where(User.id == user.id)
@@ -445,6 +476,12 @@ class Post(SearchableMixin, db.Model):
         sa.ForeignKey('article.id', use_alter=True,
                       name='fk_post_article_id_article',
                       ondelete='SET NULL'), index=True)
+    required_tier_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('tier.id', name='fk_post_required_tier_id_tier',
+                      ondelete='RESTRICT'), index=True)
+    sponsor_offer_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey('offer.id', name='fk_post_sponsor_offer_id_offer',
+                      ondelete='RESTRICT'), index=True)
 
     author: so.Mapped[User] = so.relationship(back_populates='posts')
     removal_decision: so.Mapped[Optional['Decision']] = so.relationship(
@@ -456,6 +493,18 @@ class Post(SearchableMixin, db.Model):
         if getattr(viewer, 'is_admin', False):
             return sa.true()
         return cls.hidden == False
+
+    @classmethod
+    def search(cls, expression, page, per_page, include_hidden=False,
+               viewer=None):
+        """The posts of one page of hits, without the ones `viewer` cannot
+        read (a subscriber-only post is never matched by its text). A page can
+        come back shorter than `per_page`; `total` still counts every hit."""
+        from app.creator import gating
+        posts, total = super().search(expression, page, per_page,
+                                      include_hidden)
+        return [post for post in posts
+                if not gating.locked_for(post, viewer)], total
 
     def __repr__(self):
         return '<Post {}>'.format(self.body)
@@ -473,20 +522,12 @@ class Bookmark(PaginatedAPIMixin, db.Model):
     post: so.Mapped[Post] = so.relationship()
 
     def to_dict(self):
+        from app.post_view import post_json
         return {
             'post_id': self.post_id,
             'bookmarked_at': self.timestamp.replace(
                 tzinfo=timezone.utc).isoformat(),
-            'post': {
-                'id': self.post.id,
-                'body': self.post.body,
-                'timestamp': self.post.timestamp.replace(
-                    tzinfo=timezone.utc).isoformat(),
-                'language': self.post.language,
-                'gif_url': self.post.gif_url,
-                'user_id': self.post.user_id,
-                'username': self.post.author.username
-            }
+            'post': post_json(self.post, self.user)
         }
 
 
@@ -1604,3 +1645,978 @@ def refuse_audit_log_change(mapper, connection, target):
 
 db.event.listen(AuditLog, 'before_update', refuse_audit_log_change)
 db.event.listen(AuditLog, 'before_delete', refuse_audit_log_change)
+
+
+class StoredFile(db.Model):
+    # Bytes the app keeps for a user, such as a finished export. The bytes
+    # live here as a LargeBinary, like DirectMessageImage.
+    __table_args__ = (
+        sa.Index('ix_stored_file_owner_id', 'owner_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    kind: so.Mapped[str] = so.mapped_column(sa.String(32))
+    owner_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_stored_file_owner_id_user',
+                      ondelete='CASCADE'))
+    filename: so.Mapped[str] = so.mapped_column(sa.String(255))
+    content_type: so.Mapped[str] = so.mapped_column(sa.String(100))
+    size: so.Mapped[int]
+    data: so.Mapped[bytes] = so.mapped_column(sa.LargeBinary)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class LedgerEntry(db.Model):
+    # One side of a money event, in integer cents (64-bit: the platform and
+    # external accounts add up every movement). The rows of one group_key sum
+    # to zero across accounts (user:<id>, campaign:<id>, platform, external).
+    # A row is never edited or deleted, and the ORM refuses to; Core and raw
+    # SQL are not stopped, as with AuditLog. The (account, created_at) index
+    # serves the 7-day window of the available balance.
+    __table_args__ = (
+        sa.UniqueConstraint('idem_key', name='uq_ledger_entry_idem_key'),
+        sa.Index('ix_ledger_entry_account_id', 'account', 'id'),
+        sa.Index('ix_ledger_entry_account_created_at', 'account',
+                 'created_at'),
+        sa.Index('ix_ledger_entry_group_key', 'group_key'),
+        sa.Index('ix_ledger_entry_user_id', 'user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    group_key: so.Mapped[str] = so.mapped_column(sa.String(96))
+    account: so.Mapped[str] = so.mapped_column(sa.String(40))
+    user_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_ledger_entry_user_id_user',
+                      ondelete='SET NULL'))
+    type: so.Mapped[str] = so.mapped_column(sa.String(24))
+    amount_cents: so.Mapped[int] = so.mapped_column(sa.BigInteger)
+    balance_after: so.Mapped[int] = so.mapped_column(sa.BigInteger)
+    idem_key: so.Mapped[str] = so.mapped_column(sa.String(96))
+    provider_ref: so.Mapped[Optional[str]] = so.mapped_column(sa.String(64))
+    related_id: so.Mapped[Optional[int]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+def refuse_ledger_change(mapper, connection, target):
+    raise ValueError('the ledger is append-only')
+
+
+db.event.listen(LedgerEntry, 'before_update', refuse_ledger_change)
+db.event.listen(LedgerEntry, 'before_delete', refuse_ledger_change)
+
+
+class LedgerAccount(db.Model):
+    # The running balance of one ledger account (user:<id>, campaign:<id>,
+    # platform, external). A money event inserts the row if it is missing and
+    # takes SELECT ... FOR UPDATE on the rows it moves, in sorted account
+    # order, so balances are serialised per account even for the platform and
+    # external accounts that no other table has a row for.
+    account: so.Mapped[str] = so.mapped_column(sa.String(40),
+                                               primary_key=True)
+    balance_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class PaymentMethod(db.Model):
+    # A card as the payment provider knows it: its token and the last four
+    # digits. The number, expiry and CVC are never stored.
+    __table_args__ = (
+        sa.Index('ix_payment_method_user_id', 'user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_payment_method_user_id_user',
+                      ondelete='CASCADE'))
+    token: so.Mapped[str] = so.mapped_column(sa.String(64))
+    last4: so.Mapped[str] = so.mapped_column(sa.String(4))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    deleted_at: so.Mapped[Optional[datetime]]
+
+
+class Payment(db.Model):
+    # One attempt to move money through the provider. kind is initial,
+    # renewal, change, tip, topup or payout; status is pending, succeeded,
+    # declined, failed or refunded. idem_key makes a repeat a no-op.
+    __table_args__ = (
+        sa.UniqueConstraint('idem_key', name='uq_payment_idem_key'),
+        sa.Index('ix_payment_user_id', 'user_id'),
+        sa.Index('ix_payment_payment_method_id', 'payment_method_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    user_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_payment_user_id_user',
+                      ondelete='SET NULL'))
+    kind: so.Mapped[str] = so.mapped_column(sa.String(16))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='pending', server_default='pending')
+    amount_cents: so.Mapped[int] = so.mapped_column(sa.BigInteger)
+    refunded_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    idem_key: so.Mapped[str] = so.mapped_column(sa.String(96))
+    provider_ref: so.Mapped[Optional[str]] = so.mapped_column(sa.String(64))
+    payment_method_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(PaymentMethod.id,
+                      name='fk_payment_payment_method_id_payment_method',
+                      ondelete='SET NULL'))
+    error: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class AnalyticsEvent(db.Model):
+    # A raw event about a creator: kind is post_view, profile_visit, follow,
+    # unfollow, like, reply, repost, link_click, tip or subscriber_new.
+    # occurred_at is when it happened and recorded_at when it was stored, so
+    # a late event is found by recorded_at. A non-null dedupe_key is unique.
+    __table_args__ = (
+        sa.UniqueConstraint('dedupe_key',
+                            name='uq_analytics_event_dedupe_key'),
+        sa.Index('ix_analytics_event_creator_id_occurred_at', 'creator_id',
+                 'occurred_at'),
+        sa.Index('ix_analytics_event_occurred_at', 'occurred_at'),
+        sa.Index('ix_analytics_event_recorded_at', 'recorded_at'),
+        sa.Index('ix_analytics_event_post_id', 'post_id'),
+        sa.Index('ix_analytics_event_actor_id', 'actor_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    kind: so.Mapped[str] = so.mapped_column(sa.String(24))
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_analytics_event_creator_id_user',
+                      ondelete='CASCADE'))
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_analytics_event_post_id_post',
+                      ondelete='SET NULL'))
+    actor_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_analytics_event_actor_id_user',
+                      ondelete='SET NULL'))
+    occurred_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    recorded_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    dedupe_key: so.Mapped[Optional[str]] = so.mapped_column(sa.String(96))
+
+
+class UserTopic(db.Model):
+    # A topic from the fixed list in app/sponsor/rules.py that a user follows.
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_topic_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    topic: so.Mapped[str] = so.mapped_column(sa.String(32), primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class AudioRoom(db.Model):
+    # audience is public or followers; status is scheduled, live, ended or
+    # cancelled. starts_at is business time with no database default: a
+    # service that forgets it fails. last_staff_seen_at is refreshed by any
+    # host or co-host state poll or join, and followers_notified_at makes
+    # start-now notify once.
+    __table_args__ = (
+        sa.Index('ix_audio_room_host_id', 'host_id'),
+        sa.Index('ix_audio_room_status_starts_at', 'status', 'starts_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    host_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_host_id_user',
+                      ondelete='CASCADE'))
+    title: so.Mapped[str] = so.mapped_column(sa.String(80))
+    tags_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    audience: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='public', server_default='public')
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='scheduled', server_default='scheduled')
+    starts_at: so.Mapped[datetime]
+    started_at: so.Mapped[Optional[datetime]]
+    ended_at: so.Mapped[Optional[datetime]]
+    cancelled_at: so.Mapped[Optional[datetime]]
+    end_reason: so.Mapped[Optional[str]] = so.mapped_column(sa.String(24))
+    last_staff_seen_at: so.Mapped[Optional[datetime]]
+    followers_notified_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class AudioRoomMember(db.Model):
+    # role is host, cohost, speaker or listener.
+    __table_args__ = (
+        sa.UniqueConstraint('room_id', 'user_id',
+                            name='uq_audio_room_member_room_id_user_id'),
+        sa.Index('ix_audio_room_member_user_id', 'user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_member_room_id_audio_room',
+                      ondelete='CASCADE'))
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_member_user_id_user',
+                      ondelete='CASCADE'))
+    role: so.Mapped[str] = so.mapped_column(
+        sa.String(12), default='listener', server_default='listener')
+    muted: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    hand_raised_at: so.Mapped[Optional[datetime]]
+    joined_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    left_at: so.Mapped[Optional[datetime]]
+    removed_at: so.Mapped[Optional[datetime]]
+    last_seen_at: so.Mapped[Optional[datetime]]
+
+
+class AudioRoomChat(db.Model):
+    __table_args__ = (
+        sa.Index('ix_audio_room_chat_room_id_id', 'room_id', 'id'),
+        sa.Index('ix_audio_room_chat_user_id_created_at', 'user_id',
+                 'created_at'),
+        sa.Index('ix_audio_room_chat_created_at', 'created_at'),
+        sa.Index('ix_audio_room_chat_deleted_by_id', 'deleted_by_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_chat_room_id_audio_room',
+                      ondelete='CASCADE'))
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_chat_user_id_user',
+                      ondelete='CASCADE'))
+    body: so.Mapped[str] = so.mapped_column(sa.String(280))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    deleted_at: so.Mapped[Optional[datetime]]
+    deleted_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_chat_deleted_by_id_user',
+                      ondelete='SET NULL'))
+
+
+class AudioRoomInterest(db.Model):
+    # A user who asked to be told about a scheduled room.
+    __table_args__ = (
+        sa.Index('ix_audio_room_interest_user_id', 'user_id'),
+    )
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_interest_room_id_audio_room',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_interest_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    notified_at: so.Mapped[Optional[datetime]]
+
+
+class AudioRoomSignal(db.Model):
+    # One WebRTC signalling message (offer, answer or ice) the server relays
+    # between two members; a null to_user_id is for everyone in the room.
+    # Clients poll by id (`since`).
+    __table_args__ = (
+        sa.Index('ix_audio_room_signal_room_id_id', 'room_id', 'id'),
+        sa.Index('ix_audio_room_signal_from_user_id', 'from_user_id'),
+        sa.Index('ix_audio_room_signal_to_user_id', 'to_user_id'),
+        sa.Index('ix_audio_room_signal_created_at', 'created_at'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_signal_room_id_audio_room',
+                      ondelete='CASCADE'))
+    from_user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_signal_from_user_id_user',
+                      ondelete='CASCADE'))
+    to_user_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_signal_to_user_id_user',
+                      ondelete='CASCADE'))
+    kind: so.Mapped[str] = so.mapped_column(sa.String(16))
+    payload: so.Mapped[str] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class AudioRoomToken(db.Model):
+    # The join token of one user in one room (the value or its digest, at
+    # most 64 characters). It stops working once the room ends.
+    __table_args__ = (
+        sa.UniqueConstraint('room_id', 'user_id',
+                            name='uq_audio_room_token_room_id_user_id'),
+        sa.UniqueConstraint('token', name='uq_audio_room_token_token'),
+        sa.Index('ix_audio_room_token_user_id', 'user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_token_room_id_audio_room',
+                      ondelete='CASCADE'))
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_audio_room_token_user_id_user',
+                      ondelete='CASCADE'))
+    token: so.Mapped[str] = so.mapped_column(sa.String(64))
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    revoked_at: so.Mapped[Optional[datetime]]
+
+
+class AudioRoomRecap(db.Model):
+    # status is pending, ready, unavailable (no Gemini key) or failed. post_id
+    # is the recap post the host chose to publish, if any. topics_json is a
+    # list of topic texts that stays when the summary is dropped.
+    __table_args__ = (
+        sa.UniqueConstraint('room_id', name='uq_audio_room_recap_room_id'),
+        sa.Index('ix_audio_room_recap_post_id', 'post_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    room_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(AudioRoom.id,
+                      name='fk_audio_room_recap_room_id_audio_room',
+                      ondelete='CASCADE'))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='pending', server_default='pending')
+    summary: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    topics_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_audio_room_recap_post_id_post',
+                      ondelete='SET NULL'))
+    attempts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    error: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    generated_at: so.Mapped[Optional[datetime]]
+
+
+class Tier(db.Model):
+    # A creator's subscription tier. Prices are whole dollars held as cents;
+    # pending_price_cents applies from pending_from, the next renewal.
+    # perks_json is a list of
+    # perk keys (subscriber-only posts, a badge, DMs open).
+    __table_args__ = (
+        sa.Index('ix_tier_creator_id', 'creator_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_tier_creator_id_user',
+                      ondelete='CASCADE'))
+    position: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    name: so.Mapped[str] = so.mapped_column(sa.String(30))
+    description: so.Mapped[Optional[str]] = so.mapped_column(sa.String(500))
+    price_cents: so.Mapped[int]
+    pending_price_cents: so.Mapped[Optional[int]]
+    pending_from: so.Mapped[Optional[datetime]]
+    perks_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class Subscription(db.Model):
+    # status is active, past_due or cancelled. cancel_at_period_end is a flag
+    # of its own, so a subscription can be past due and ending at the same
+    # time. A user has at most one live (not cancelled) subscription per
+    # creator. pending_tier_id is a downgrade that applies at the next
+    # renewal. tier_id is RESTRICT: deleting a tier must not silently delete
+    # live subscriptions and their periods. The period columns are business
+    # time with no database default.
+    __table_args__ = (
+        sa.Index('uq_subscription_subscriber_id_creator_id_live',
+                 'subscriber_id', 'creator_id', unique=True,
+                 sqlite_where=sa.text("status != 'cancelled'"),
+                 postgresql_where=sa.text("status != 'cancelled'")),
+        sa.Index('ix_subscription_subscriber_id', 'subscriber_id'),
+        sa.Index('ix_subscription_creator_id', 'creator_id'),
+        sa.Index('ix_subscription_tier_id', 'tier_id'),
+        sa.Index('ix_subscription_pending_tier_id', 'pending_tier_id'),
+        sa.Index('ix_subscription_payment_method_id', 'payment_method_id'),
+        sa.Index('ix_subscription_status_current_period_end', 'status',
+                 'current_period_end'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    subscriber_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_subscription_subscriber_id_user',
+                      ondelete='CASCADE'))
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_subscription_creator_id_user',
+                      ondelete='CASCADE'))
+    tier_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Tier.id, name='fk_subscription_tier_id_tier',
+                      ondelete='RESTRICT'))
+    pending_tier_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Tier.id, name='fk_subscription_pending_tier_id_tier',
+                      ondelete='SET NULL'))
+    payment_method_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(PaymentMethod.id,
+                      name='fk_subscription_payment_method_id_payment_method',
+                      ondelete='SET NULL'))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(24), default='active', server_default='active')
+    cancel_at_period_end: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    price_cents: so.Mapped[int]
+    current_period_start: so.Mapped[datetime]
+    current_period_end: so.Mapped[datetime]
+    grace_until: so.Mapped[Optional[datetime]]
+    cancelled_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class SubscriptionPeriod(db.Model):
+    # One billed period. The unique (subscription, period_start) pair is the
+    # once-only guard of the renewal job. status is unpaid or paid. The two
+    # period columns are business time with no database default.
+    __table_args__ = (
+        sa.UniqueConstraint(
+            'subscription_id', 'period_start',
+            name='uq_subscription_period_subscription_id_period_start'),
+        sa.Index('ix_subscription_period_payment_id', 'payment_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    subscription_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(
+            Subscription.id,
+            name='fk_subscription_period_subscription_id_subscription',
+            ondelete='CASCADE'))
+    period_start: so.Mapped[datetime]
+    period_end: so.Mapped[datetime]
+    amount_cents: so.Mapped[int]
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='unpaid', server_default='unpaid')
+    payment_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Payment.id,
+                      name='fk_subscription_period_payment_id_payment',
+                      ondelete='SET NULL'))
+    attempts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    last_attempt_at: so.Mapped[Optional[datetime]]
+    paid_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Tip(db.Model):
+    # A tip on a post. status is paid or refunded; a post shows only how many
+    # tips it has, never the amounts. post_id is cleared when the post is
+    # deleted: the ledger keeps the money, so the tip row survives its post.
+    __table_args__ = (
+        sa.Index('ix_tip_post_id', 'post_id'),
+        sa.Index('ix_tip_creator_id', 'creator_id'),
+        sa.Index('ix_tip_tipper_id_created_at', 'tipper_id', 'created_at'),
+        sa.Index('ix_tip_payment_id', 'payment_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_tip_post_id_post',
+                      ondelete='SET NULL'))
+    tipper_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_tip_tipper_id_user',
+                      ondelete='CASCADE'))
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_tip_creator_id_user',
+                      ondelete='CASCADE'))
+    amount_cents: so.Mapped[int]
+    note: so.Mapped[Optional[str]] = so.mapped_column(sa.String(140))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='paid', server_default='paid')
+    payment_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Payment.id, name='fk_tip_payment_id_payment',
+                      ondelete='SET NULL'))
+    refunded_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class MarketplaceProfile(db.Model):
+    # A creator's opt-in to sponsored posts: a rate per post in cents and up
+    # to 5 topics (topics_json) from the fixed list.
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_marketplace_profile_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    enabled: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    rate_cents: so.Mapped[Optional[int]]
+    topics_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class Campaign(db.Model):
+    # status is draft, running, paused, cancelled or completed. reserved_cents
+    # is what launch took from the brand, spent_cents the promoted-view spend,
+    # settled_cents what creators were paid and returned_cents what went back
+    # to the brand (the four totals are 64-bit, like the ledger).
+    # required_words_json lists words a post must contain.
+    __table_args__ = (
+        sa.Index('ix_campaign_brand_id', 'brand_id'),
+        sa.Index('ix_campaign_status_ends_on', 'status', 'ends_on'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    brand_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_campaign_brand_id_user',
+                      ondelete='CASCADE'))
+    name: so.Mapped[str] = so.mapped_column(sa.String(80))
+    brief: so.Mapped[str] = so.mapped_column(sa.Text)
+    topics_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    required_words_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='draft', server_default='draft')
+    budget_cents: so.Mapped[int]
+    daily_cap_cents: so.Mapped[int]
+    starts_on: so.Mapped[date]
+    ends_on: so.Mapped[date]
+    reserved_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    spent_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    settled_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    returned_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    launched_at: so.Mapped[Optional[datetime]]
+    paused_at: so.Mapped[Optional[datetime]]
+    cancelled_at: so.Mapped[Optional[datetime]]
+    completed_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+# The offer statuses that count as open, as the condition of the partial
+# unique index on (campaign_id, creator_id). The migration spells it out.
+OPEN_OFFER_STATUSES = ("status IN ('sent', 'accepted', 'submitted', "
+                       "'in_review', 'changes_requested')")
+
+
+class Offer(db.Model):
+    # A brand's offer to a creator at the creator's rate. status is sent,
+    # accepted, declined, expired, submitted, in_review, changes_requested,
+    # approved, posted or cancelled. A sent offer expires after 72 hours
+    # (expires_at has no database default). The creator's draft is
+    # submitted_body and submitted_gif_url; the post is created (post_id)
+    # only when the brand approves. A campaign has at most one open offer
+    # (sent, accepted, submitted, in_review or changes_requested) per
+    # creator, which the partial unique index keeps true under concurrency.
+    __table_args__ = (
+        sa.Index('uq_offer_campaign_id_creator_id_open', 'campaign_id',
+                 'creator_id', unique=True,
+                 sqlite_where=sa.text(OPEN_OFFER_STATUSES),
+                 postgresql_where=sa.text(OPEN_OFFER_STATUSES)),
+        sa.Index('ix_offer_campaign_id', 'campaign_id'),
+        sa.Index('ix_offer_brand_id', 'brand_id'),
+        sa.Index('ix_offer_creator_id_status', 'creator_id', 'status'),
+        sa.Index('ix_offer_status_expires_at', 'status', 'expires_at'),
+        sa.Index('ix_offer_post_id', 'post_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    campaign_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Campaign.id, name='fk_offer_campaign_id_campaign',
+                      ondelete='CASCADE'))
+    brand_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_offer_brand_id_user',
+                      ondelete='CASCADE'))
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_offer_creator_id_user',
+                      ondelete='CASCADE'))
+    rate_cents: so.Mapped[int]
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(24), default='sent', server_default='sent')
+    expires_at: so.Mapped[datetime]
+    responded_at: so.Mapped[Optional[datetime]]
+    submitted_body: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(140))
+    submitted_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(512))
+    change_rounds: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    change_note: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    post_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(Post.id, use_alter=True, name='fk_offer_post_id_post',
+                      ondelete='SET NULL'))
+    settled_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+    brand: so.Mapped[User] = so.relationship(foreign_keys=[brand_id])
+
+
+class SponsorReview(db.Model):
+    # One admin review of a submitted sponsored post. status is pending,
+    # passed or rejected; check_json is the safety check's verdict (risky,
+    # fits_brief, a short reason) or null when it could not run.
+    __table_args__ = (
+        sa.Index('ix_sponsor_review_offer_id', 'offer_id'),
+        sa.Index('ix_sponsor_review_status_id', 'status', 'id'),
+        sa.Index('ix_sponsor_review_reviewer_id', 'reviewer_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    offer_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Offer.id, name='fk_sponsor_review_offer_id_offer',
+                      ondelete='CASCADE'))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='pending', server_default='pending')
+    check_json: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    reviewer_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_sponsor_review_reviewer_id_user',
+                      ondelete='SET NULL'))
+    note: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    decided_at: so.Mapped[Optional[datetime]]
+
+
+class PacingSlot(db.Model):
+    # The spend allowed in one hour of one day for a campaign. Serving takes
+    # from it with one conditional UPDATE.
+    __table_args__ = (
+        sa.UniqueConstraint('campaign_id', 'day', 'hour',
+                            name='uq_pacing_slot_campaign_id_day_hour'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    campaign_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Campaign.id, name='fk_pacing_slot_campaign_id_campaign',
+                      ondelete='CASCADE'))
+    day: so.Mapped[date]
+    hour: so.Mapped[int]
+    allowance_cents: so.Mapped[int]
+    spent_cents: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+
+
+class PromotedView(db.Model):
+    # A promoted post shown to a user on a day; the unique triple keeps the
+    # charge to once.
+    __table_args__ = (
+        sa.UniqueConstraint('post_id', 'user_id', 'day',
+                            name='uq_promoted_view_post_id_user_id_day'),
+        sa.Index('ix_promoted_view_campaign_id_day', 'campaign_id', 'day'),
+        sa.Index('ix_promoted_view_user_id', 'user_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_promoted_view_post_id_post',
+                      ondelete='CASCADE'))
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_promoted_view_user_id_user',
+                      ondelete='CASCADE'))
+    campaign_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Campaign.id,
+                      name='fk_promoted_view_campaign_id_campaign',
+                      ondelete='CASCADE'))
+    day: so.Mapped[date]
+    cost_cents: so.Mapped[int]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class RollupDay(db.Model):
+    # A creator's totals for one day in the creator's time zone, recomputed
+    # from the raw events of that day and never incremented.
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_rollup_day_creator_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    day: so.Mapped[date] = so.mapped_column(primary_key=True)
+    followers_gained: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    followers_lost: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    post_views: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    profile_visits: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    likes: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    replies: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    reposts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    link_clicks: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    tips: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    new_subscribers: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    earnings_cents: so.Mapped[int] = so.mapped_column(
+        sa.BigInteger, default=0, server_default='0')
+    computed_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class RollupPostDay(db.Model):
+    # One post's totals for one day; creator_id is kept for per-creator reads.
+    __table_args__ = (
+        sa.Index('ix_rollup_post_day_creator_id_day', 'creator_id', 'day'),
+    )
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_rollup_post_day_post_id_post',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    day: so.Mapped[date] = so.mapped_column(primary_key=True)
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_rollup_post_day_creator_id_user',
+                      ondelete='CASCADE'))
+    views: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    likes: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    replies: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    reposts: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    link_clicks: so.Mapped[int] = so.mapped_column(
+        default=0, server_default='0')
+    tips: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    computed_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class RollupDirty(db.Model):
+    # A (creator, day) whose rollup is stale. record_event upserts the row in
+    # the transaction of the event; the rollup job recomputes the day and
+    # deletes the row only if marked_at is unchanged, so a late event marks
+    # its day dirty again.
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_rollup_dirty_creator_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    day: so.Mapped[date] = so.mapped_column(primary_key=True)
+    marked_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class AnalyticsExport(db.Model):
+    # kind is daily or posts, format csv or json, status queued, running,
+    # ready, expired or failed. The file is a StoredFile; the download link is
+    # signed when the export becomes ready.
+    __table_args__ = (
+        sa.Index('ix_analytics_export_creator_id_created_at', 'creator_id',
+                 'created_at'),
+        sa.Index('ix_analytics_export_status', 'status'),
+        sa.Index('ix_analytics_export_file_id', 'file_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_analytics_export_creator_id_user',
+                      ondelete='CASCADE'))
+    kind: so.Mapped[str] = so.mapped_column(sa.String(16))
+    format: so.Mapped[str] = so.mapped_column(sa.String(8))
+    range_start: so.Mapped[date]
+    range_end: so.Mapped[date]
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='queued', server_default='queued')
+    file_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(StoredFile.id,
+                      name='fk_analytics_export_file_id_stored_file',
+                      ondelete='SET NULL'))
+    error: so.Mapped[Optional[str]] = so.mapped_column(sa.Text)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    started_at: so.Mapped[Optional[datetime]]
+    ready_at: so.Mapped[Optional[datetime]]
+    expires_at: so.Mapped[Optional[datetime]]
+    emailed_at: so.Mapped[Optional[datetime]]
+
+
+class InsightWeek(db.Model):
+    # The weekly insights of one creator for one ISO week such as 2026-W50.
+    # status is ready or unavailable; insights_json is a list of short texts.
+    __table_args__ = (
+        sa.UniqueConstraint('creator_id', 'iso_week',
+                            name='uq_insight_week_creator_id_iso_week'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    creator_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_insight_week_creator_id_user',
+                      ondelete='CASCADE'))
+    iso_week: so.Mapped[str] = so.mapped_column(sa.String(10))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='ready', server_default='ready')
+    insights_json: so.Mapped[str] = so.mapped_column(
+        sa.Text, default='[]', server_default='[]')
+    emailed_at: so.Mapped[Optional[datetime]]
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class UserList(db.Model):
+    # moderation_status is visible or removed; a removed list is 404. slug is
+    # the public address /l/<slug>, set at creation and not changed when the
+    # list is renamed.
+    __table_args__ = (
+        sa.UniqueConstraint('slug', name='uq_user_list_slug'),
+        sa.Index('ix_user_list_owner_id', 'owner_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    owner_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_user_list_owner_id_user',
+                      ondelete='CASCADE'))
+    slug: so.Mapped[str] = so.mapped_column(sa.String(64))
+    name: so.Mapped[str] = so.mapped_column(sa.String(40))
+    description: so.Mapped[Optional[str]] = so.mapped_column(sa.String(200))
+    is_public: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    moderation_status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='visible', server_default='visible')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class ListMember(db.Model):
+    # A row stays after the member is removed or leaves, as a tombstone: a
+    # user who left by themselves cannot be added again, and notified_at keeps
+    # an added user from being told twice.
+    __table_args__ = (
+        sa.Index('ix_list_member_user_id', 'user_id'),
+    )
+    list_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(UserList.id, name='fk_list_member_list_id_user_list',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_list_member_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    added_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    removed_at: so.Mapped[Optional[datetime]]
+    left_by_self_at: so.Mapped[Optional[datetime]]
+    notified_at: so.Mapped[Optional[datetime]]
+
+
+class ListFollow(db.Model):
+    __table_args__ = (
+        sa.Index('ix_list_follow_list_id', 'list_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_list_follow_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    list_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(UserList.id, name='fk_list_follow_list_id_user_list',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class Collection(db.Model):
+    # A manually ordered set of saved posts. moderation_status is visible or
+    # removed; cover_gif_url must pass gifs.is_giphy_url. slug is the public
+    # address /c/<slug>, set at creation and not changed on rename.
+    __table_args__ = (
+        sa.UniqueConstraint('slug', name='uq_collection_slug'),
+        sa.Index('ix_collection_owner_id', 'owner_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    owner_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_collection_owner_id_user',
+                      ondelete='CASCADE'))
+    slug: so.Mapped[str] = so.mapped_column(sa.String(64))
+    name: so.Mapped[str] = so.mapped_column(sa.String(60))
+    description: so.Mapped[Optional[str]] = so.mapped_column(sa.String(200))
+    cover_gif_url: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(512))
+    is_public: so.Mapped[bool] = so.mapped_column(
+        default=False, server_default=sa.false())
+    moderation_status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='visible', server_default='visible')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    updated_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, onupdate=utcnow,
+        server_default=sa.func.current_timestamp())
+
+
+class CollectionItem(db.Model):
+    __table_args__ = (
+        sa.UniqueConstraint('collection_id', 'post_id',
+                            name='uq_collection_item_collection_id_post_id'),
+        sa.Index('ix_collection_item_collection_id_position',
+                 'collection_id', 'position'),
+        sa.Index('ix_collection_item_post_id', 'post_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    collection_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Collection.id,
+                      name='fk_collection_item_collection_id_collection',
+                      ondelete='CASCADE'))
+    post_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Post.id, name='fk_collection_item_post_id_post',
+                      ondelete='CASCADE'))
+    position: so.Mapped[int] = so.mapped_column(default=0, server_default='0')
+    added_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class CollectionFollow(db.Model):
+    __table_args__ = (
+        sa.Index('ix_collection_follow_collection_id', 'collection_id'),
+    )
+    user_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_collection_follow_user_id_user',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    collection_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(Collection.id,
+                      name='fk_collection_follow_collection_id_collection',
+                      ondelete='CASCADE'),
+        primary_key=True)
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+
+
+class ContentReport(db.Model):
+    # A report of a list or a collection, like Report is for a post. The
+    # target is one of two tables, so target_id has no foreign key.
+    # target_type is list or collection. status is open, actioned or
+    # dismissed.
+    __table_args__ = (
+        sa.UniqueConstraint(
+            'reporter_id', 'target_type', 'target_id',
+            name='uq_content_report_reporter_id_target_type_target_id'),
+        sa.Index('ix_content_report_target_type_target_id', 'target_type',
+                 'target_id'),
+        sa.Index('ix_content_report_status', 'status'),
+        sa.Index('ix_content_report_decided_by_id', 'decided_by_id'),
+    )
+    id: so.Mapped[int] = so.mapped_column(primary_key=True)
+    reporter_id: so.Mapped[int] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_content_report_reporter_id_user',
+                      ondelete='CASCADE'))
+    target_type: so.Mapped[str] = so.mapped_column(sa.String(16))
+    target_id: so.Mapped[int]
+    reason: so.Mapped[str] = so.mapped_column(sa.String(32))
+    note: so.Mapped[Optional[str]] = so.mapped_column(
+        sa.String(REPORT_NOTE_MAX))
+    status: so.Mapped[str] = so.mapped_column(
+        sa.String(16), default='open', server_default='open')
+    created_at: so.Mapped[datetime] = so.mapped_column(
+        default=utcnow, server_default=sa.func.current_timestamp())
+    decided_at: so.Mapped[Optional[datetime]]
+    decided_by_id: so.Mapped[Optional[int]] = so.mapped_column(
+        sa.ForeignKey(User.id, name='fk_content_report_decided_by_id_user',
+                      ondelete='SET NULL'))

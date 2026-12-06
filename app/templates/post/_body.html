@@ -1,7 +1,7 @@
-{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ post.body }}</span>
-                {% if post.gif_url %}
+{% set shown = post_view(post, current_user) %}{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ shown.body }}</span>
+                {% if shown.gif_url %}
                 <div class="mt-2">
-                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
+                    <img src="{{ shown.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}{% include 'post/body/_tags.html' %}
