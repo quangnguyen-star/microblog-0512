@@ -1,0 +1,103 @@
+{% set mutes = mute_settings() %}
+<h2 class="h4">{{ _('Tags, words and people') }}</h2>
+<p class="text-body-secondary">{{ _('Posts you mute leave your home, explore, tag, search and trending pages. Only you notice: nobody else sees a change.') }}</p>
+
+<div class="mb-4" data-testid="followed-tags">
+    <h3 class="h5">{{ _('Tags you follow') }}</h3>
+    <form class="row g-2 align-items-end mb-2" method="post" action="{{ url_for('main.settings_follow_tag') }}" data-testid="follow-tag-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="col-auto">
+            <label class="form-label" for="follow-tag-value">{{ _('Tag to follow') }}</label>
+            <input class="form-control" type="text" id="follow-tag-value" name="value" maxlength="{{ mutes.tag_max }}" required>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="follow-tag-submit">{{ _('Follow tag') }}</button>
+        </div>
+    </form>
+    {% if mutes.followed %}
+    <ul class="list-group">
+        {% for tag in mutes.followed %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="followed-tag-{{ tag.id }}">
+            <a class="text-break" href="{{ url_for('main.tag_page', name=tag.name) }}">#{{ tag.name }}</a>
+            <form method="post" action="{{ url_for('main.tag_unfollow', name=tag.name) }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="next" value="{{ url_for('main.settings') }}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unfollow-tag-{{ tag.id }}" aria-label="{{ _('Unfollow #%(name)s', name=tag.name) }}">{{ _('Unfollow') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-body-secondary" data-testid="followed-tags-empty">{{ _('You do not follow any tags yet.') }}</p>
+    {% endif %}
+</div>
+
+<div data-testid="muted-things">
+    <h3 class="h5">{{ _('What you muted') }}</h3>
+    <p class="text-body-secondary" data-testid="mute-count">{{ _('You muted %(held)d of %(limit)d words and tags.', held=mutes.held, limit=mutes.limit) }}</p>
+
+    <div class="row g-3 mb-3">
+        <form class="col-md-4" method="post" action="{{ url_for('main.settings_mute') }}" data-testid="mute-word-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <input type="hidden" name="kind" value="word">
+            <label class="form-label" for="mute-word-value">{{ _('Word to mute') }}</label>
+            <input class="form-control mb-2" type="text" id="mute-word-value" name="value" maxlength="{{ mutes.word_max }}" required>
+            <button type="submit" class="btn btn-outline-primary" data-testid="mute-word-submit">{{ _('Mute word') }}</button>
+        </form>
+        <form class="col-md-4" method="post" action="{{ url_for('main.settings_mute') }}" data-testid="mute-tag-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <input type="hidden" name="kind" value="tag">
+            <label class="form-label" for="mute-tag-value">{{ _('Tag to mute') }}</label>
+            <input class="form-control mb-2" type="text" id="mute-tag-value" name="value" maxlength="{{ mutes.tag_max }}" required>
+            <button type="submit" class="btn btn-outline-primary" data-testid="mute-tag-submit">{{ _('Mute tag') }}</button>
+        </form>
+        <form class="col-md-4" method="post" action="{{ url_for('main.settings_mute') }}" data-testid="mute-user-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <input type="hidden" name="kind" value="user">
+            <label class="form-label" for="mute-user-value">{{ _('Username to mute') }}</label>
+            <input class="form-control mb-2" type="text" id="mute-user-value" name="value" required>
+            <button type="submit" class="btn btn-outline-primary" data-testid="mute-user-submit">{{ _('Mute person') }}</button>
+        </form>
+    </div>
+
+    {% if mutes.words or mutes.tags or mutes.users %}
+    <ul class="list-group">
+        {% for term in mutes.words %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-word-{{ term.id }}">
+            <span class="text-break">{{ _('Word: %(word)s', word=term.value) }}</span>
+            <form method="post" action="{{ url_for('main.settings_unmute') }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="kind" value="word">
+                <input type="hidden" name="value" value="{{ term.value }}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unmute-word-{{ term.id }}" aria-label="{{ _('Unmute the word %(word)s', word=term.value) }}">{{ _('Unmute') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+        {% for term in mutes.tags %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-tag-{{ term.id }}">
+            <span class="text-break">{{ _('Tag: #%(name)s', name=term.value) }}</span>
+            <form method="post" action="{{ url_for('main.settings_unmute') }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="kind" value="tag">
+                <input type="hidden" name="value" value="{{ term.value }}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unmute-tag-{{ term.id }}" aria-label="{{ _('Unmute #%(name)s', name=term.value) }}">{{ _('Unmute') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+        {% for person in mutes.users %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-user-{{ person.id }}">
+            {% set person_link %}<a href="{{ url_for('main.user', username=person.username) }}">{{ person.username }}</a>{% endset %}
+            <span class="text-break">{{ _('Person: %(person)s', person=person_link) }}</span>
+            <form method="post" action="{{ url_for('main.settings_unmute') }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="kind" value="user">
+                <input type="hidden" name="value" value="{{ person.username }}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary" data-testid="unmute-user-{{ person.id }}" aria-label="{{ _('Unmute %(username)s', username=person.username) }}">{{ _('Unmute') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-body-secondary" data-testid="muted-empty">{{ _('You have not muted any words, tags or people.') }}</p>
+    {% endif %}
+</div>

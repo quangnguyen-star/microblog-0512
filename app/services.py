@@ -17,8 +17,9 @@ class ServiceError(Exception):
 
 
 class RetryableError(ModerationError):
-    """The base of the room, payment, creator, sponsor, analytics and list
-    errors, which are ModerationError subclasses like MessagingError is.
+    """The base of the room, payment, creator, sponsor, analytics, list and
+    practice errors, which are ModerationError subclasses like MessagingError
+    is.
 
     `status` is the HTTP status to answer with: 400, 403, 404, 409, 429 or
     503. `message` is lazy-translated, so str() it only inside a request.

@@ -94,6 +94,7 @@ These keys have a default, so none is required in any environment. They are read
 | `ANALYTICS_PURGE_JOB_SECONDS` | 86400 | Seconds between runs of the `analytics_purge` job, which deletes raw events older than 90 days (the rollups stay). |
 | `ANALYTICS_EXPORTS_JOB_SECONDS` | 60 | Seconds between runs of the `analytics_exports` job, which builds queued exports and expires them after 7 days. |
 | `ANALYTICS_INSIGHTS_JOB_SECONDS` | 3600 | Seconds between runs of the `analytics_insights` job. A run writes insights only on Monday, once per creator and ISO week. |
+| `ARTICLE_TRUST_PROXY` | off | Article analytics count a unique visitor per article and day from a hash of the client address and user agent. Behind the nginx in `deployment/nginx/microblog` every request reaches the app from `127.0.0.1`, so unique visitors would shrink to unique user agents. Set it to `1`, `true`, `yes` or `on` to use the rightmost `X-Forwarded-For` entry, the one the trusted nginx appended with `$proxy_add_x_forwarded_for`. A blank or malformed entry, or no header, falls back to the connection address. Leave it off when the app can be reached without that proxy, because a client could then write the header itself. |
 
 A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. `docs/ai-platform.md` describes the scheduler.
 
