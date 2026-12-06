@@ -98,7 +98,7 @@ def get_collection_posts(id):
     user = token_auth.current_user()
     collection = collection_service.get_collection(id, user)
     page, per_page = paging()
-    resources = db.paginate(collection_service.items_query(collection, user),
+    resources = db.paginate(collection_service.items_query(collection),
                             page=page, per_page=per_page, error_out=False)
     return PaginatedAPIMixin.collection_dict(
         resources, item_json(collection, resources.items, user), page,

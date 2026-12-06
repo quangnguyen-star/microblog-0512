@@ -10,9 +10,9 @@ it exists, and so is every change or export that somebody other than the owner
 tries.
 
 A post is read through feed_filter and post_view: one that is hidden, removed
-or not visible to the viewer is "Post unavailable" in place for the owner and
-left out for anyone else, and never shows its text or GIF; a subscriber-only
-post shows the locked placeholder.
+or not visible to the viewer is "Post unavailable" in its place, whoever the
+viewer is, and never shows its text or GIF; a subscriber-only post shows the
+locked placeholder.
 """
 import csv
 import io
@@ -299,35 +299,17 @@ def grouped_counts(column, ids):
         .group_by(column)).all())
 
 
-def post_counts(collections, viewer):
-    """{collection id: posts} as `viewer` counts them, in at most two
-    queries: the owner counts every row, since they see a placeholder for each
-    unavailable post; anyone else counts the posts they may read."""
-    viewer_id = viewer_id_of(viewer)
-    owned = [c.id for c in collections if c.owner_id == viewer_id]
-    others = [c.id for c in collections if c.owner_id != viewer_id]
-    counts = grouped_counts(CollectionItem.collection_id, owned)
-    if others:
-        counts.update(dict(db.session.execute(
-            sa.select(CollectionItem.collection_id, sa.func.count())
-            .join(Post, Post.id == CollectionItem.post_id)
-            .where(CollectionItem.collection_id.in_(others),
-                   *readable(viewer))
-            .group_by(CollectionItem.collection_id)).all()))
-    return counts
-
-
 def collection_dicts(collections, viewer):
     """The JSON of each of `collections` for `viewer`, in order, with a fixed
     number of queries however many there are. `following` is whether `viewer`
-    follows it. `post_count` is every post for the owner and the posts they may
-    read for anyone else."""
+    follows it. `post_count` is every post in it, unavailable ones included,
+    since each one has its place in the collection."""
     collections = list(collections)
     if not collections:
         return []
     ids = [collection.id for collection in collections]
     viewer_id = viewer_id_of(viewer)
-    counts = post_counts(collections, viewer)
+    counts = grouped_counts(CollectionItem.collection_id, ids)
     followers = grouped_counts(CollectionFollow.collection_id, ids)
     followed = set() if viewer_id is None else set(db.session.scalars(
         sa.select(CollectionFollow.collection_id).where(
@@ -459,27 +441,23 @@ def remove_post(collection, owner, post_id):
     db.session.commit()
 
 
-def items_query(collection, viewer):
-    """The rows of the collection that `viewer` is shown, in its manual order,
-    the posts that were added last at the end. The owner is shown every row;
-    anyone else only those of posts they may read, so a page and its total
-    leave the unavailable ones out."""
-    query = sa.select(CollectionItem).where(
-        CollectionItem.collection_id == collection.id)
-    if viewer_id_of(viewer) != collection.owner_id:
-        query = query.join(Post, Post.id == CollectionItem.post_id).where(
-            *readable(viewer))
-    return query.order_by(CollectionItem.position, CollectionItem.id)
+def items_query(collection):
+    """The rows of the collection in its manual order, the posts that were
+    added last at the end. Every viewer is paged through every row; what each
+    one reads of a row is item_dicts' business."""
+    return sa.select(CollectionItem).where(
+        CollectionItem.collection_id == collection.id).order_by(
+        CollectionItem.position, CollectionItem.id)
 
 
 def item_dicts(collection, items, viewer):
     """The JSON of each of `items` as `viewer` reads them, in order.
 
     A post that `viewer` may not read (hidden, removed, by a blocked author)
-    is left out for anyone but the owner. The owner gets the row with
-    `available` False, no `post` and the lazy UNAVAILABLE as `message`, and
-    the `post_id`, which they need to take the post out; its text, GIF and
-    author are never in the answer. A readable post is `post` as the API
+    keeps its place as a row with `available` False, no `post` and no `url`,
+    and the lazy UNAVAILABLE as `message`: its text, GIF and author are never
+    in the answer, and neither is its id unless `viewer` owns the collection,
+    who needs it to take the post out. A readable post is `post` as the API
     shows it, so a subscriber-only one shows the lock text. Str() `message`
     only inside a request.
     """
@@ -491,14 +469,15 @@ def item_dicts(collection, items, viewer):
     shown = {data['id']: data for data in post_dicts(posts, viewer)}
     is_owner = viewer_id_of(viewer) == collection.owner_id
     return [{
-        'post_id': item.post_id,
+        'post_id': item.post_id if item.post_id in shown or is_owner
+        else None,
         'position': item.position,
         'added_at': iso_z(item.added_at),
         'available': item.post_id in shown,
         'message': None if item.post_id in shown else UNAVAILABLE,
         'url': POST_PATH % item.post_id if item.post_id in shown else None,
         'post': shown.get(item.post_id),
-    } for item in items if is_owner or item.post_id in shown]
+    } for item in items]
 
 
 def follow_collection(user, collection):
