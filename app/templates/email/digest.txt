@@ -1,0 +1,20 @@
+Dear {{ user.username }},
+
+Here is what you may have missed on Microblog this week.
+{% if summary %}
+{{ summary }}
+{% endif %}
+{% for item in items %}
+{{ item.username }}
+{{ item.text }}
+{{ item.url }}
+{% endfor %}
+See more in your For you feed:
+
+{{ more_url }}
+
+To change your digest settings go to {{ settings_url }}
+
+To stop receiving this digest click on the following link:
+
+{{ unsubscribe_url }}

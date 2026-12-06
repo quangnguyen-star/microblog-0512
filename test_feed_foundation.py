@@ -932,11 +932,9 @@ class SeamTests(unittest.TestCase):
             importlib.import_module(name)
 
     def test_stub_functions_raise_not_implemented(self):
-        from app.digest.jobs import digest_tick
         from app.practice.jobs import practice_job
         from app.practice.scoring import score_pending
-        calls = [
-            digest_tick, practice_job, score_pending]
+        calls = [practice_job, score_pending]
         for call in calls:
             with self.assertRaises(NotImplementedError):
                 call()
