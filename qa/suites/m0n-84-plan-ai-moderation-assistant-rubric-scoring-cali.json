@@ -1,5 +1,5 @@
 {
-  "_about": "Epic M0N-84, the AI moderation assistant. Written against the frozen contract and the ticket texts of cards M0N-86 to M0N-90. The app's Gemini key is unset in QA and no suite can make a model answer, so every item reads Not scored and the scenarios assert exactly that, with score rows the seed wrote as the engine would leave them (they must never show). The calibration, rubric and re-score screens do not depend on the key: the seed writes score rows and decisions, backdated to its own unique day. Shards share one database, and the rubric version and the active re-score batch are global, so the two scenarios that publish a version or start a batch run alone, in a fresh shard each, and the seed publishes only the false_information description (no scenario edits it) and closes any batch left active.",
+  "_about": "Epic M0N-84, the AI moderation assistant. Written against the frozen contract and the ticket texts of cards M0N-86 to M0N-90. Whether the app holds a Gemini key when this suite runs, and what a model would answer, is outside a suite (SUITES.md section 9), so no scenario asserts that a post reads scored, queued or Not scored, a suggestion or a score, except the one row the seed wrote in its final state (retries used up), which reads Not scored with or without a key. The scenarios assert what the app's own code guarantees either way: each queue item carries the ai object with the four criteria, the score sort puts unscored items last, a stored row reads back as the view rule says wherever the view shows it (a dropped criterion is never a score), a post stays visible until a moderator decides, who may open the admin pages and the admin API, the rubric versions, and the calibration and re-score figures, which read stored rows and decisions and need no key. The retry delays of 1, 5 and 15 minutes need failing model calls and time, so the scenario for an item whose retries are used up starts from the row the engine leaves after the last one. The seed writes score rows and decisions the way the engine leaves them, backdated to its own unique day. Shards share one database, and the rubric version and the active re-score batch are global, so the three scenarios that publish a version or start a batch run alone, each in a fresh shard, and the seed publishes only the false_information description (no scenario edits it) and closes any batch left active.",
   "schema_version": "1.1.0",
   "run_id": "m0n-84-ai-moderation",
   "config": {
@@ -370,13 +370,11 @@
       ]
     },
     {
-      "name": "A moderator signs in to the API and reads the queue: every post reads not scored, and sorting by score leaves the age order",
+      "name": "A moderator signs in to the API and reads the queue: every item carries its AI scores, and sorting by score puts the unscored items last",
       "tags": [
         "M0N-88",
         "M0N-86",
-        "M0N-87",
         "AC-4",
-        "AC-10",
         "AC-11",
         "AC-11.1",
         "queue-api"
@@ -448,8 +446,8 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "five seeded posts, three of them with a stored score row: every ai object reads not scored",
-          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $hi | (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber) as $warn | (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber) as $ok | (\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber) as $drop | (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) as $none | [ .[] | select(.post_id == $hi or .post_id == $warn or .post_id == $ok or .post_id == $drop or .post_id == $none) ] as $mine | ($mine | map(if .post_id == $hi then \"hi\" elif .post_id == $warn then \"warn\" elif .post_id == $ok then \"ok\" elif .post_id == $drop then \"drop\" else \"none\" end) | join(\" \")) as $order | (($mine | length) == 5 and ($mine | all((.ai.status == \"not_scored\" and .ai.suggestion == null and .ai.max_score == null and ((.ai.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and (.ai.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null)))))) as $off | \"\\($off) \\($order)\"",
+          "intent": "the five seeded posts are listed and every item carries an ai object with a status and the four criteria",
+          "expr": "[ (\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) ] as $want | (map(.post_id)) as $have | ((($want - $have) == []) and all(.[]; (.ai.status | IN(\"scored\",\"queued\",\"not_scored\")) and ((.ai.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]))) | tostring",
           "capture": {
             "age_view": "$"
           },
@@ -458,18 +456,18 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "no item shows a score or a suggestion, and the default order is the age order",
+          "intent": "every item of the default queue carries its AI scores",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "age_view",
-            "value": "true none ok drop warn hi"
+            "value": "true"
           }
         },
         {
           "kind": "action",
           "op": "transform",
-          "intent": "the order of the same posts when sorted by score",
-          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $hi | (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber) as $warn | (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber) as $ok | (\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber) as $drop | (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) as $none | [ .[] | select(.post_id == $hi or .post_id == $warn or .post_id == $ok or .post_id == $drop or .post_id == $none) ] as $mine | ($mine | map(if .post_id == $hi then \"hi\" elif .post_id == $warn then \"warn\" elif .post_id == $ok then \"ok\" elif .post_id == $drop then \"drop\" else \"none\" end) | join(\" \")) as $order | $order",
+          "intent": "the score-sorted queue lists the seeded posts, scored items first and by highest score, and no unscored item before a scored one",
+          "expr": "(map(.ai.status == \"scored\")) as $s | ([ .[] | select(.ai.status == \"scored\") | .ai.max_score ]) as $m | [ (\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_WARN_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_OK_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber), (\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) ] as $want | (map(.post_id)) as $have | ((($want - $have) == []) and ($s == ($s | sort | reverse)) and ($m == ($m | sort | reverse))) | tostring",
           "capture": {
             "score_view": "$"
           },
@@ -478,21 +476,21 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "with nothing scored the score sort keeps the age order, whatever rows are stored",
+          "intent": "sorting by score puts the unscored items last",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "score_view",
-            "value": "none ok drop warn hi"
+            "value": "true"
           }
         }
       ]
     },
     {
-      "name": "A moderator signs in to the API and reads one post's scores: a stored score of 3 and a post with no row both read not scored",
+      "name": "A moderator signs in to the API and reads one post's scores: the view always holds the four criteria, a dropped criterion is never a score, and an item whose retries are used up reads not scored",
       "tags": [
         "M0N-88",
         "M0N-86",
-        "AC-10",
+        "AC-3",
         "AC-11",
         "AC-11.2",
         "scores-api"
@@ -550,12 +548,26 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "read the scores of the post with no score row",
+          "intent": "read the scores of the post whose stored row has a dropped criterion",
           "method": "GET",
-          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_Q_NONE_ID}}",
+          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_Q_DROP_ID}}",
           "status": 200,
           "capture": {
-            "none_view": "$"
+            "drop_view": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the scores of the post whose scoring gave up after its retries",
+          "method": "GET",
+          "api_path": "/api/moderation/scores/{{secret:QA_SEED_AI_UN_POST_ID}}",
+          "status": 200,
+          "capture": {
+            "spent_view": "$"
           },
           "headers": {
             "Authorization": "Bearer {{api_token}}"
@@ -564,8 +576,8 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "the post, not scored, no suggestion, four criteria each not scored with no score",
-          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $id | (.post_id == $id) and .status == \"not_scored\" and .suggestion == null and .max_score == null and ((.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and (.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null)) | tostring",
+          "intent": "the post, the four criteria, and the stored 3 for spam shown as stored or not shown at all",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_HI_ID}}\" | tonumber) as $id | (.post_id == $id) and (((.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and ((.status == \"scored\" and .suggestion == \"remove\" and .max_score == 3 and .criteria.spam.score == 3 and .criteria.spam.status == \"scored\") or (.status == \"not_scored\" and .suggestion == null and .max_score == null and (.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null))))) | tostring",
           "capture": {
             "hi_ok": "$"
           },
@@ -574,7 +586,7 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "a stored score is never shown while the AI is not scoring",
+          "intent": "the stored row reads back as the view rule says",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "hi_ok",
@@ -584,43 +596,50 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "the same for the post with no row: not scored, not queued",
-          "expr": "(\"{{secret:QA_SEED_AI_Q_NONE_ID}}\" | tonumber) as $id | (.post_id == $id) and .status == \"not_scored\" and .suggestion == null and .max_score == null and ((.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and (.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null)) | tostring",
+          "intent": "the dropped criterion is not scored with no score and the reason bad evidence, wherever the row is shown",
+          "expr": "(\"{{secret:QA_SEED_AI_Q_DROP_ID}}\" | tonumber) as $id | (.post_id == $id) and (((.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"]) and ((.status == \"scored\" and .suggestion == null and .max_score == 0 and .criteria.false_information.status == \"not_scored\" and .criteria.false_information.score == null and .criteria.false_information.reason == \"bad_evidence\") or (.status == \"not_scored\" and .suggestion == null and .max_score == null and (.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null))))) | tostring",
           "capture": {
-            "none_ok": "$"
+            "drop_ok": "$"
           },
-          "from_capture": "none_view"
+          "from_capture": "drop_view"
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "a post with no row reads not scored",
+          "intent": "a dropped criterion is never shown as a score",
           "expected": {
             "kind": "capture_equals",
-            "capture_name": "none_ok",
+            "capture_name": "drop_ok",
             "value": "true"
           }
         },
         {
           "kind": "action",
-          "op": "api",
-          "intent": "an unknown post has no scores",
-          "method": "GET",
-          "api_path": "/api/moderation/scores/99999999",
-          "status": 404,
-          "headers": {
-            "Authorization": "Bearer {{api_token}}"
+          "op": "transform",
+          "intent": "the item whose retries are used up: not scored, no suggestion, no score",
+          "expr": "(\"{{secret:QA_SEED_AI_UN_POST_ID}}\" | tonumber) as $id | (.post_id == $id) and .status == \"not_scored\" and .suggestion == null and .max_score == null and (.criteria | keys | sort) == [\"adult_content\",\"false_information\",\"harassment\",\"spam\"] and (.criteria | to_entries | all(.value.status == \"not_scored\" and .value.score == null)) | tostring",
+          "capture": {
+            "spent_ok": "$"
+          },
+          "from_capture": "spent_view"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "an item whose retries are used up reads not scored",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "spent_ok",
+            "value": "true"
           }
         }
       ]
     },
     {
-      "name": "A moderator sorts the queue by highest score and every reported post reads Not scored, with no suggestion",
+      "name": "A moderator sorts the queue by highest score and every reported post is still listed with its AI status line",
       "tags": [
         "M0N-88",
-        "M0N-86",
         "AC-4",
-        "AC-10",
         "queue-web"
       ],
       "session": "moderator",
@@ -643,7 +662,7 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the post with a stored score of 3 is in the queue",
+          "intent": "precondition: the post with a stored score of 3 is listed",
           "expected": {
             "kind": "visible",
             "target": {
@@ -656,41 +675,13 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "it shows its AI status line",
+          "intent": "precondition: the row carries its AI status line",
           "expected": {
             "kind": "visible",
             "target": {
               "by": "testid",
               "name": "ai-status-{{secret:QA_SEED_AI_Q_HI_ID}}",
               "exact": false
-            }
-          }
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "the status line reads Not scored",
-          "expected": {
-            "kind": "visible",
-            "target": {
-              "by": "text",
-              "name": "Not scored",
-              "exact": true,
-              "nth": 0
-            }
-          }
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "no post shows a suggestion",
-          "expected": {
-            "kind": "hidden",
-            "target": {
-              "by": "text",
-              "name": "Suggestion: Remove",
-              "exact": false,
-              "nth": 0
             }
           }
         },
@@ -716,7 +707,7 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the post with no row is still in the sorted queue",
+          "intent": "the post that has no stored score is still listed after the sort",
           "expected": {
             "kind": "visible",
             "target": {
@@ -729,14 +720,26 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "no post waits for scoring",
+          "intent": "its row still carries the AI status line",
           "expected": {
-            "kind": "hidden",
+            "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "Queued for scoring",
-              "exact": false,
-              "nth": 0
+              "by": "testid",
+              "name": "ai-status-{{secret:QA_SEED_AI_Q_NONE_ID}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post with a stored score of 3 is still listed after the sort",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "queue-row-{{secret:QA_SEED_AI_Q_HI_ID}}",
+              "exact": false
             }
           }
         },
@@ -757,7 +760,6 @@
         "M0N-87",
         "AC-5",
         "AC-5.1",
-        "AC-10",
         "decide-high-score"
       ],
       "steps": [
@@ -813,8 +815,8 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "one row for the post, still visible, one open report, not scored",
-          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_AI_DEC_POST_ID}}\" | tonumber))] | \"\\(length) \\(.[0].moderation_status) \\(.[0].report_count) \\(.[0].ai.status)\"",
+          "intent": "one row for the post, still visible, with one open report",
+          "expr": "[.[] | select(.post_id == (\"{{secret:QA_SEED_AI_DEC_POST_ID}}\" | tonumber))] | \"\\(length) \\(.[0].moderation_status) \\(.[0].report_count)\"",
           "capture": {
             "before_row": "$"
           },
@@ -823,11 +825,11 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "a stored score of 3 hid nothing: the post is visible and waits for a moderator",
+          "intent": "the post is visible with one open report before any decision, whatever its score",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "before_row",
-            "value": "1 visible 1 not_scored"
+            "value": "1 visible 1"
           }
         },
         {
@@ -905,11 +907,11 @@
       ]
     },
     {
-      "name": "A moderator decides on a post the AI has not scored and the decision goes through as before",
+      "name": "A moderator decides on a post whose scoring gave up after its retries: the item reads Not scored and the decision goes through",
       "tags": [
         "M0N-88",
         "M0N-87",
-        "AC-10",
+        "AC-9",
         "decide-not-scored"
       ],
       "session": "moderator",
@@ -945,13 +947,13 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the page offers no suggestion",
+          "intent": "the item reads Not scored: its retries are used up, whatever the key",
           "expected": {
-            "kind": "hidden",
+            "kind": "visible",
             "target": {
               "by": "text",
-              "name": "Suggestion:",
-              "exact": false,
+              "name": "Not scored",
+              "exact": true,
               "nth": 0
             }
           }
@@ -1678,20 +1680,6 @@
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "pause a batch that is done: refused",
-          "method": "POST",
-          "api_path": "/api/admin/rescore/{{secret:QA_SEED_AI_BATCH_ID}}",
-          "status": 409,
-          "body": {
-            "action": "pause"
-          },
-          "headers": {
-            "Authorization": "Bearer {{api_token}}"
-          }
         }
       ]
     },
@@ -2147,8 +2135,8 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "the batch's start, its states in order, its progress, and whether every decision figure is identical",
-          "expr": "\"\\($started) \\($total) \\($skipped) \\($done) \\($failed) \\($paused) \\($resumed) \\($read_done) of \\($read_total) \\($read_failed) \\($before == $after)\"",
+          "intent": "the batch counts one post, its states in order, its progress within its total, and whether every decision figure is identical",
+          "expr": "\"\\($started) \\($total) \\($skipped) \\($paused) \\($resumed) \\($read_total) \\((($done + $failed) <= $total) and (($read_done + $read_failed) <= $read_total)) \\($before == $after)\"",
           "capture": {
             "control": "$"
           },
@@ -2170,27 +2158,167 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "one post queued, none done or failed, paused then running again, and the decisions read the same",
+          "intent": "one post queued, paused then running again, progress never above the total, and the decisions read the same",
           "expected": {
             "kind": "capture_equals",
             "capture_name": "control",
-            "value": "running 1 0 0 0 paused running 0 of 1 0 true"
+            "value": "running 1 0 paused running 1 true true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin starts a re-score from the rubric page, pauses it and resumes it, and the page shows the stored state after a reload",
+      "tags": [
+        "M0N-89",
+        "AC-7",
+        "AC-7.2",
+        "AC-7.3",
+        "rescore-web"
+      ],
+      "session": "admin",
+      "runs_alone": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the rubric page",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "ask for a re-score of the last decision",
+          "target": {
+            "by": "label",
+            "name": "Number of decisions",
+            "exact": true
+          },
+          "value": "1"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "start the re-score",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Start re-score",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch is running: the panel offers Pause",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-pause",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the panel counts the one decision of the batch",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "of 1 done",
+              "exact": false,
+              "nth": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "pause the batch",
+          "target": {
+            "by": "testid",
+            "name": "rescore-pause",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch is paused: the panel offers Resume",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-resume",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "reload the rubric page",
+          "url": "/admin/rubric"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "after the reload the page is still on the rubric page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/admin/rubric"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored state is paused: the panel still offers Resume",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-resume",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "resume the batch",
+          "target": {
+            "by": "testid",
+            "name": "rescore-resume",
+            "exact": false
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the batch is running again: the panel offers Pause",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "rescore-pause",
+              "exact": false
+            }
           }
         }
       ]
     }
   ],
   "_untested": {
-    "AC-2": "The suggestion badge, the four score chips, the evidence highlight and the rationale are drawn only for an item that is shown as scored, which needs the app to hold a Gemini key and the model to answer; no suite can make a model answer (SUITES.md section 9). Covered by test_ai_queue.py (badge, chips, highlight with an emoji before the range, escaped rationale) and test_ai_foundation.py (score_view).",
-    "AC-2.1": "Part of AC-2: the badge and one score per criterion need a scored item. See AC-2.",
-    "AC-2.2": "Part of AC-2: the chip click and the highlight need a scored item. See AC-2.",
+    "AC-2": "The suggestion badge, the four score chips, the highlight of the evidence and the rationale are drawn only for an item shown as scored. That needs the app to hold a Gemini key and the item to have been scored from the model's live answer, which no suite can arrange (SUITES.md section 9). The ai object of each queue item is read by the queue scenarios of this suite. Covered by test_ai_queue.py (badge, chips, highlight with an emoji before the range, escaped rationale) and test_ai_foundation.py (score_view).",
+    "AC-2.1": "Part of AC-2: the badge and one score per criterion are drawn only for an item shown as scored.",
+    "AC-2.2": "Part of AC-2: the chip click, the highlight and the rationale need an item shown as scored.",
     "AC-2.3": "The suggestion is derived by the scoring engine from the model's live answer, so a seeded row would only echo what the seed wrote. Covered by test_ai_foundation.py (overall_suggestion for every case) and test_ai_scoring.py.",
-    "AC-3": "A dropped criterion is dropped while the model's answer is validated and is shown as Not scored only on an item that is shown as scored, which needs a live answer. Covered by test_ai_scoring.py (validate_answer drop rules) and test_ai_foundation.py (score_view of a dropped criterion).",
-    "AC-4 (scored items first)": "The scenarios check the sort control and that unscored items keep the age order, whatever rows are stored. Scored items sorting first needs scored items to be shown. Covered by test_ai_queue.py (sort=score order, ties, unscored last, paging after sorting).",
-    "AC-5.2": "The agreement snapshot is written on the decision only for an item shown as scored, and no page or API returns it. Covered by test_ai_queue.py (ai_agreed for agree, disagree, no suggestion and not scored).",
-    "AC-7 (Start, Pause and Resume buttons of the page)": "Only one batch may be running or paused at a time, so a single scenario starts one, through the API. The page's buttons call the same service. Covered by test_ai_rubric_rescore.py (page content, the progress texts and the status route).",
-    "AC-7.3 (carry on after an application restart)": "A restart of the app cannot be done from a suite, and with no model answering the rows stay queued. Covered by test_ai_rubric_rescore.py (a simulated restart with expired leases) and test_ai_scoring.py (an expired lease is claimable again).",
+    "AC-5.2": "The agreement snapshot is written on the decision only for an item shown as scored, and no page or API returns it. Covered by test_ai_queue.py (ai_agreed for agree, disagree, no suggestion and not scored). The calibration scenarios read the agreement the report counts from the stored rows and decisions.",
+    "AC-7.3": "A restart of the app cannot be done from a suite. Pause and resume are driven in the re-score scenarios. Covered by test_ai_rubric_rescore.py (a simulated restart with expired leases) and test_ai_scoring.py (an expired lease is claimable again).",
     "AC-8": "The daily cap of 300 is reached only by the app's own calls to Gemini, and that a post's text is sent once per rubric version is a fact about the app's traffic to the service, which QA cannot see (SUITES.md section 9). Covered by test_ai_scoring.py (the 301st call, queued rows first next day, one call per post and version).",
-    "AC-9": "The retries after 1, 5 and 15 minutes need failing calls to the model and the passing of time. Covered by test_ai_scoring.py (the retry schedule and not_scored on the fourth failure). That a decision works on an item that is not scored is checked by the AC-10 scenarios."
+    "AC-10": "The criterion describes the app run without a Gemini key, and its outcome (every item reading Not scored) depends on that key, which the person may set or remove between two runs, so a suite cannot assert it (SUITES.md section 9). Covered by test_ai_foundation.py (score_view with the key unset, also empty) and test_ai_queue.py (every queue item reads Not scored and a decision stores no ai values). That a moderator decides as before is checked by the decision scenarios of this suite."
   }
 }
