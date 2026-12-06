@@ -12,12 +12,14 @@
             <button type="submit" class="btn btn-outline-secondary" data-testid="{{ 'tag-unmute' if muted else 'tag-mute' }}">{{ _('Unmute tag') if muted else _('Mute tag') }}</button>
         </form>
     </div>
-    <section class="card mb-3" id="tag-summary" aria-labelledby="tag-summary-heading" data-testid="tag-summary"
+    <section class="card mb-3" id="tag-summary" aria-labelledby="tag-summary-heading" data-testid="tag-summary" hidden
              data-endpoint="{{ summary_url }}" data-unavailable="{{ _('Summary unavailable right now') }}">
         <div class="card-body">
             <h2 class="h5 card-title" id="tag-summary-heading">{{ _("What's going on?") }}</h2>
             <p class="card-text mb-1" id="tag-summary-text" role="status" aria-live="polite" data-testid="tag-summary-text">{{ _('Thinking...') }}</p>
-            <p class="small text-body-secondary mb-0" id="tag-summary-time" data-testid="tag-summary-time" hidden>{{ _('Generated at') }} <time id="tag-summary-stamp"></time></p>
+            <p class="small text-body-secondary mb-0" id="tag-summary-time" data-testid="tag-summary-time" hidden>
+                {%- set stamp %}<time id="tag-summary-stamp"></time>{% endset -%}
+                {{ _('Generated at %(time)s', time=stamp) }}</p>
         </div>
     </section>
     {% for post in posts %}
@@ -25,6 +27,11 @@
     {% else %}
         {% if muted %}
         <p data-testid="tag-muted-note">{{ _('You muted #%(name)s, so its posts are hidden. Unmute the tag to see them again.', name=name) }}</p>
+        {% elif holds_mutes %}
+        <p data-testid="tag-empty">{{ _('No posts to show') }}</p>
+        <p><a href="{{ url_for('main.settings') }}" data-testid="tag-mute-settings">{{ _('Review your muted words, tags and people') }}</a></p>
+        {% elif filtered %}
+        <p data-testid="tag-empty">{{ _('No posts to show') }}</p>
         {% else %}
         <p data-testid="tag-empty">{{ _('No posts use #%(name)s yet.', name=name) }}</p>
         {% endif %}

@@ -394,8 +394,10 @@ def search():
     if out_of_range:
         return out_of_range
     posts = listed_for(current_user, posts)
+    # `total` counts the hits before the viewer's filter, so a page the
+    # filter emptied would offer older posts next to "No results found".
     next_url = url_for('main.search', q=q, page=page + 1) \
-        if total > page * per_page else None
+        if posts and total > page * per_page else None
     prev_url = url_for('main.search', q=q, page=page - 1) \
         if page > 1 else None
     return render_template('search.html', title=_('Search'), posts=posts,

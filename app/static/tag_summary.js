@@ -12,6 +12,7 @@ function initializeTagSummary() {
   const showFailure = () => {
     text.textContent = root.dataset.unavailable;
     time.hidden = true;
+    root.hidden = false;
   };
 
   const showSummary = (data) => {
@@ -25,6 +26,7 @@ function initializeTagSummary() {
       });
       time.hidden = false;
     }
+    root.hidden = false;
   };
 
   const load = async () => {
@@ -39,10 +41,13 @@ function initializeTagSummary() {
         throw new Error('Tag summary request failed: ' + response.status);
       }
       const data = await response.json();
-      if (typeof data.text !== 'string' || data.text === '') {
+      if (typeof data.text === 'string' && data.text !== '') {
+        showSummary(data);
+      } else if (data.text === null) {
+        root.hidden = true;
+      } else {
         throw new Error('Tag summary response has no text');
       }
-      showSummary(data);
     } catch (failure) {
       showFailure();
     } finally {
@@ -50,6 +55,7 @@ function initializeTagSummary() {
     }
   };
 
+  root.hidden = false;
   load();
 }
 
