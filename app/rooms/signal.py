@@ -13,9 +13,9 @@ user is removed (the room services revoke it), and a room that is over refuses
 all signalling with the 403 whether a token is presented or not.
 
 The relay is bounded against a flood: one user sends at most RATE_LIMIT
-messages a minute, a room holds at most BACKLOG_MAX messages that are still
-kept, and the messages of a room that is over are deleted soon after it ends
-(a step of `rooms_tick`), not only with the daily purge.
+messages a minute, a room takes at most BACKLOG_MAX messages in any
+BACKLOG_WINDOW, and the messages of a room that is over are deleted soon after
+it ends (a step of `rooms_tick`), not only with the daily purge.
 """
 from datetime import timedelta
 import hmac
@@ -40,12 +40,17 @@ POLL_LIMIT = 100
 SIGNAL_KEEP = timedelta(days=1)
 PURGE_BATCH = 1000
 # One user sends at most RATE_LIMIT messages in any RATE_WINDOW, in all rooms
-# together, and a room holds at most BACKLOG_MAX messages that are still kept
-# (younger than SIGNAL_KEEP); beyond either the answer is a 429. A full room
-# frees up as its messages age out, so its retry_after is only a pause.
-RATE_LIMIT = 60
+# together, and a room takes at most BACKLOG_MAX messages in any
+# BACKLOG_WINDOW, whether they were read or not; beyond either the answer is a
+# 429. A listener who joins a stage of SPEAKERS_MAX answers every speaker and
+# sends its candidates inside the first minute, and RATE_LIMIT leaves room
+# enough. A busy room frees up as the window moves on, so the retry_after of
+# its 429 is only a pause. The messages themselves stay SIGNAL_KEEP, until the
+# purge.
+RATE_LIMIT = 240
 RATE_WINDOW = timedelta(minutes=1)
 BACKLOG_MAX = 2000
+BACKLOG_WINDOW = timedelta(minutes=10)
 BACKLOG_RETRY = 60
 
 
@@ -168,8 +173,8 @@ def lock_for_send(user, room):
 
 def check_flood(user, room, now):
     """Refuse with a 429 when `user` already sent RATE_LIMIT messages in the
-    last RATE_WINDOW, in any room, or when the room already holds BACKLOG_MAX
-    messages that are still kept. Both say how long to wait."""
+    last RATE_WINDOW, in any room, or when the room already took BACKLOG_MAX
+    messages in the last BACKLOG_WINDOW. Both say how long to wait."""
     recent = list(db.session.scalars(
         sa.select(AudioRoomSignal.created_at)
         .where(AudioRoomSignal.from_user_id == user.id,
@@ -181,14 +186,13 @@ def check_flood(user, room, now):
             'You can send at most %(max)d signalling messages a minute.',
             max=RATE_LIMIT),
             retry_after=min(max(wait, 1), int(RATE_WINDOW.total_seconds())))
-    kept = db.session.scalar(
+    in_window = db.session.scalar(
         sa.select(sa.func.count()).select_from(AudioRoomSignal)
         .where(AudioRoomSignal.room_id == room.id,
-               AudioRoomSignal.created_at >= now - SIGNAL_KEEP))
-    if kept >= BACKLOG_MAX:
-        raise RoomError(429, _l(
-            'This room has too many signalling messages waiting. Try again '
-            'in a moment.'), retry_after=BACKLOG_RETRY)
+               AudioRoomSignal.created_at >= now - BACKLOG_WINDOW))
+    if in_window >= BACKLOG_MAX:
+        raise RoomError(429, _l('This room is busy, try again in a minute.'),
+                        retry_after=BACKLOG_RETRY)
 
 
 def send(user, room_id, kind, payload, to_user_id=None, presented=None,

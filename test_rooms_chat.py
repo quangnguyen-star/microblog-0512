@@ -712,59 +712,82 @@ class SignalTests(ServiceCase):
         self.assertEqual(self.count(AudioRoomSignal), 2)
         self.assertEqual(len(signal.poll(self.carol, self.room.id, 0)[0]), 2)
 
-    def test_one_user_sends_at_most_60_messages_a_minute(self):
-        self.assertEqual(signal.RATE_LIMIT, 60)
-        for number in range(60):
-            signal.send(self.bob, self.room.id, 'ice', {'n': number}, now=NOW)
+    def fill(self, room, count, at, sender=None):
+        sender = sender or self.carol
+        db.session.add_all([
+            AudioRoomSignal(room_id=room.id, from_user_id=sender.id,
+                            kind='ice', payload='{}', created_at=at)
+            for _ in range(count)])
+        db.session.commit()
+
+    def test_one_user_sends_at_most_240_messages_a_minute(self):
+        self.assertEqual(signal.RATE_LIMIT, 240)
+        self.fill(self.room, signal.RATE_LIMIT - 1, NOW, self.bob)
+        signal.send(self.bob, self.room.id, 'ice', {}, now=NOW)
         error = self.refused(429, signal.send, self.bob, self.room.id, 'ice',
                              {}, now=NOW)
         self.assertEqual(error.retry_after, 60)
         error = self.refused(429, signal.send, self.bob, self.room.id, 'ice',
                              {}, now=NOW + 30 * SECOND)
         self.assertEqual(error.retry_after, 30)
-        self.assertEqual(self.count(AudioRoomSignal), 60)
+        self.assertEqual(self.count(AudioRoomSignal), 240)
         signal.send(self.bob, self.room.id, 'ice', {}, now=NOW + MINUTE)
-        self.assertEqual(self.count(AudioRoomSignal), 61)
+        self.assertEqual(self.count(AudioRoomSignal), 241)
+
+    def test_a_listener_joining_a_full_stage_is_not_stalled(self):
+        """An answer for each of the 10 speakers and 10 candidates for each,
+        all in the first minute: more than the 60 a minute that stalled it."""
+        for number in range(10 + 10 * 10):
+            kind = 'answer' if number < 10 else 'candidate'
+            signal.send(self.bob, self.room.id, kind, {'n': number}, now=NOW)
+        self.assertEqual(self.count(AudioRoomSignal), 110)
 
     def test_the_limit_is_the_users_own_and_reading_is_free(self):
-        for number in range(60):
-            signal.send(self.bob, self.room.id, 'ice', {'n': number}, now=NOW)
+        self.fill(self.room, signal.RATE_LIMIT, NOW, self.bob)
         signal.send(self.carol, self.room.id, 'ice', {}, now=NOW)
         signal.send(self.host, self.room.id, 'ice', {}, now=NOW)
         self.assertEqual(len(signal.poll(self.bob, self.room.id, 0)[0]), 2)
-        self.assertEqual(len(signal.poll(self.carol, self.room.id, 0)[0]), 61)
+        self.assertEqual(len(signal.poll(self.carol, self.room.id, 0)[0]),
+                         signal.POLL_LIMIT)
+        self.assertEqual(self.count(AudioRoomSignal), signal.RATE_LIMIT + 2)
 
     def test_the_limit_covers_all_the_rooms_of_the_user(self):
         other = self.live_room(self.bob, host=self.dave)
-        for number in range(30):
-            signal.send(self.bob, self.room.id, 'ice', {}, now=NOW)
-            signal.send(self.bob, other.id, 'ice', {}, now=NOW)
+        for room in (self.room, other):
+            self.fill(room, signal.RATE_LIMIT // 2, NOW, self.bob)
         for room in (self.room, other):
             self.refused(429, signal.send, self.bob, room.id, 'ice', {},
                          now=NOW)
 
-    def fill(self, room, count, at):
-        db.session.add_all([
-            AudioRoomSignal(room_id=room.id, from_user_id=self.carol.id,
-                            kind='ice', payload='{}', created_at=at)
-            for _ in range(count)])
-        db.session.commit()
-
-    def test_a_room_holds_at_most_2000_messages_that_are_kept(self):
+    def test_a_room_takes_at_most_2000_messages_in_10_minutes(self):
         self.assertEqual(signal.BACKLOG_MAX, 2000)
-        self.fill(self.room, signal.BACKLOG_MAX - 1, NOW)
+        self.assertEqual(signal.BACKLOG_WINDOW, 10 * MINUTE)
+        self.fill(self.room, signal.BACKLOG_MAX - 1, NOW - 9 * MINUTE)
         signal.send(self.bob, self.room.id, 'ice', {}, now=NOW)
         error = self.refused(429, signal.send, self.bob, self.room.id, 'ice',
                              {}, now=NOW)
         self.assertEqual(error.retry_after, signal.BACKLOG_RETRY)
+        self.assertEqual(self.text(error),
+                         'This room is busy, try again in a minute.')
         self.assertEqual(self.count(AudioRoomSignal, room_id=self.room.id),
                          signal.BACKLOG_MAX)
         other = self.live_room(self.bob, host=self.dave)
         signal.send(self.bob, other.id, 'ice', {}, now=NOW)
 
-    def test_messages_that_are_no_longer_kept_do_not_fill_a_room(self):
-        self.fill(self.room, signal.BACKLOG_MAX, NOW - 2 * DAY)
-        signal.send(self.bob, self.room.id, 'ice', {}, now=NOW)
+    def test_a_busy_room_frees_up_as_the_window_moves_on(self):
+        self.fill(self.room, signal.BACKLOG_MAX, NOW)
+        self.refused(429, signal.send, self.bob, self.room.id, 'ice', {},
+                     now=NOW + 9 * MINUTE)
+        signal.send(self.bob, self.room.id, 'ice', {},
+                    now=NOW + 10 * MINUTE + SECOND)
+
+    def test_messages_older_than_10_minutes_do_not_fill_a_room(self):
+        """Not those a day old that are still kept, delivered or not, and not
+        those the purge is about to delete."""
+        for age in (11 * MINUTE, 23 * HOUR, 2 * DAY):
+            with self.subTest(age=age):
+                self.fill(self.room, signal.BACKLOG_MAX, NOW - age)
+                signal.send(self.bob, self.room.id, 'ice', {}, now=NOW)
 
     def test_a_late_joiner_reads_a_full_room_page_by_page(self):
         self.fill(self.room, 250, NOW)
@@ -921,7 +944,10 @@ class RecapCase(ServiceCase):
         return room
 
     def run_job(self, upstream=None, now=NOW + HOUR, **options):
+        """Run the job at `now`. A call takes no time on the wall clock
+        unless the test gives a `wall` that says when the call ended."""
         upstream = upstream or Upstream()
+        options.setdefault('wall', lambda: now)
         with mock.patch(POST_TARGET, upstream):
             counts = recap.room_recaps_job(now, **options)
         return counts, upstream
@@ -1108,30 +1134,22 @@ class RecapJobTests(RecapCase):
 
     def test_a_repaired_answer_without_the_link_is_kept(self):
         room = self.ended_room()
-        linked = {'summary': 'Read more at https://example.test/x',
-                  'topics': []}
+        linked = {'summary': 'A fine talk.',
+                  'topics': ['https://example.test/x']}
         counts, upstream = self.run_job(Upstream(linked, ANSWER))
         self.assertEqual(counts['ready'], 1)
         self.assertEqual(len(upstream.prompts), 2)
         self.assertEqual(self.recap_of(room).summary, ANSWER['summary'])
 
-    def test_text_that_points_elsewhere_is_not_kept(self):
+    def test_a_topic_that_points_elsewhere_fails_the_answer(self):
         cases = (
-            {'summary': 'Details at https://example.com/page today.'},
-            {'summary': 'See HTTP://EXAMPLE.TEST for more.'},
-            {'summary': 'See www.example for more.'},
-            {'summary': 'Visit example.com after the show.'},
-            {'summary': 'Visit sub.example.co.uk after the show.'},
-            {'summary': 'Visit example\u200b.com after the show.'},
-            {'summary': 'Visit exam\u2060ple.org after the show.'},
-            {'summary': 'Write to someone@example.com about it.'},
-            {'summary': 'Thanks to @someone for the talk.'},
-            {'summary': 'Ask me @ the door.'},
             {'summary': 'A fine talk.', 'topics': ['example.com']},
             {'summary': 'A fine talk.', 'topics': ['https://x.test']},
             {'summary': 'A fine talk.', 'topics': ['a@b']},
             {'summary': 'A fine talk.', 'topics': ['@someone']},
             {'summary': 'A fine talk.', 'topics': ['jazz', 'www.jazz.net']},
+            {'summary': 'See www.example for more.',
+             'topics': ['www.jazz.net']},
         )
         for answer in cases:
             with self.subTest(answer=answer):
@@ -1143,6 +1161,70 @@ class RecapJobTests(RecapCase):
                     (row.status, row.error, row.summary, self.topics(row)),
                     ('failed', 'bad_schema', None, []))
                 self.assertEqual(len(upstream.prompts), 2)
+
+    def test_a_summary_that_points_elsewhere_is_dropped_and_topics_kept(self):
+        summaries = (
+            'Details at https://example.com/page today.',
+            'See HTTP://EXAMPLE.TEST for more.',
+            'See www.example for more.',
+            'Visit example.com after the show.',
+            'Visit sub.example.co.uk after the show.',
+            'Visit example\u200b.com after the show.',
+            'Visit exam\u2060ple.org after the show.',
+            'Write to someone@example.com about it.',
+            'Thanks to @someone for the talk.',
+            'Ask me @ the door.',
+            'They compared ASP.NET with Last.fm.',
+            'Amazon.com sells a lot of records.',
+        )
+        for summary in summaries:
+            with self.subTest(summary=summary):
+                room = self.ended_room()
+                answer = {'summary': summary, 'topics': ['jazz', 'records']}
+                counts, upstream = self.run_job(Upstream(answer))
+                row = self.recap_of(room)
+                self.assertEqual(
+                    (row.status, row.error, row.summary, self.topics(row)),
+                    ('ready', None, None, ['jazz', 'records']))
+                self.assertEqual(
+                    counts, {'ready': 1, 'unavailable': 0, 'failed': 0})
+                self.assertEqual(len(upstream.prompts), 1)
+
+    def test_a_recap_with_topics_and_no_summary_is_shown_and_told(self):
+        room = self.ended_room()
+        answer = {'summary': 'Visit Last.fm today.', 'topics': ['jazz']}
+        self.run_job(Upstream(answer))
+        self.assertEqual(self.count(Notice, kind='room_recap_ready'), 1)
+        self.assertEqual(recap.get_recap(self.dave, room.id),
+                         {'status': 'ready', 'summary': None,
+                          'topics': ['jazz'], 'post_id': None,
+                          'generated_at': NOW + HOUR})
+
+    def test_a_link_summary_with_no_topics_is_ready_and_empty(self):
+        room = self.ended_room()
+        answer = {'summary': 'Visit Amazon.com today.', 'topics': []}
+        counts, upstream = self.run_job(Upstream(answer))
+        row = self.recap_of(room)
+        self.assertEqual(
+            (row.status, row.error, row.summary, self.topics(row)),
+            ('ready', None, None, []))
+        self.assertEqual(counts['ready'], 1)
+        self.assertEqual(len(upstream.prompts), 1)
+        self.assertEqual(self.count(Notice, kind='room_recap_ready'), 0)
+
+    def test_validate_drops_only_a_summary_that_points_elsewhere(self):
+        self.assertEqual(
+            recap.validate({'summary': 'Visit Last.fm today.',
+                            'topics': ['jazz']}), (None, ['jazz']))
+        self.assertEqual(recap.validate(ANSWER),
+                         (ANSWER['summary'], ANSWER['topics']))
+        for answer in ({'summary': 'Fine.', 'topics': ['Amazon.com']},
+                       {'summary': 'Visit Last.fm today.',
+                        'topics': ['a@b']},
+                       {'summary': '', 'topics': ['jazz']}):
+            with self.subTest(answer=answer):
+                with self.assertRaises(ValueError):
+                    recap.validate(answer)
 
     def test_ordinary_text_with_dots_is_kept(self):
         answer = {'summary': 'They met at 5 p.m. and talked about e.g. '
@@ -1219,6 +1301,28 @@ class RecapRetryTests(RecapCase):
         for minutes in (16, 40, 600):
             self.assertEqual(self.attempt(Upstream(), minutes)[1].prompts, [])
         self.assertEqual(self.recap_of(room).status, 'failed')
+
+    def test_the_wait_counts_from_the_end_of_the_call_not_the_run_start(self):
+        room = self.ended_room()
+        self.run_job(Upstream(status=500), now=self.START,
+                     wall=lambda: self.START + 4 * MINUTE)
+        row = self.recap_of(room)
+        self.assertEqual((row.status, row.attempts, row.generated_at),
+                         ('pending', 1, self.START + 4 * MINUTE))
+        for minutes in (5, 8):
+            self.assertEqual(self.attempt(Upstream(), minutes)[1].prompts, [])
+        counts, upstream = self.run_job(
+            Upstream(status=500), now=self.START + 9 * MINUTE,
+            wall=lambda: self.START + 12 * MINUTE)
+        self.assertEqual(len(upstream.prompts), 1)
+        row = self.recap_of(room)
+        self.assertEqual((row.status, row.attempts, row.generated_at),
+                         ('pending', 2, self.START + 12 * MINUTE))
+        for minutes in (13, 21):
+            self.assertEqual(self.attempt(Upstream(), minutes)[1].prompts, [])
+        counts, upstream = self.attempt(Upstream(), 22)
+        self.assertEqual(len(upstream.prompts), 1)
+        self.assertEqual(counts['ready'], 1)
 
     def test_a_retry_that_works_is_kept(self):
         room = self.ended_room()
@@ -1353,6 +1457,17 @@ class RecapQuotaTests(RecapCase):
         self.assertEqual(counts, {'ready': 2, 'unavailable': 1, 'failed': 0})
         self.assertEqual(len(upstream.prompts), 2)
         self.assertEqual(self.recap_of(rooms[2]).error, 'quota')
+
+    def test_a_spent_global_cap_takes_nothing_from_the_hosts_day(self):
+        with mock.patch.object(recap, 'CALLS_PER_DAY', 1):
+            self.ended_room()
+            second = self.ended_room()
+            counts, upstream = self.run_job()
+        self.assertEqual(counts, {'ready': 1, 'unavailable': 1, 'failed': 0})
+        self.assertEqual(len(upstream.prompts), 1)
+        self.assertEqual(self.recap_of(second).error, 'quota')
+        self.assertEqual(usage.used('room_recap', 0, 'day'), 1)
+        self.assertEqual(usage.used('room_recap', self.host.id, 'day'), 1)
 
     def test_a_retry_reserves_a_call_again(self):
         room = self.ended_room()

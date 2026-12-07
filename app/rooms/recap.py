@@ -3,19 +3,6 @@ the room's title and the end of its chat, and the post the host can make about
 the room.
 
 A room has at most one recap row (UNIQUE room_id) whose status is pending,
-ready, unavailable (no Gemini key) or failed. The job takes a room by a
-conditional UPDATE of `attempts` from 0 to 1 on a pending row, so it asks
-Gemini once for a room, whoever else runs it and however often it is run again;
-a failed call is not tried again, and the page says the recap is unavailable.
-Gemini only ever sees the title and the chat lines, never a name: the answer is
-kept only in the shape asked for, and a summary or a topic that names a user of
-the room is dropped. The prompt and the answer are never stored or logged.
-"""
-"""Room recaps: one summary and a few topics for each ended room, written from
-the room's title and the end of its chat, and the post the host can make about
-the room.
-
-A room has at most one recap row (UNIQUE room_id) whose status is pending,
 ready, unavailable (no Gemini key, too little chat or the day's quota spent)
 or failed. The job takes a row for one attempt by a conditional UPDATE of
 `attempts`, so two runs never ask Gemini for the same attempt, and a rerun of
@@ -23,10 +10,10 @@ a finished room asks nothing. A call that times out or fails to be read is
 tried again after attempts x 5 minutes, up to 3 attempts, and so is an attempt
 a dead run left behind; a call that answers in the wrong shape twice is final.
 Gemini only ever sees the title and the chat lines, never a name: the answer is
-kept only in the shape asked for, with no link, address or @ in it, and a
-summary or a topic that names a user of the room is dropped. The prompt and
-the answer are never stored or logged, and no database transaction is open
-while Gemini answers.
+kept only in the shape asked for, with no link, address or @ in a topic; a
+summary that has one is dropped and the topics stay. A summary or a topic that
+names a user of the room is dropped too. The prompt and the answer are never
+stored or logged, and no database transaction is open while Gemini answers.
 """
 from datetime import timedelta
 import json
@@ -57,15 +44,17 @@ TOPIC_CHARS_MAX = 40
 POST_MAX = 140
 
 # One reservation of the usage counters for each call, before it is made: at
-# most HOST_CALLS_PER_DAY for the rooms of one host and CALLS_PER_DAY for all
-# of them, in a UTC day. A recap whose reservation is refused is unavailable.
+# most CALLS_PER_DAY for all hosts and HOST_CALLS_PER_DAY for the rooms of one
+# host, in a UTC day. A reservation covers the call and its repair call. A
+# recap whose reservation is refused is unavailable.
 USAGE_SCOPE = 'room_recap'
 HOST_CALLS_PER_DAY = 20
 CALLS_PER_DAY = 500
 
 # A recap is tried at most MAX_ATTEMPTS times. After a try that ended in one of
-# RETRY_OUTCOMES (or never ended, because the run died) the next one is due
-# when RETRY_STEP x the number of tries made has passed since it started.
+# RETRY_OUTCOMES the next one is due when RETRY_STEP x the number of tries
+# made has passed since the call ended; after one that never ended, because
+# the run died, since it was taken.
 MAX_ATTEMPTS = 3
 RETRY_STEP = timedelta(minutes=5)
 RETRY_OUTCOMES = ('timeout', 'http_error', 'bad_body')
@@ -112,7 +101,9 @@ def validate(answer):
     """The (summary, topics) of Gemini's answer, or a ValueError for any other
     shape: a summary of 1 to 80 words and up to 5 topics of at most
     TOPIC_CHARS_MAX characters each, all text without control characters, and
-    none of it a link, a web address, an email address or an @."""
+    no topic a link, a web address, an email address or an @. A summary that
+    is one is dropped (None) rather than failing the answer: a name such as
+    Last.fm or Amazon.com reads as an address and the topics are still good."""
     if not isinstance(answer, dict):
         raise ValueError('not an object')
     summary = answer.get('summary')
@@ -125,7 +116,7 @@ def validate(answer):
     if unsafe(summary) or len(topics) > TOPICS_MAX:
         raise ValueError('summary or topic count')
     if points_elsewhere(summary):
-        raise ValueError('summary links')
+        summary = None
     clean = []
     for topic in topics:
         if not isinstance(topic, str):
@@ -200,8 +191,8 @@ def ensure_recap(room_id, now):
 def is_due(recap, now):
     """Whether a recap row may be tried now: it is pending and either never
     tried, or tried fewer than MAX_ATTEMPTS times with RETRY_STEP x the
-    number of tries passed since the last one started (`generated_at` holds
-    that time while the row is pending)."""
+    number of tries passed since the last one ended, or was taken if it never
+    ended (`generated_at` holds that time while the row is pending)."""
     if recap.status != 'pending':
         return False
     if recap.attempts == 0:
@@ -242,22 +233,25 @@ def finish(recap_id, now, status, **values):
     return done
 
 
-def defer(recap_id, error):
+def defer(recap_id, error, ended):
     """Leave the row pending for a later attempt, noting how this one ended.
-    Its `generated_at` is when the attempt started, from which the wait is
-    counted."""
+    Its `generated_at` becomes `ended`, when the call ended, from which the
+    wait is counted: not when the run started, which a run of many rooms or
+    slow calls may have done long before."""
     db.session.execute(
         sa.update(AudioRoomRecap)
         .where(AudioRoomRecap.id == recap_id,
                AudioRoomRecap.status == 'pending')
-        .values(error=error).execution_options(synchronize_session=False))
+        .values(error=error, generated_at=ended)
+        .execution_options(synchronize_session=False))
 
 
 def keep(room, summary, topics):
     """(summary, topics) without what names a user of the room: a summary
-    that does is dropped (None) and so is each such topic."""
+    that does is dropped (None) and so is each such topic. A summary that is
+    None already stays so."""
     usernames = usernames_in(room)
-    if names_a_user(summary, usernames):
+    if summary is not None and names_a_user(summary, usernames):
         summary = None
     return summary, [topic for topic in topics
                      if not names_a_user(topic, usernames)]
@@ -270,14 +264,15 @@ def settle_unavailable(recap_id, now, counts, error=None):
     counts['unavailable'] += 1
 
 
-def settle_failure(recap_id, room_id, attempt, now, counts, error):
+def settle_failure(recap_id, room_id, attempt, now, counts, error, ended):
     """What a failed call comes to. A call that timed out or could not be
     read goes back to pending for another attempt until MAX_ATTEMPTS were
-    made; a wrong shape (after the one repair call) and the last attempt are
-    final, and logged by room and outcome since there is no notice kind for a
-    recap that failed."""
+    made, to be waited for from `ended`, the wall clock as the call ended; a
+    wrong shape (after the one repair call) and the last attempt are final,
+    and logged by room and outcome since there is no notice kind for a recap
+    that failed."""
     if error.outcome in RETRY_OUTCOMES and attempt < MAX_ATTEMPTS:
-        defer(recap_id, error.outcome)
+        defer(recap_id, error.outcome, ended)
         db.session.commit()
         return
     finish(recap_id, now, 'failed', error=error.outcome)
@@ -289,16 +284,19 @@ def settle_failure(recap_id, room_id, attempt, now, counts, error):
 
 
 def reserve_call(host_id):
-    """Take one call from the host's day and one from the day of all hosts.
-    False when either is spent."""
-    return (usage.reserve(USAGE_SCOPE, host_id, HOST_CALLS_PER_DAY, 'day')
-            and usage.reserve(USAGE_SCOPE, 0, CALLS_PER_DAY, 'day'))
+    """Take one call from the day of all hosts and one from the host's day.
+    False when either is spent. The day of all hosts goes first, so a refusal
+    of it takes nothing from the host's day."""
+    return (usage.reserve(USAGE_SCOPE, 0, CALLS_PER_DAY, 'day')
+            and usage.reserve(USAGE_SCOPE, host_id, HOST_CALLS_PER_DAY,
+                              'day'))
 
 
-def write_recap(room_id, now, counts):
+def write_recap(room_id, now, counts, wall=utcnow):
     """Take the recap of the room for an attempt and make it. A room whose
     recap is finished, or not due for another attempt, is left alone, so a
-    second run makes no call to Gemini.
+    second run makes no call to Gemini. `wall` reads the wall clock, as the
+    call ends, for the wait before another attempt.
 
     Everything the call needs is read first as plain values; reserving usage
     commits the session, and the session is rolled back right before the call,
@@ -329,7 +327,7 @@ def write_recap(room_id, now, counts):
         settle_unavailable(recap_id, now, counts)
         return
     except gemini.GeminiError as error:
-        settle_failure(recap_id, room_id, attempt, now, counts, error)
+        settle_failure(recap_id, room_id, attempt, now, counts, error, wall())
         return
     room = db.session.get(AudioRoom, room_id)
     summary, topics = keep(room, summary, topics)
@@ -378,7 +376,7 @@ def waiting_room_ids(now, after, limit):
         .order_by(AudioRoom.id).limit(limit)))
 
 
-def room_recaps_job(now=None, clock=time.monotonic):
+def room_recaps_job(now=None, clock=time.monotonic, wall=utcnow):
     """Write the recap of every ended room that has none. Returns a dict of
     counts: the recaps made ready (with a summary or topics to show or not),
     the ones left unavailable (no Gemini key, fewer than CHAT_LINES_MIN lines
@@ -394,7 +392,8 @@ def room_recaps_job(now=None, clock=time.monotonic):
     that raises is logged by exception class and counted as failed, and is
     attempted again like any other. One run takes on at most RECAP_BATCH rooms
     and starts none once it is RECAP_BUDGET_SECONDS old on `clock`; the rest
-    wait for the next run."""
+    wait for the next run. The wait before another attempt is counted from
+    what `wall` reads as the call ends, not from `now`, when the run began."""
     now = now or utcnow()
     started = clock()
     counts = {'ready': 0, 'unavailable': 0, 'failed': 0}
@@ -412,7 +411,7 @@ def room_recaps_job(now=None, clock=time.monotonic):
             after = room_id
             taken += 1
             try:
-                write_recap(room_id, now, counts)
+                write_recap(room_id, now, counts, wall)
             except Exception as exc:
                 db.session.rollback()
                 service.log_failure('room_recaps', room_id, exc)
