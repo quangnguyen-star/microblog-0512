@@ -1,0 +1,831 @@
+#!/usr/bin/env python
+from datetime import datetime, time, timedelta
+import unittest
+from unittest import mock
+import sqlalchemy as sa
+from flask import g
+from app import create_app, db
+from app.models import (
+    AnalyticsEvent, Campaign, LedgerAccount, LedgerEntry, Offer, PacingSlot,
+    Post, PromotedView, User, UserBlock, UserTopic)
+from app.moderation import utcnow
+from app.payments import ledger
+from app.sponsor import SponsorError, campaigns, pacing, promote, stats
+from config import Config
+
+BIG_ID = 2 ** 63
+
+
+class TestConfig(Config):
+    TESTING = True
+    SERVER_NAME = None
+    SQLALCHEMY_DATABASE_URI = 'sqlite://'
+    ELASTICSEARCH_URL = None
+    WTF_CSRF_ENABLED = False
+
+
+class Unprintable:
+    """A message that fails the test if anything turns it into text."""
+
+    def __str__(self):
+        raise AssertionError('a lazy message was turned into text')
+
+
+class PacingCase(unittest.TestCase):
+    """The services and the pages against in-memory SQLite, in one app
+    context. The clock is injected: `at` is a moment of the test's day."""
+
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        self.app_context = self.app.app_context()
+        self.app_context.push()
+        db.create_all()
+        self.client = self.app.test_client()
+        self.today = utcnow().date()
+        self.funded = 0
+        self.brand = self.add_user('brandy', brand_status='approved',
+                                   brand_name='Brandy')
+        self.rival = self.add_user('rival', brand_status='approved',
+                                   brand_name='Rival')
+        self.cora = self.add_user('cora', is_creator=True)
+        self.fan = self.add_user('fan')
+        self.follow_topics(self.fan, 'fashion')
+        db.session.commit()
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        self.app_context.pop()
+
+    def at(self, hour, minute=0, days=0):
+        return datetime.combine(self.today + timedelta(days=days),
+                                time(hour, minute))
+
+    def add_user(self, name, **fields):
+        user = User(username=name, email=f'{name}@example.com', **fields)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def follow_topics(self, user, *names):
+        for name in names:
+            db.session.add(UserTopic(user_id=user.id, topic=name))
+        db.session.flush()
+
+    def fund(self, brand, cents):
+        self.funded += 1
+        ledger.post_topup('seed:%d:%d' % (brand.id, self.funded), brand.id,
+                          cents)
+        db.session.commit()
+
+    def campaign_body(self, **fields):
+        body = {
+            'name': 'Spring launch', 'brief': 'Show our new shoes.',
+            'topics': ['fashion'], 'budget_cents': 20000,
+            'daily_cap_cents': 5000, 'starts_on': self.today.isoformat(),
+            'ends_on': (self.today + timedelta(days=30)).isoformat(),
+            'required_words': ['shoes']}
+        body.update(fields)
+        return body
+
+    def launch(self, brand=None, **fields):
+        """A running campaign of `brand`, funded to the exact budget."""
+        brand = brand or self.brand
+        body = self.campaign_body(**fields)
+        self.fund(brand, body['budget_cents'])
+        campaign = campaigns.create(brand, body)
+        campaigns.launch_campaign(brand, campaign.id, now=self.at(9))
+        db.session.commit()
+        return campaign.id
+
+    def sponsor(self, campaign_id, creator=None, status='posted', rate=1000,
+                settled=True, **fields):
+        """A sponsored post of the campaign. The offer is settled by default
+        (as if the creator were paid), so it owes nothing."""
+        campaign = db.session.get(Campaign, campaign_id)
+        creator = creator or self.cora
+        offer = Offer(
+            campaign_id=campaign_id, brand_id=campaign.brand_id,
+            creator_id=creator.id, rate_cents=rate, status=status,
+            expires_at=utcnow() + timedelta(days=3),
+            settled_at=utcnow() if settled else None)
+        db.session.add(offer)
+        db.session.flush()
+        post = Post(body='Try our new shoes', user_id=creator.id,
+                    sponsor_offer_id=offer.id, **fields)
+        db.session.add(post)
+        db.session.commit()
+        return post
+
+    def serve(self, campaign_id, post, viewer, now=None):
+        result = pacing.serve(campaign_id, post, viewer, now or self.at(12))
+        db.session.commit()
+        return result
+
+    def job(self, now=None):
+        return pacing.sponsor_pacing_job(now or self.at(9))
+
+    def viewers(self, count, prefix='viewer'):
+        users = [self.add_user('%s%d' % (prefix, number))
+                 for number in range(count)]
+        db.session.commit()
+        return users
+
+    def with_password(self, user):
+        """Let `user` sign in to a page (hashing one is slow, so only the
+        page tests do)."""
+        user.set_password('cat')
+        db.session.commit()
+        return user
+
+    def slot(self, campaign_id, hour, days=0):
+        db.session.expire_all()
+        return db.session.scalar(sa.select(PacingSlot).where(
+            PacingSlot.campaign_id == campaign_id,
+            PacingSlot.day == self.today + timedelta(days=days),
+            PacingSlot.hour == hour))
+
+    def campaign(self, campaign_id):
+        db.session.expire_all()
+        return db.session.get(Campaign, campaign_id)
+
+    def count(self, model, *where):
+        return db.session.scalar(
+            sa.select(sa.func.count()).select_from(model).where(*where))
+
+    def balance(self, user):
+        return ledger.balance(ledger.user_account(user.id))
+
+    def campaign_balance(self, campaign_id):
+        return ledger.balance(ledger.campaign_account(campaign_id))
+
+    def check_books(self):
+        """The whole ledger sums to 0 and every balance is its rows' sum."""
+        db.session.flush()
+        total = db.session.scalar(sa.select(
+            sa.func.coalesce(sa.func.sum(LedgerEntry.amount_cents), 0)))
+        self.assertEqual(total, 0)
+        for account in db.session.scalars(sa.select(LedgerAccount)).all():
+            rows = db.session.scalar(sa.select(
+                sa.func.coalesce(sa.func.sum(LedgerEntry.amount_cents), 0))
+                .where(LedgerEntry.account == account.account))
+            self.assertEqual(account.balance_cents, rows, account.account)
+
+
+class SlotTests(PacingCase):
+    def test_the_hour_allowance_is_a_fourteenth_of_the_cap_times_1_2(self):
+        self.assertEqual(pacing.hour_allowance(5000), 428)
+        self.assertEqual(pacing.hour_allowance(140), 12)
+        self.assertEqual(pacing.hour_allowance(10000), 857)
+        self.assertEqual(pacing.hour_allowance(11), 0)
+
+    def test_the_job_creates_the_hour_slots_and_the_day_slot(self):
+        campaign_id = self.launch()
+        counts = self.job()
+        self.assertEqual(counts['slots_created'], 15)
+        slots = db.session.scalars(
+            sa.select(PacingSlot).where(PacingSlot.campaign_id == campaign_id)
+            .order_by(PacingSlot.hour)).all()
+        self.assertEqual([slot.hour for slot in slots],
+                         list(range(8, 22)) + [24])
+        self.assertEqual({slot.allowance_cents for slot in slots[:-1]}, {428})
+        self.assertEqual(slots[-1].allowance_cents, 5000)
+        self.assertEqual({slot.day for slot in slots}, {self.today})
+        self.assertEqual({slot.spent_cents for slot in slots}, {0})
+
+    def test_a_second_run_creates_nothing_and_keeps_the_spend(self):
+        campaign_id = self.launch()
+        post = self.sponsor(campaign_id)
+        self.job()
+        self.assertEqual(self.serve(campaign_id, post, self.fan),
+                         pacing.CHARGED)
+        counts = self.job()
+        self.assertEqual(counts['slots_created'], 0)
+        self.assertEqual(self.slot(campaign_id, 12).spent_cents, 1)
+        self.assertEqual(self.slot(campaign_id, 24).spent_cents, 1)
+        self.assertEqual(self.count(PacingSlot), 15)
+
+    def test_only_a_running_campaign_in_its_dates_gets_slots(self):
+        draft = campaigns.create(self.brand, self.campaign_body())
+        paused = self.launch()
+        campaigns.pause(self.brand, paused)
+        future = self.launch(
+            starts_on=(self.today + timedelta(days=2)).isoformat())
+        cancelled = self.launch()
+        campaigns.cancel(self.brand, cancelled)
+        db.session.commit()
+        self.assertEqual(self.job()['slots_created'], 0)
+        self.assertEqual(self.count(PacingSlot), 0)
+        self.assertEqual(draft.status, 'draft')
+        self.assertEqual(self.campaign(future).status, 'running')
+
+    def test_each_day_has_slots_of_its_own(self):
+        campaign_id = self.launch()
+        self.job()
+        self.assertEqual(self.job(self.at(9, days=1))['slots_created'], 15)
+        self.assertEqual(self.count(
+            PacingSlot, PacingSlot.campaign_id == campaign_id), 30)
+
+
+class ServeTests(PacingCase):
+    def setUp(self):
+        super().setUp()
+        self.campaign_id = self.launch()
+        self.post = self.sponsor(self.campaign_id)
+        self.job()
+
+    def test_a_view_costs_a_cent_from_the_campaign_to_the_platform(self):
+        with mock.patch('app.analytics.events.record_event') as record:
+            result = self.serve(self.campaign_id, self.post, self.fan)
+        self.assertEqual(result, pacing.CHARGED)
+        view = db.session.scalar(sa.select(PromotedView))
+        self.assertEqual((view.post_id, view.user_id, view.campaign_id,
+                          view.day, view.cost_cents),
+                         (self.post.id, self.fan.id, self.campaign_id,
+                          self.today, 1))
+        self.assertEqual(self.campaign_balance(self.campaign_id), 19999)
+        self.assertEqual(ledger.balance(ledger.PLATFORM), 1)
+        self.assertEqual(self.campaign(self.campaign_id).spent_cents, 1)
+        self.assertEqual(self.slot(self.campaign_id, 12).spent_cents, 1)
+        self.assertEqual(self.slot(self.campaign_id, 24).spent_cents, 1)
+        record.assert_called_once_with(
+            'post_view', self.cora.id, post_id=self.post.id,
+            actor_id=self.fan.id, occurred_at=self.at(12))
+        self.check_books()
+
+    def test_a_user_is_charged_once_for_a_post_a_day(self):
+        self.assertEqual(self.serve(self.campaign_id, self.post, self.fan),
+                         pacing.CHARGED)
+        self.assertEqual(self.serve(self.campaign_id, self.post, self.fan,
+                                    self.at(15)), pacing.REPEAT)
+        self.assertEqual(self.count(PromotedView), 1)
+        self.assertEqual(self.campaign(self.campaign_id).spent_cents, 1)
+        self.assertEqual(self.slot(self.campaign_id, 15).spent_cents, 0)
+        other = self.viewers(1)[0]
+        self.assertEqual(self.serve(self.campaign_id, self.post, other),
+                         pacing.CHARGED)
+        self.job(self.at(9, days=1))
+        self.assertEqual(self.serve(self.campaign_id, self.post, self.fan,
+                                    self.at(12, days=1)), pacing.CHARGED)
+        self.assertEqual(self.count(PromotedView), 3)
+        self.assertEqual(self.campaign(self.campaign_id).spent_cents, 3)
+        self.check_books()
+
+    def test_nothing_is_served_before_8_or_from_22(self):
+        first, second = self.viewers(2)
+        for hour, minute in ((0, 0), (7, 59), (22, 0), (23, 59)):
+            self.assertIsNone(self.serve(
+                self.campaign_id, self.post, self.fan,
+                self.at(hour, minute)), (hour, minute))
+        self.assertEqual(self.count(PromotedView), 0)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 20000)
+        self.assertEqual(self.serve(self.campaign_id, self.post, first,
+                                    self.at(8, 0)), pacing.CHARGED)
+        self.assertEqual(self.serve(self.campaign_id, self.post, second,
+                                    self.at(21, 59)), pacing.CHARGED)
+        self.assertEqual(self.count(PromotedView), 2)
+
+    def test_the_hour_allowance_stops_the_views_and_the_next_hour_goes_on(
+            self):
+        campaign_id = self.launch(self.rival, daily_cap_cents=140)
+        post = self.sponsor(campaign_id)
+        self.job()
+        viewers = self.viewers(13)
+        for viewer in viewers[:12]:
+            self.assertEqual(self.serve(campaign_id, post, viewer),
+                             pacing.CHARGED)
+        self.assertIsNone(self.serve(campaign_id, post, viewers[12]))
+        self.assertEqual(self.slot(campaign_id, 12).spent_cents, 12)
+        self.assertEqual(self.slot(campaign_id, 24).spent_cents, 12)
+        self.assertEqual(self.campaign(campaign_id).spent_cents, 12)
+        self.assertEqual(self.count(
+            PromotedView, PromotedView.campaign_id == campaign_id), 12)
+        self.assertEqual(self.serve(campaign_id, post, viewers[12],
+                                    self.at(13)), pacing.CHARGED)
+        self.assertEqual(self.slot(campaign_id, 13).spent_cents, 1)
+        self.assertEqual(self.slot(campaign_id, 24).spent_cents, 13)
+        self.check_books()
+
+    def test_the_day_cap_stops_the_views_and_takes_nothing_from_the_hour(
+            self):
+        campaign_id = self.launch(self.rival, daily_cap_cents=140)
+        post = self.sponsor(campaign_id)
+        self.job()
+        sentinel = self.slot(campaign_id, 24)
+        sentinel.spent_cents = 139
+        db.session.commit()
+        first, second = self.viewers(2)
+        self.assertEqual(self.serve(campaign_id, post, first),
+                         pacing.CHARGED)
+        self.assertIsNone(self.serve(campaign_id, post, second,
+                                     self.at(13)))
+        self.assertEqual(self.slot(campaign_id, 24).spent_cents, 140)
+        self.assertEqual(self.slot(campaign_id, 13).spent_cents, 0)
+        self.assertEqual(self.count(
+            PromotedView, PromotedView.campaign_id == campaign_id), 1)
+        self.assertEqual(self.campaign_balance(campaign_id), 19999)
+
+    def test_two_views_for_the_last_cent_take_one(self):
+        campaign_id = self.launch(self.rival, daily_cap_cents=140)
+        post = self.sponsor(campaign_id)
+        self.job()
+        slot = self.slot(campaign_id, 12)
+        slot.spent_cents = slot.allowance_cents - 1
+        db.session.commit()
+        first, second = self.viewers(2)
+        results = [self.serve(campaign_id, post, first),
+                   self.serve(campaign_id, post, second)]
+        self.assertEqual(results, [pacing.CHARGED, None])
+        self.assertEqual(self.slot(campaign_id, 12).spent_cents, 12)
+
+    def test_a_job_that_runs_again_never_lifts_a_cap(self):
+        campaign_id = self.launch(self.rival, daily_cap_cents=140)
+        post = self.sponsor(campaign_id)
+        self.job()
+        viewers = self.viewers(14)
+        for viewer in viewers[:12]:
+            self.serve(campaign_id, post, viewer)
+        self.job()
+        self.job()
+        self.assertIsNone(self.serve(campaign_id, post, viewers[12]))
+        self.assertEqual(self.slot(campaign_id, 12).spent_cents, 12)
+        self.assertEqual(self.campaign(campaign_id).spent_cents, 12)
+
+    def test_no_slot_means_no_view(self):
+        campaign_id = self.launch(self.rival)
+        post = self.sponsor(campaign_id)
+        self.assertIsNone(self.serve(campaign_id, post, self.fan))
+        self.assertEqual(self.count(PromotedView), 0)
+        self.assertEqual(self.campaign_balance(campaign_id), 20000)
+
+    def test_a_view_never_takes_what_creators_are_owed(self):
+        campaign_id = self.launch(self.rival)
+        post = self.sponsor(campaign_id, rate=19999, settled=False)
+        self.job()
+        first, second = self.viewers(2)
+        self.assertEqual(self.serve(campaign_id, post, first),
+                         pacing.CHARGED)
+        self.assertIsNone(self.serve(campaign_id, post, second))
+        self.assertEqual(self.campaign_balance(campaign_id), 19999)
+        self.check_books()
+
+    def test_only_a_running_campaign_in_its_dates_serves(self):
+        campaigns.pause(self.brand, self.campaign_id)
+        db.session.commit()
+        self.assertIsNone(self.serve(self.campaign_id, self.post, self.fan))
+        campaigns.resume(self.brand, self.campaign_id)
+        db.session.commit()
+        self.assertIsNone(self.serve(self.campaign_id, self.post, self.fan,
+                                     self.at(12, days=40)))
+        self.assertEqual(self.serve(self.campaign_id, self.post, self.fan),
+                         pacing.CHARGED)
+
+    def test_a_post_whose_offer_is_not_posted_is_not_served(self):
+        post = self.sponsor(self.campaign_id, status='approved')
+        self.assertIsNone(self.serve(self.campaign_id, post, self.fan))
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_a_post_is_not_charged_to_another_campaign(self):
+        rival_id = self.launch(self.rival)
+        self.job()
+        self.assertIsNone(self.serve(rival_id, self.post, self.fan))
+        self.assertEqual(self.count(PromotedView), 0)
+        self.assertEqual(self.campaign_balance(rival_id), 20000)
+
+
+class JobTests(PacingCase):
+    def test_a_campaign_past_its_end_date_is_completed_and_returns_the_rest(
+            self):
+        campaign_id = self.launch(ends_on=self.today.isoformat())
+        post = self.sponsor(campaign_id)
+        self.job()
+        for viewer in self.viewers(3):
+            self.serve(campaign_id, post, viewer)
+        counts = self.job(self.at(12, days=1))
+        self.assertEqual(counts['completed'], 1)
+        self.assertEqual(counts['returned_cents'], 19997)
+        campaign = self.campaign(campaign_id)
+        self.assertEqual(campaign.status, 'completed')
+        self.assertEqual(campaign.completed_at, self.at(12, days=1))
+        self.assertEqual(campaign.returned_cents, 19997)
+        self.assertEqual(self.balance(self.brand), 19997)
+        self.assertEqual(self.campaign_balance(campaign_id), 0)
+        again = self.job(self.at(12, days=1))
+        self.assertEqual((again['completed'], again['returned_cents']),
+                         (0, 0))
+        self.assertEqual(self.count(
+            LedgerEntry, LedgerEntry.type == 'unspent_return'), 2)
+        self.check_books()
+
+    def test_a_paused_campaign_past_its_end_date_is_completed_too(self):
+        campaign_id = self.launch(ends_on=self.today.isoformat())
+        campaigns.pause(self.brand, campaign_id)
+        db.session.commit()
+        self.assertEqual(self.job()['completed'], 0)
+        self.assertEqual(self.job(self.at(9, days=1))['completed'], 1)
+        self.assertEqual(self.campaign(campaign_id).status, 'completed')
+        self.assertEqual(self.balance(self.brand), 20000)
+
+    def test_a_campaign_with_an_empty_account_is_completed(self):
+        campaign_id = self.launch()
+        ledger.post_promoted_view('drain', campaign_id, 20000)
+        db.session.commit()
+        counts = self.job()
+        self.assertEqual((counts['completed'], counts['returned_cents']),
+                         (1, 0))
+        self.assertEqual(self.campaign(campaign_id).status, 'completed')
+        self.assertEqual(self.count(PacingSlot), 0)
+
+    def test_a_campaign_that_owes_a_creator_is_not_completed_early(self):
+        campaign_id = self.launch()
+        self.sponsor(campaign_id, rate=20000, settled=False)
+        self.assertEqual(self.job()['completed'], 0)
+        self.assertEqual(self.campaign(campaign_id).status, 'running')
+        self.assertEqual(self.job(self.at(9, days=31))['completed'], 1)
+        self.assertEqual(self.campaign(campaign_id).returned_cents, 0)
+        self.assertEqual(self.campaign_balance(campaign_id), 20000)
+        self.check_books()
+
+    def test_a_campaign_that_fails_does_not_stop_the_others(self):
+        first = self.launch(ends_on=self.today.isoformat())
+        second = self.launch(self.rival, ends_on=self.today.isoformat())
+        real = campaigns.complete
+
+        def flaky(campaign, now=None):
+            if campaign.id == first:
+                raise RuntimeError('boom')
+            return real(campaign, now)
+
+        with mock.patch.object(campaigns, 'complete', flaky):
+            with self.assertLogs(self.app.logger, 'WARNING') as logged:
+                counts = self.job(self.at(9, days=1))
+        self.assertEqual((counts['completed'], counts['failed']), (1, 1))
+        self.assertEqual(self.campaign(first).status, 'running')
+        self.assertEqual(self.campaign(second).status, 'completed')
+        self.assertIn('RuntimeError', logged.output[0])
+        self.assertNotIn('boom', logged.output[0])
+
+    def test_a_refused_move_is_skipped_and_its_message_stays_lazy(self):
+        campaign_id = self.launch(ends_on=self.today.isoformat())
+
+        def refuse(campaign, now=None):
+            raise SponsorError(409, Unprintable())
+
+        with mock.patch.object(campaigns, 'complete', refuse):
+            counts = self.job(self.at(9, days=1))
+        self.assertEqual((counts['skipped'], counts['completed']), (1, 0))
+        self.assertEqual(self.campaign(campaign_id).status, 'running')
+
+    def test_the_job_is_registered_under_its_name(self):
+        from app.jobs import run_job
+        self.launch()
+        counts = run_job('sponsor_pacing', now=self.at(9))
+        self.assertEqual(counts['slots_created'], 15)
+
+
+class PromoteTests(PacingCase):
+    def setUp(self):
+        super().setUp()
+        self.campaign_id = self.launch()
+        self.post = self.sponsor(self.campaign_id)
+        self.job()
+        self.page = list(range(100000, 100010))
+
+    def items(self, viewer=None, ids=None, now=None):
+        return promote.page_items(viewer or self.fan, ids or self.page,
+                                  now or self.at(12))
+
+    def test_a_follower_of_a_topic_gets_the_post_and_pays_for_it(self):
+        items = self.items()
+        self.assertEqual([item.post.id for item in items], [self.post.id])
+        self.assertEqual([item.charged for item in items], [True])
+        self.assertEqual(items[0].campaign_id, self.campaign_id)
+        db.session.rollback()
+        self.assertEqual(self.count(PromotedView), 1)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 19999)
+
+    def test_a_page_has_one_item_for_every_10_posts(self):
+        second = self.sponsor(self.campaign_id)
+        third = self.sponsor(self.campaign_id)
+        self.assertEqual(self.items(ids=list(range(100000, 100009))), [])
+        self.assertEqual(self.count(PromotedView), 0)
+        once = self.items(ids=list(range(100000, 100019)))
+        self.assertEqual([item.post.id for item in once], [third.id])
+        twice = self.items(ids=list(range(100000, 100025)))
+        self.assertEqual([item.post.id for item in twice],
+                         [second.id, self.post.id])
+        self.assertEqual(self.count(PromotedView), 3)
+
+    def test_a_viewer_who_follows_none_of_the_topics_gets_nothing(self):
+        other = self.viewers(2)
+        self.follow_topics(other[1], 'sports')
+        db.session.commit()
+        self.assertEqual(self.items(other[0]), [])
+        self.assertEqual(self.items(other[1]), [])
+        self.follow_topics(other[1], 'fashion')
+        db.session.commit()
+        self.assertEqual(len(self.items(other[1])), 1)
+        self.assertEqual(self.count(PromotedView), 1)
+
+    def test_a_viewer_gets_only_the_campaigns_of_their_topics(self):
+        campaign_id = self.launch(self.rival, topics=['food', 'art'])
+        food_post = self.sponsor(campaign_id)
+        self.job()
+        first, second = self.viewers(2)
+        self.follow_topics(first, 'fashion')
+        self.follow_topics(second, 'art')
+        db.session.commit()
+        self.assertEqual([item.post.id for item in self.items(first)],
+                         [self.post.id])
+        self.assertEqual([item.post.id for item in self.items(second)],
+                         [food_post.id])
+
+    def test_a_brand_the_viewer_blocked_is_never_promoted(self):
+        db.session.add(UserBlock(blocker_id=self.fan.id,
+                                 blocked_id=self.brand.id))
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_a_brand_that_blocked_the_viewer_is_not_either(self):
+        db.session.add(UserBlock(blocker_id=self.brand.id,
+                                 blocked_id=self.fan.id))
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+
+    def test_a_blocked_creator_is_not_promoted(self):
+        db.session.add(UserBlock(blocker_id=self.fan.id,
+                                 blocked_id=self.cora.id))
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+
+    def test_a_block_of_one_brand_leaves_the_other_campaigns(self):
+        campaign_id = self.launch(self.rival)
+        rival_post = self.sponsor(campaign_id)
+        self.job()
+        db.session.add(UserBlock(blocker_id=self.fan.id,
+                                 blocked_id=self.brand.id))
+        db.session.commit()
+        self.assertEqual([item.post.id for item in self.items()],
+                         [rival_post.id])
+
+    def test_the_own_posts_and_the_posts_on_the_page_are_skipped(self):
+        self.follow_topics(self.cora, 'fashion')
+        db.session.commit()
+        self.assertEqual(self.items(self.cora), [])
+        self.follow_topics(self.brand, 'fashion')
+        db.session.commit()
+        self.assertEqual(self.items(self.brand), [])
+        page = self.page[:9] + [self.post.id]
+        self.assertEqual(self.items(ids=page), [])
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_a_hidden_or_removed_post_is_not_promoted(self):
+        self.post.hidden = True
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+        self.post.hidden = False
+        self.post.moderation_status = 'removed'
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+
+    def test_a_campaign_that_does_not_run_is_not_promoted(self):
+        campaigns.pause(self.brand, self.campaign_id)
+        db.session.commit()
+        self.assertEqual(self.items(), [])
+        campaigns.resume(self.brand, self.campaign_id)
+        db.session.commit()
+        self.assertEqual(len(self.items()), 1)
+
+    def test_nothing_is_promoted_outside_the_serving_hours(self):
+        self.assertEqual(self.items(now=self.at(22)), [])
+        self.assertEqual(self.items(now=self.at(7, 59)), [])
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_a_post_not_yet_paid_for_today_comes_first(self):
+        newer = self.sponsor(self.campaign_id)
+        older = self.post
+        self.serve(self.campaign_id, newer, self.fan)
+        items = self.items()
+        self.assertEqual([(item.post.id, item.charged) for item in items],
+                         [(older.id, True)])
+        again = self.items()
+        self.assertEqual([(item.post.id, item.charged) for item in again],
+                         [(newer.id, False)])
+        self.assertEqual(self.count(PromotedView), 2)
+
+    def test_a_campaign_with_no_room_leaves_the_slot_to_the_next(self):
+        campaign_id = self.launch(self.rival, daily_cap_cents=140)
+        self.sponsor(campaign_id)
+        self.job()
+        sentinel = self.slot(campaign_id, 24)
+        sentinel.spent_cents = sentinel.allowance_cents
+        db.session.commit()
+        items = self.items()
+        self.assertEqual([item.post.id for item in items], [self.post.id])
+        self.assertEqual(self.count(
+            PromotedView, PromotedView.campaign_id == campaign_id), 0)
+
+
+class StatsTests(PacingCase):
+    def setUp(self):
+        super().setUp()
+        self.campaign_id = self.launch()
+        self.post = self.sponsor(self.campaign_id)
+        self.job()
+
+    def call(self, user=None, campaign_id=None):
+        headers = {}
+        if user is not None:
+            headers['Authorization'] = 'Bearer ' + user.get_token()
+            db.session.commit()
+        if campaign_id is None:
+            campaign_id = self.campaign_id
+        return self.client.get('/api/brand/campaigns/%s/stats' % campaign_id,
+                               headers=headers)
+
+    def click(self, post, kind='link_click'):
+        db.session.add(AnalyticsEvent(kind=kind, creator_id=post.user_id,
+                                      post_id=post.id))
+        db.session.commit()
+
+    def test_a_new_campaign_has_nothing_spent(self):
+        body = self.call(self.brand).get_json()
+        self.assertEqual(body, {
+            'campaign_id': self.campaign_id, 'status': 'running',
+            'budget_cents': 20000, 'daily_cap_cents': 5000,
+            'spent_cents': 0, 'remaining_cents': 20000, 'views': 0,
+            'clicks': 0, 'cost_per_click_cents': None, 'spend_by_day': []})
+
+    def test_the_figures_follow_the_views_and_the_clicks(self):
+        for viewer in self.viewers(3):
+            self.serve(self.campaign_id, self.post, viewer)
+        self.job(self.at(9, days=1))
+        self.serve(self.campaign_id, self.post, self.fan,
+                   self.at(12, days=1))
+        self.serve(self.campaign_id, self.post, self.viewers(1, 'late')[0],
+                   self.at(12, days=1))
+        other = self.sponsor(self.launch(self.rival))
+        self.click(self.post)
+        self.click(self.post)
+        self.click(self.post, kind='post_view')
+        self.click(other)
+        body = self.call(self.brand).get_json()
+        self.assertEqual(body['spent_cents'], 5)
+        self.assertEqual(body['views'], 5)
+        self.assertEqual(body['clicks'], 2)
+        self.assertEqual(body['cost_per_click_cents'], 3)
+        self.assertEqual(body['remaining_cents'], 19995)
+        self.assertEqual(body['spend_by_day'], [
+            {'day': self.today.isoformat(), 'spent_cents': 3, 'views': 3},
+            {'day': (self.today + timedelta(days=1)).isoformat(),
+             'spent_cents': 2, 'views': 2}])
+
+    def test_what_creators_are_owed_is_not_remaining(self):
+        self.sponsor(self.campaign_id, rate=5000, settled=False)
+        self.serve(self.campaign_id, self.post, self.fan)
+        body = self.call(self.brand).get_json()
+        self.assertEqual(body['remaining_cents'], 14999)
+
+    def test_a_draft_and_an_ended_campaign_have_nothing_remaining(self):
+        draft = campaigns.create(self.brand, self.campaign_body()).id
+        db.session.commit()
+        self.assertEqual(
+            self.call(self.brand, draft).get_json()['remaining_cents'], 0)
+        campaigns.cancel(self.brand, self.campaign_id)
+        db.session.commit()
+        body = self.call(self.brand).get_json()
+        self.assertEqual((body['status'], body['remaining_cents']),
+                         ('cancelled', 0))
+
+    def test_the_price_of_a_click_is_rounded_half_up(self):
+        self.assertIsNone(stats.cost_per_click(10, 0))
+        self.assertEqual(stats.cost_per_click(5, 2), 3)
+        self.assertEqual(stats.cost_per_click(1, 3), 0)
+        self.assertEqual(stats.cost_per_click(2, 3), 1)
+        self.assertEqual(stats.cost_per_click(0, 4), 0)
+
+    def test_only_the_brand_that_owns_the_campaign_sees_it(self):
+        self.assertEqual(self.call().status_code, 401)
+        self.assertEqual(self.call(self.fan).status_code, 403)
+        self.assertEqual(self.call(self.rival).status_code, 404)
+        self.assertEqual(self.call(self.brand).status_code, 200)
+
+    def test_an_id_out_of_range_or_unknown_is_a_404(self):
+        for campaign_id in (0, BIG_ID, 999):
+            response = self.call(self.brand, campaign_id)
+            self.assertEqual(response.status_code, 404, campaign_id)
+            self.assertEqual(response.get_json()['error'], 'Not Found')
+
+
+class PageTests(PacingCase):
+    """The home page and the post page. The app context of the test is shared
+    with the requests, so `g` outlives a request: `request` clears what a
+    page keeps there, and each sign-in has a client of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.campaign_id = self.launch()
+        self.post = self.sponsor(self.campaign_id)
+        self.job()
+        self.with_password(self.fan)
+        clock = mock.patch('app.sponsor.promote.utcnow',
+                           return_value=self.at(12))
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.sign_in(self.fan)
+
+    def request(self, url):
+        for name in ('_login_user', 'promoted_page'):
+            g.pop(name, None)
+        return self.client.get(url)
+
+    def sign_in(self, user):
+        self.client = self.app.test_client()
+        for name in ('_login_user', 'promoted_page'):
+            g.pop(name, None)
+        response = self.client.post(
+            '/auth/login', data={'username': user.username,
+                                 'password': 'cat'})
+        self.assertEqual(response.status_code, 302)
+
+    def own_posts(self, count, user=None):
+        """`count` posts of `user`, the later ones the newer."""
+        user = user or self.fan
+        for number in range(count):
+            db.session.add(Post(
+                body='%s post %d' % (user.username, number),
+                user_id=user.id,
+                timestamp=utcnow() - timedelta(minutes=count - number)))
+        db.session.commit()
+
+    def home(self, url='/index'):
+        response = self.request(url)
+        self.assertEqual(response.status_code, 200, url)
+        return response.get_data(as_text=True)
+
+    def test_a_full_page_shows_the_promoted_post_with_its_label(self):
+        self.own_posts(10)
+        html = self.home()
+        self.assertIn('data-testid="promoted-item-%d"' % self.post.id, html)
+        self.assertIn('data-testid="sponsored-label-%d"' % self.post.id,
+                      html)
+        self.assertIn('Sponsored by @brandy', html)
+        self.assertEqual(self.count(PromotedView), 1)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 19999)
+
+    def test_the_item_follows_the_tenth_post(self):
+        self.own_posts(12)
+        html = self.home()
+        self.assertEqual(html.count('data-testid="promoted-item-'), 1)
+        item = html.index('data-testid="promoted-item-')
+        self.assertGreater(item, html.index('>fan post 2<'))
+        self.assertLess(item, html.index('>fan post 1<'))
+
+    def test_a_second_visit_the_same_day_is_not_charged_again(self):
+        self.own_posts(10)
+        self.home()
+        html = self.home('/')
+        self.assertIn('data-testid="promoted-item-%d"' % self.post.id, html)
+        self.assertEqual(self.count(PromotedView), 1)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 19999)
+
+    def test_a_short_page_has_no_promoted_item(self):
+        self.own_posts(9)
+        self.assertNotIn('promoted-item-', self.home())
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_explore_has_no_promoted_item(self):
+        self.own_posts(10)
+        self.assertNotIn('promoted-item-', self.home('/explore'))
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_nothing_is_shown_at_night(self):
+        self.own_posts(10)
+        with mock.patch('app.sponsor.promote.utcnow',
+                        return_value=self.at(23)):
+            html = self.home()
+        self.assertNotIn('promoted-item-', html)
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_a_viewer_without_the_topic_sees_none(self):
+        other = self.with_password(self.viewers(1)[0])
+        self.own_posts(10, other)
+        self.sign_in(other)
+        self.assertNotIn('promoted-item-', self.home())
+        self.assertEqual(self.count(PromotedView), 0)
+
+    def test_the_post_page_labels_a_sponsored_post_only(self):
+        plain = Post(body='plain words', user_id=self.cora.id)
+        db.session.add(plain)
+        db.session.commit()
+        html = self.home('/post/%d' % self.post.id)
+        self.assertIn('Sponsored by @brandy', html)
+        self.assertIn('data-testid="sponsored-label-%d"' % self.post.id,
+                      html)
+        self.assertNotIn('Sponsored by', self.home('/post/%d' % plain.id))
+        self.assertEqual(self.count(PromotedView), 0)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -1,1 +1,104 @@
-"""Choosing the promoted post of a timeline: the pacing card fills this in."""
+"""Choosing the promoted posts of a timeline.
+
+A page of the home timeline shows at most one promoted post for each 10 posts
+on it (a page of 25 has room for two, a page of 9 for none). A post is a
+candidate when its offer is posted, its campaign is running and in its dates,
+the campaign carries one of the topics the viewer follows (`user_topic`), the
+post is visible and neither of its two sides, the brand and the creator, is
+blocked by or blocking the viewer. A post the viewer already has on the page,
+their own posts and the posts of a brand they run are never shown to them.
+
+Serving a candidate is `pacing.serve`: it takes the price from the hourly and
+the daily slot, or refuses, and a post charged to the viewer earlier the same
+day is shown again for free. `page_items` commits after each candidate so the
+money and the locks never wait for the page to render.
+"""
+from dataclasses import dataclass
+import sqlalchemy as sa
+from app import db
+from app.creator import gating
+from app.models import Campaign, Offer, Post, PromotedView, UserBlock
+from app.moderation import utcnow
+from app.sponsor import pacing
+from app.sponsor.topics import user_topics
+
+# One promoted item for each this many posts on a page.
+PAGE_SPAN = 10
+
+# At most this many candidates are looked at for one page.
+CANDIDATES_MAX = 20
+
+
+@dataclass(frozen=True)
+class Promoted:
+    """A post chosen for a slot of the page. `charged` is False when the
+    viewer had paid for it earlier today."""
+    post: Post
+    campaign_id: int
+    charged: bool
+
+
+def slots_for(post_count):
+    """How many promoted items a page of `post_count` posts has room for."""
+    return post_count // PAGE_SPAN
+
+
+def candidate_query(viewer, topics, exclude_ids, day):
+    """The posts that may be promoted to `viewer` on `day`, the ones they have
+    not been charged for today first, then the newest, with their campaign's
+    id."""
+    blocked = sa.select(UserBlock.blocked_id).where(
+        UserBlock.blocker_id == viewer.id)
+    blockers = sa.select(UserBlock.blocker_id).where(
+        UserBlock.blocked_id == viewer.id)
+    return (
+        sa.select(Post, Campaign.id).select_from(Post)
+        .join(Offer, Offer.id == Post.sponsor_offer_id)
+        .join(Campaign, Campaign.id == Offer.campaign_id)
+        .outerjoin(PromotedView, sa.and_(
+            PromotedView.post_id == Post.id,
+            PromotedView.user_id == viewer.id, PromotedView.day == day))
+        .where(Offer.status == 'posted', Campaign.status == 'running',
+               Campaign.starts_on <= day, Campaign.ends_on >= day,
+               sa.or_(*[Campaign.topics_json.contains('"%s"' % name)
+                        for name in topics]),
+               Post.hidden == sa.false(), Post.moderation_status == 'visible',
+               Post.id.not_in(exclude_ids), Post.user_id != viewer.id,
+               Campaign.brand_id != viewer.id,
+               Post.user_id.not_in(blocked), Post.user_id.not_in(blockers),
+               Campaign.brand_id.not_in(blocked),
+               Campaign.brand_id.not_in(blockers))
+        .order_by(sa.case((PromotedView.id.is_(None), 0), else_=1),
+                  Post.id.desc())
+        .limit(CANDIDATES_MAX))
+
+
+def page_items(viewer, post_ids, now=None):
+    """The promoted items for a page showing the posts `post_ids` to
+    `viewer`, in the order of its slots: at most `slots_for(len(post_ids))`,
+    none outside the serving hours. Each item is charged to its campaign (see
+    `pacing.serve`), and each charge is committed here."""
+    now = now or utcnow()
+    slots = slots_for(len(post_ids))
+    if not slots or not pacing.is_serving_hour(now):
+        return []
+    topics = user_topics(viewer)
+    if not topics:
+        return []
+    rows = db.session.execute(
+        candidate_query(viewer, topics, list(post_ids), now.date())).all()
+    items = []
+    refused = set()
+    for post, campaign_id in rows:
+        if len(items) == slots:
+            break
+        if campaign_id in refused or gating.locked_for(post, viewer):
+            continue
+        outcome = pacing.serve(campaign_id, post, viewer, now)
+        db.session.commit()
+        if outcome is None:
+            refused.add(campaign_id)
+            continue
+        items.append(Promoted(post, campaign_id,
+                              outcome == pacing.CHARGED))
+    return items

@@ -5,8 +5,11 @@ approved brand tops up a balance, writes campaigns and launches them, which
 reserves the budget; a creator opts in to the marketplace with a rate and
 topics. Code: `app/sponsor/` (`brands.py`, `budget.py`, `campaigns.py`,
 `market.py`, `topics.py`, `text.py`, `rules.py`) and `app/api/sponsor_brand.py`.
-Tests: `test_sponsor_campaigns.py`. Offers, pacing, settlement and the
+Tests: `test_sponsor_campaigns.py`. Offers, settlement and the
 sponsored-post review are other cards and have their own files in the package.
+Pacing, promoted posts and the campaign figures are described under "Pacing and
+promoted posts" below (`pacing.py`, `promote.py`, `stats.py`,
+`app/api/sponsor_stats.py`; tests in `test_sponsor_pacing.py`).
 
 Money is integer cents everywhere. Nothing in the package commits: the API
 views do, so a service call and the money it moves stand or fall together.
@@ -171,3 +174,89 @@ that it works the day the page does.
 | `brand_topup` | the brand | `amount_cents` |
 | `brand_campaign_launched` | the brand | `budget_cents` |
 | `brand_campaign_ended` | the brand for a cancel or a delete, none for a completion by the pacing job | `outcome` (`cancelled`, `completed` or `deleted`), `returned_cents` |
+
+## Pacing and promoted posts (M0N-133)
+
+A promoted view is a sponsored post shown to a user who follows one of the
+campaign's topics. It costs 0.01 USD (`pacing.VIEW_CENTS`, 1 cent): campaign
+`-c`, platform `+c` (`ledger.post_promoted_view`, group key
+`promoted_view:<post>:<user>:<day>`), and one `promoted_view` row, UNIQUE per
+post, user and day, so a user is charged once for a post a day and sees it
+again free.
+
+### Slots
+
+Views are served only from 08:00 up to, not including, 22:00 UTC (14 hours).
+Every campaign day has a `pacing_slot` row for each of those hours with the
+allowance `floor(daily_cap / 14 * 1.2)` (worked in integers as `cap * 12 //
+140`), and one sentinel row with `hour = 24` and the daily cap as its
+allowance. The hourly allowances add up to 1.2 times the daily cap, so the
+sentinel is what keeps a day within its cap.
+
+`pacing.serve(campaign_id, post, viewer, now=None)` takes the price from the
+hour's slot and the sentinel with ONE conditional UPDATE (`spent + price <=
+allowance` on each row). It needs both rows to take it (`rowcount == 2`);
+otherwise it undoes the savepoint and nothing was taken. It also refuses a view
+that would leave `campaign:<id>` holding less than the offers it owes
+(`remaining = balance - committed offers` must be at least the price), so
+views and settlements together never pass the budget. The campaign row is
+locked first and the ledger accounts after, as every offer step does. Answers:
+`'charged'`, `'repeat'` (charged earlier today) or `None` (not served).
+
+### The job
+
+`sponsor_pacing` (`app.sponsor.pacing:sponsor_pacing_job(now=None)`, every 5
+minutes) only does three things, for each running or paused campaign, in a
+transaction of its own:
+
+- creates today's missing slots of a running campaign inside its dates (a
+  slot that exists is never touched, so a rerun cannot reset its spend);
+- completes a campaign whose end date has passed or whose account is empty
+  (`campaigns.complete`), which withdraws its open offers and returns what
+  it does not owe (see "Budget");
+- counts: `{slots_created, completed, returned_cents, skipped, failed}`. A
+  campaign that fails is logged by exception class and left for the next run.
+
+It never serves, so running it twice, or at the same moment as a request,
+cannot overspend.
+
+### Which posts are promoted
+
+`promote.page_items(viewer, post_ids, now=None)` picks the items of one page of
+the home timeline (`/` and `/index`, on a GET; not `/explore`): at most one
+for every 10 posts on the page (`len // 10`, so a page of 9 has none) and none
+outside the serving hours. A post is a candidate when its offer is `posted`, its
+campaign is `running` and in its dates, the campaign carries a topic the viewer
+follows (`user_topic`), the post is visible, and neither the brand nor the
+creator blocked the viewer or is blocked by them. The viewer's own posts, the
+posts of their own campaigns and the posts already on the page are skipped, and
+a post the viewer has not been charged for today comes before one they have.
+Each served item is committed at once.
+
+The page asks through the template globals in `app/main/sponsor_hooks.py`:
+`promoted_after(post, posts)` (used by `_promoted_item.html`, which `index.html`
+includes after every post) answers the item that follows the 10th, 20th, ...
+post, and `sponsored_by(post)` the brand of a sponsored post.
+`post/badges/_sponsored.html` shows "Sponsored by @brand" (testid
+`sponsored-label-<post id>`) on every post that has a `sponsor_offer_id`, and a
+promoted item is wrapped in `promoted-item-<post id>`. Each charged view also
+calls `record_event('post_view', creator, post_id, actor_id)`.
+
+### The campaign figures
+
+`GET /api/brand/campaigns/<id>/stats` (the brand that owns the campaign; another
+brand's campaign and an id out of range are a 404):
+
+```
+{"campaign_id": 7, "status": "running", "budget_cents": 20000,
+ "daily_cap_cents": 5000, "spent_cents": 3, "remaining_cents": 18997,
+ "views": 3, "clicks": 1, "cost_per_click_cents": 3,
+ "spend_by_day": [{"day": "2026-12-07", "spent_cents": 3, "views": 3}]}
+```
+
+`spend_by_day` lists the days that had a view, oldest first. `clicks` counts the
+`link_click` analytics events on the posts of the campaign's offers.
+`cost_per_click_cents` is `spent / clicks` rounded half up, `null` while there
+is no click. `remaining_cents` is what `campaign:<id>` holds less the offers it
+owes, so it is 0 for a draft (nothing reserved) and for a campaign that ended
+(what was left went back to the brand).
