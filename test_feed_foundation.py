@@ -101,10 +101,8 @@ PART_ERRORS = (
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'))
 WEB_STUBS = (
-    ('get', '/plan'), ('get', '/analytics'),
     ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
-    ('get', '/api/content-plans'), ('get', '/api/articles/1/stats'),
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 

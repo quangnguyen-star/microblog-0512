@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Article stats') }}</h1>
+    <p class="text-body-secondary">{{ _('The last %(days)d days, today included. A view is one reader on one day. A read is a reader who scrolled most of the way down. Your own visits are not counted.', days=weekly.days) }}</p>
+    <p>
+        <a href="{{ url_for('main.articles') }}" data-testid="stats-articles-link">{{ _('Your articles') }}</a>
+        <a class="ms-2" href="{{ url_for('main.content_plan') }}" data-testid="stats-plan-link">{{ _('Content plan') }}</a>
+        {% if current_user.is_admin %}
+        <a class="ms-2" href="{{ url_for('main.admin_article_stats') }}" data-testid="stats-top-link">{{ _('Top articles of the site') }}</a>
+        {% endif %}
+    </p>
+    {% if weekly.articles %}
+    <div class="table-responsive">
+        <table class="table align-middle" data-testid="stats-table">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Article') }}</th>
+                    <th scope="col" class="text-end">{{ _('Views') }}</th>
+                    <th scope="col" class="text-end">{{ _('Reads') }}</th>
+                    <th scope="col" class="text-end">{{ _('Read rate') }}</th>
+                    <th scope="col" class="text-end">{{ _('Call-to-action clicks') }}</th>
+                    <th scope="col" class="text-end">{{ _('Click rate') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in weekly.articles %}
+                <tr data-testid="stats-row-{{ row.article_id }}">
+                    <th scope="row" class="text-break"><a href="{{ url_for('main.article_page', slug=row.slug) }}" data-testid="stats-title-{{ row.article_id }}">{{ row.title }}</a></th>
+                    <td class="text-end" data-testid="stats-views-{{ row.article_id }}">{{ row.views }}</td>
+                    <td class="text-end" data-testid="stats-reads-{{ row.article_id }}">{{ row.reads }}</td>
+                    <td class="text-end" data-testid="stats-read-rate-{{ row.article_id }}">{{ row.read_rate|rate_percent }}</td>
+                    <td class="text-end" data-testid="stats-clicks-{{ row.article_id }}">{{ row.cta_clicks }}</td>
+                    <td class="text-end" data-testid="stats-click-rate-{{ row.article_id }}">{{ row.cta_click_rate|rate_percent }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr data-testid="stats-total">
+                    <th scope="row">{{ _('Total') }}</th>
+                    <td class="text-end" data-testid="stats-total-views">{{ weekly.views }}</td>
+                    <td class="text-end" data-testid="stats-total-reads">{{ weekly.reads }}</td>
+                    <td class="text-end" data-testid="stats-total-read-rate">{{ weekly.read_rate|rate_percent }}</td>
+                    <td class="text-end" data-testid="stats-total-clicks">{{ weekly.cta_clicks }}</td>
+                    <td class="text-end" data-testid="stats-total-click-rate">{{ weekly.cta_click_rate|rate_percent }}</td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    {% else %}
+    <p data-testid="stats-empty">{{ _('None of your articles was read in the last %(days)d days. Publish an article and share its link, and its numbers show up here.', days=weekly.days) }}</p>
+    {% endif %}
+{% endblock %}

@@ -4,6 +4,8 @@
     <h1>{{ _('Articles') }}</h1>
     <p>
         <a class="btn btn-primary" href="{{ url_for('main.article_new') }}" data-testid="article-new">{{ _('New article') }}</a>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.content_plan') }}" data-testid="articles-plan-link">{{ _('Content plan') }}</a>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.analytics') }}" data-testid="articles-stats-link">{{ _('Article stats') }}</a>
         {% if can_manage_domains %}
         <a class="btn btn-outline-secondary" href="{{ url_for('main.cta_domains') }}" data-testid="cta-domains-link">{{ _('Call to action domains') }}</a>
         {% endif %}

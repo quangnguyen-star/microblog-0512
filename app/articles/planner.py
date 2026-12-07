@@ -21,8 +21,9 @@ Gemini's answer is checked by `clean_ideas`, which only reads its argument and
 raises ValueError (an IdeaError), so generate_json counts any bad answer as
 bad_schema. An author's edits go through the same checks; an IdeaError there
 becomes a 400. Text the database cannot hold is refused everywhere: a NUL
-character, which Postgres cannot store in text, and a lone surrogate, which a
-JSON client can send as "\\ud800" and which cannot be encoded as UTF-8.
+character, which Postgres cannot store in text, a lone surrogate, which a
+JSON client can send as "\\ud800" and which cannot be encoded as UTF-8, and
+any other control character but the tab and the newline.
 """
 from datetime import timezone
 import json
@@ -52,6 +53,9 @@ OUTLINE_MAX = 7
 HEADING_MAX = 120
 TAGS_MAX = 10
 TAG_PATTERN = re.compile(r'\w{1,30}')
+# C0 and C1 control characters and DEL, except the tab (09) and the newline
+# (0A).
+CONTROL_PATTERN = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 LIST_LIMIT = 20
 
 FIELDS = ('title', 'angle', 'target_keyword', 'outline', 'suggested_tags')
@@ -96,14 +100,31 @@ def squash(value):
     return ' '.join(value.split()) if isinstance(value, str) else ''
 
 
+def tidy(value):
+    """`value`, a field of an idea in Gemini's answer, with each run of
+    whitespace made one space, in a list item by item. A model may end a line
+    with a carriage return and a newline, which is no reason to refuse its
+    answer, so this runs before `unsavable` looks for control characters;
+    what is no whitespace stays, and is refused."""
+    if isinstance(value, str):
+        return squash(value)
+    if isinstance(value, (list, tuple)):
+        return [tidy(item) for item in value]
+    return value
+
+
 def unsavable(value):
     """Why the text `value` cannot be stored, as a message, or None when it
     can: Postgres refuses a NUL character, and a lone surrogate fails to
-    encode as UTF-8 (a UnicodeEncodeError on insert) however it got here."""
+    encode as UTF-8 (a UnicodeEncodeError on insert) however it got here.
+    Any other control character, a tab and a newline apart, is refused as
+    well: it is never part of a brief or an idea."""
     if not isinstance(value, str):
         return None
     if '\x00' in value:
         return _l('Remove the NUL character.')
+    if CONTROL_PATTERN.search(value):
+        return _l('Remove the control characters.')
     try:
         value.encode('utf-8')
     except UnicodeEncodeError:
@@ -206,7 +227,7 @@ CLEANERS = {
 def clean_idea(raw):
     if not isinstance(raw, dict):
         raise IdeaError(_l('An idea must be an object.'))
-    return {field: CLEANERS[field](raw.get(field)) for field in FIELDS}
+    return {field: CLEANERS[field](tidy(raw.get(field))) for field in FIELDS}
 
 
 def clean_ideas(value):
