@@ -60,7 +60,9 @@ def post_dicts(posts, viewer=None):
     """post_dict for each of `posts`, with the tags, likes, authors and bot
     owners read in one query each rather than one per post. The body and the
     GIF come from post_view, so a post `viewer` may not read (a subscriber-only
-    one) shows the lock text, no GIF and no tags in every listing."""
+    one) shows the lock text in every listing, and no GIF, content warning,
+    tags, language, edit time or article: each of them says something of what
+    the post holds."""
     posts = list(posts)
     if not posts:
         return []
@@ -75,15 +77,15 @@ def post_dicts(posts, viewer=None):
         'id': post.id,
         'body': str(view.body),
         'timestamp': iso_z(post.timestamp),
-        'language': post.language,
+        'language': None if view.locked else post.language,
         'gif_url': view.gif_url,
-        'content_warning': post.content_warning,
+        'content_warning': None if view.locked else post.content_warning,
         'user_id': post.user_id,
         'username': authors[post.user_id].username,
         'tags': [] if view.locked else tags.get(post.id, []),
         'like_count': likes.get(post.id, 0),
-        'edited_at': iso_z(post.edited_at),
-        'article_id': post.article_id,
+        'edited_at': None if view.locked else iso_z(post.edited_at),
+        'article_id': None if view.locked else post.article_id,
         'bot': bot_of(authors[post.user_id], owners),
     } for post, view in zip(posts, views)]
 

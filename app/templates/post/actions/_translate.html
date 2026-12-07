@@ -1,4 +1,4 @@
-{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale %}
+{% if config['MS_TRANSLATOR_KEY'] and post.language and post.language != g.locale and not post_locked(post, current_user) %}
                 <br><br>
                 <span id="translation{{ post.id }}">
                     <a href="javascript:translate(

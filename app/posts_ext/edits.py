@@ -213,13 +213,14 @@ def edit_post(user, post, body, content_warning, now=None):
     return post
 
 
-def post_history(post):
+def post_history(post, viewer):
     """Every version of the post as PostVersion, oldest first, the version the
-    post shows now last. A post hidden for everyone or announcing an
-    unpublished article has no history to show: 404. The current version is
+    post shows now last. A post hidden for everyone, announcing an
+    unpublished article or subscriber-only and locked for `viewer` (None for an
+    anonymous one) has no history to show: 404. The current version is
     read from the database, not from `post`, so a stale instance cannot show
     the previous version twice and leave the newest out."""
-    shown = require_visible(post.id)
+    shown = require_visible(post.id, viewer)
     rows = db.session.scalars(
         sa.select(PostEdit).where(PostEdit.post_id == post.id)
         .order_by(PostEdit.version)).all()

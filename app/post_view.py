@@ -58,13 +58,14 @@ def render_post_view(post, viewer):
 
 
 def post_json(post, viewer):
-    """The JSON of `post` as `viewer` may read it."""
+    """The JSON of `post` as `viewer` may read it. A locked post has no
+    language either: it would say what the text is written in."""
     view = post_view(post, viewer)
     return {
         'id': post.id,
         'body': str(view.body),
         'timestamp': post.timestamp.replace(tzinfo=timezone.utc).isoformat(),
-        'language': post.language,
+        'language': None if view.locked else post.language,
         'gif_url': view.gif_url,
         'user_id': post.user_id,
         'username': post.author.username

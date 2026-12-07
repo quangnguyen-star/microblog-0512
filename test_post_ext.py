@@ -749,7 +749,7 @@ class EditCase(PostExtCase):
         edit_post(self.alice, stale, 'third draft', None)
         self.assertEqual(stale.body, 'third draft')
         self.assertEqual(
-            [(v.version, v.body, v.current) for v in post_history(stale)],
+            [(v.version, v.body, v.current) for v in post_history(stale, self.alice)],
             [(1, 'first draft', False), (2, 'second draft', False),
              (3, 'third draft', True)])
 
@@ -910,13 +910,13 @@ class HistoryCase(PostExtCase):
         self.assertEqual(post.body, 'draft one')
         self.assertEqual(
             [(v.version, v.body, v.content_warning, v.timestamp, v.current)
-             for v in post_history(post)],
+             for v in post_history(post, self.alice)],
             [(1, 'draft one', None, written, False),
              (2, 'draft two', 'warned', edited, True)])
 
     def test_an_unedited_post_has_one_current_version(self):
         post = self.add_post(self.alice, 'only draft', content_warning='cw')
-        [version] = post_history(post)
+        [version] = post_history(post, self.alice)
         self.assertEqual(version, PostVersion(
             1, 'only draft', 'cw', post.timestamp, True))
 
@@ -927,7 +927,7 @@ class HistoryCase(PostExtCase):
         second = written + timedelta(minutes=10)
         edit_post(self.alice, post, 'draft two', 'warned', now=first)
         edit_post(self.alice, post, 'draft three', None, now=second)
-        history = post_history(post)
+        history = post_history(post, self.alice)
         self.assertEqual(
             [(v.version, v.body, v.content_warning, v.timestamp, v.current)
              for v in history],
@@ -939,7 +939,7 @@ class HistoryCase(PostExtCase):
         post = self.add_post(self.alice, 'mine')
         other = self.add_post(self.bob, 'theirs')
         edit_post(self.bob, other, 'theirs, edited', None)
-        self.assertEqual([v.body for v in post_history(post)], ['mine'])
+        self.assertEqual([v.body for v in post_history(post, self.alice)], ['mine'])
 
     def test_a_hidden_or_removed_post_has_no_history(self):
         post = self.add_post(self.alice, 'draft one')
@@ -948,11 +948,11 @@ class HistoryCase(PostExtCase):
             post.hidden = True
             post.moderation_status = status
             db.session.commit()
-            self.assertRefused(404, NOT_FOUND, post_history, post)
+            self.assertRefused(404, NOT_FOUND, post_history, post, self.alice)
         post.hidden = False
         post.moderation_status = 'visible'
         db.session.commit()
-        self.assertEqual([v.body for v in post_history(post)],
+        self.assertEqual([v.body for v in post_history(post, self.alice)],
                          ['draft one', 'draft two'])
 
     def test_a_post_hidden_after_it_was_loaded_has_no_history(self):
@@ -961,23 +961,23 @@ class HistoryCase(PostExtCase):
         db.session.execute(
             sa.update(Post).where(Post.id == post.id).values(hidden=True)
             .execution_options(synchronize_session=False))
-        self.assertRefused(404, NOT_FOUND, post_history, post)
+        self.assertRefused(404, NOT_FOUND, post_history, post, self.alice)
 
     def test_the_companion_of_an_unpublished_article_has_no_history(self):
         article = self.add_article(self.alice, 'draft-article', 'draft')
         companion = self.add_post(self.alice, 'An article',
                                   article_id=article.id)
-        self.assertRefused(404, NOT_FOUND, post_history, companion)
+        self.assertRefused(404, NOT_FOUND, post_history, companion, self.alice)
         article.status = 'published'
         db.session.commit()
-        self.assertEqual([v.body for v in post_history(companion)],
+        self.assertEqual([v.body for v in post_history(companion, self.alice)],
                          ['An article'])
 
     def test_a_version_serializes_with_an_iso_z_timestamp(self):
         post = self.add_post(self.alice, 'draft one')
         moment = utcnow()
         edit_post(self.alice, post, 'draft two', None, now=moment)
-        first, current = [v.to_dict() for v in post_history(post)]
+        first, current = [v.to_dict() for v in post_history(post, self.alice)]
         self.assertEqual(set(first), {'version', 'body', 'content_warning',
                                       'timestamp', 'current'})
         self.assertTrue(first['timestamp'].endswith('Z'))

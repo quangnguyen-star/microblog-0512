@@ -24,22 +24,30 @@ def is_unpublished_companion():
 def has_muted_word(viewer_id):
     """A muted word is a case-insensitive substring of the body. The match
     is a replace and a length check, so a % or _ in the word is just text.
+    A subscriber-only post the viewer cannot read is never muted, by word or
+    by tag: whether it vanished from a listing would tell the viewer what it
+    says. One they can read (their own, or a tier they hold) is muted like
+    any other.
 
     Case folding is the database's lower(): on SQLite it is ASCII-only, so an
     accented capital does not match its lowercase form; on PostgreSQL it
     depends on the database locale, so the same word can match in one
     deployment and not in another."""
+    from app.creator.gating import readable_condition
     body = sa.func.lower(Post.body)
     word = sa.func.lower(MutedTerm.value)
     return sa.exists().where(
         MutedTerm.user_id == viewer_id, MutedTerm.kind == 'word',
+        readable_condition(viewer_id),
         sa.func.length(sa.func.replace(body, word, ''))
         < sa.func.length(body))
 
 
 def has_muted_tag(viewer_id):
+    from app.creator.gating import readable_condition
     return sa.exists().where(
         MutedTerm.user_id == viewer_id, MutedTerm.kind == 'tag',
+        readable_condition(viewer_id),
         PostTag.post_id == Post.id, Tag.id == PostTag.tag_id,
         sa.func.lower(Tag.name) == sa.func.lower(MutedTerm.value))
 

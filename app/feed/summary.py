@@ -92,17 +92,19 @@ def fresh_summary(tag_id):
 
 def latest_posts(tag_id):
     """The (body, username) of the latest FETCH_LIMIT posts with the tag that
-    are not hidden, for everyone, newest first, as plain values. A post with
-    a content warning is left out: a listing shows its text only behind the
-    warning, so it is not sent to Gemini either. That is three times what
-    goes into a prompt, because a post that is only a link or a handle has
-    nothing left to send (see prompt_posts)."""
+    are not hidden, for everyone, newest first, as plain values. A
+    subscriber-only post is left out, as the summary is shown to everyone. A
+    post with a content warning is left out: a listing shows its text only
+    behind the warning, so it is not sent to Gemini either. That is three
+    times what goes into a prompt, because a post that is only a link or a
+    handle has nothing left to send (see prompt_posts)."""
     return db.session.execute(
         sa.select(Post.body, User.username)
         .join(User, User.id == Post.user_id)
         .join(PostTag, PostTag.post_id == Post.id)
         .where(PostTag.tag_id == tag_id,
                *feed_filter(None, strict=True, mutes=False),
+               Post.required_tier_id.is_(None),
                sa.or_(Post.content_warning.is_(None),
                       sa.func.trim(Post.content_warning) == ''))
         .order_by(Post.timestamp.desc(), Post.id.desc())

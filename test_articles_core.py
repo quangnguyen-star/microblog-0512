@@ -17,6 +17,7 @@ from app.moderation import utcnow
 from app.moderation.decisions import decide_reports
 from app.moderation.reports import report_post
 from app.moderation.rules import AUTO_HIDE_REPORTS
+from app.search import OPEN_TIER
 from config import Config
 
 NOW = datetime(2026, 3, 10, 12, 0, 0)
@@ -1370,6 +1371,11 @@ class SearchIndexTests(ArticleCase):
                 for call in self.app.elasticsearch.index.call_args_list
                 if call.kwargs['id'] == post.id]
 
+    def document(self, body):
+        """What the index holds of a visible post by the author."""
+        return {'body': body, 'hidden': False, 'required_tier_id': OPEN_TIER,
+                'user_id': self.author.id}
+
     def test_a_lookup_failing_after_the_commit_does_not_fail_the_publish(self):
         article = self.draft()
         lookup = lookup_only_before_the_commit(service.companion_of)
@@ -1379,7 +1385,7 @@ class SearchIndexTests(ArticleCase):
         self.assertEqual(lookup.lookups, [article.id])
         self.assertEqual(article.status, 'published')
         self.assertEqual(self.indexed(self.companion(article))[-1],
-                         {'body': 'My first article', 'hidden': False})
+                         self.document('My first article'))
 
     def test_a_companion_that_cannot_be_loaded_is_logged_not_raised(self):
         class Unloadable:
@@ -1399,14 +1405,14 @@ class SearchIndexTests(ArticleCase):
         article = self.draft(title='Findable title')
         service.publish_article(self.author, article)
         self.assertEqual(self.indexed(self.companion(article))[-1],
-                         {'body': 'Findable title', 'hidden': False})
+                         self.document('Findable title'))
 
     def test_an_edited_title_replaces_the_indexed_text(self):
         article = self.in_status('published')
         post = self.companion(article)
         service.update_article(self.author, article, title='Fresh title')
         self.assertEqual(self.indexed(post)[-1],
-                         {'body': 'Fresh title', 'hidden': False})
+                         self.document('Fresh title'))
 
     def test_unpublishing_and_publishing_again_follow_the_hidden_flag(self):
         article = self.in_status('published')
@@ -1420,7 +1426,7 @@ class SearchIndexTests(ArticleCase):
         article = self.due()
         publish.articles_job(NOW)
         self.assertEqual(self.indexed(self.companion(article))[-1],
-                         {'body': 'Due article', 'hidden': False})
+                         self.document('Due article'))
 
     def test_a_deleted_articles_post_is_indexed_as_hidden(self):
         article = self.in_status('unpublished')

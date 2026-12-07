@@ -394,8 +394,10 @@ def search():
     if out_of_range:
         return out_of_range
     posts = listed_for(current_user, posts)
-    # `total` counts the hits before the viewer's filter, so a page the
-    # filter emptied would offer older posts next to "No results found".
+    # The index already left out the posts the viewer may not read, so
+    # `total` counts only what they may see; listed_for drops what is hidden
+    # or muted for them after the ranking, so a page it emptied would offer
+    # older posts next to "No results found".
     next_url = url_for('main.search', q=q, page=page + 1) \
         if posts and total > page * per_page else None
     prev_url = url_for('main.search', q=q, page=page - 1) \

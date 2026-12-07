@@ -93,7 +93,10 @@ come back shorter than the page size, and the "older" link still follows the
 total Elasticsearch reports, except that a page the filter emptied shows "No
 results found" without an "older" link (the total is the unfiltered one, so the
 link would lead on from a page that says there is nothing). Filtering inside
-Elasticsearch would need every viewer's mutes in the index.
+Elasticsearch would need every viewer's mutes in the index. The one filter that
+does run inside Elasticsearch is the one for subscriber-only posts, so that the
+total never counts a post the viewer cannot read; see
+[Subscriber-only posts](subscriber-posts.md#search).
 
 ### Subscriber-only posts
 
@@ -101,11 +104,11 @@ A post limited to a tier the viewer does not hold (`creator.gating.locked_for`)
 shows the lock text instead of its body. The tag page and `GET
 /api/tags/<name>/posts` select posts by the tag in the body, so a locked post
 in them would tell the viewer that the body carries the tag: both leave it out
-(`app.feed.listing.unlocked_for`), as search does. Like search, they filter
-after the page was cut, so a page can be shorter than the page size, and the
-page count and `_meta.total_items` count the posts before it. Every other
-listing keeps the locked post with its lock text, and `post_dicts` gives it an
-empty `tags` list.
+in the query (`tag_posts_query`, with `creator.gating.readable_by`) and again
+on the page (`app.feed.listing.unlocked_for`). Every other listing keeps the
+locked post with its lock text, and `post_dicts` gives it an empty `tags` list.
+The whole rule, and every place that applies it, is in
+[subscriber-posts.md](subscriber-posts.md).
 
 ### The post card
 

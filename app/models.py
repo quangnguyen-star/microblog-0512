@@ -21,12 +21,17 @@ from app.moderation.rules import (
     APPEAL_NOTE_MAX, AUDIT_ACTIONS, NOTICE_KINDS, REPORT_NOTE_MAX)
 from app.search import add_to_index, remove_from_index, query_index
 
+# How many rows `flask reindex-posts` writes between two reads of the table.
+REINDEX_BATCH = 500
+
 
 class SearchableMixin:
     @classmethod
-    def search(cls, expression, page, per_page, include_hidden=False):
+    def search(cls, expression, page, per_page, include_hidden=False,
+               extra_filter=None):
         ids, total = query_index(cls.__tablename__, expression, page, per_page,
-                                 cls.__searchable__, include_hidden)
+                                 cls.__searchable__, include_hidden,
+                                 extra_filter)
         if total == 0:
             return [], 0
         when = []
@@ -60,9 +65,32 @@ class SearchableMixin:
         session._changes = None
 
     @classmethod
-    def reindex(cls):
-        for obj in db.session.scalars(sa.select(cls)):
-            add_to_index(cls.__tablename__, obj)
+    def reindex(cls, batch_size=None):
+        """Rewrite the search document of every row, `batch_size` rows (by
+        default REINDEX_BATCH) at a time in id order. Returns (indexed,
+        failures): the number of documents written, and one (first id, last
+        id, error name) for each batch that stopped on an error. A failed
+        batch is left where it stopped and the next one is done, so a run
+        that met an Elasticsearch error is repeated to write what is missing:
+        a document is written under the id of its row, so a repeat is safe."""
+        batch_size = batch_size or REINDEX_BATCH
+        indexed = 0
+        failures = []
+        last_id = 0
+        while True:
+            batch = db.session.scalars(
+                sa.select(cls).where(cls.id > last_id).order_by(cls.id)
+                .limit(batch_size)).all()
+            if not batch:
+                return indexed, failures
+            last_id = batch[-1].id
+            first_id = batch[0].id
+            try:
+                for obj in batch:
+                    add_to_index(cls.__tablename__, obj)
+                    indexed += 1
+            except Exception as error:
+                failures.append((first_id, last_id, type(error).__name__))
 
 
 db.event.listen(db.session, 'before_commit', SearchableMixin.before_commit)
@@ -502,13 +530,22 @@ class Post(SearchableMixin, db.Model):
     def search(cls, expression, page, per_page, include_hidden=False,
                viewer=None):
         """The posts of one page of hits, without the ones `viewer` cannot
-        read (a subscriber-only post is never matched by its text). A page can
-        come back shorter than `per_page`; `total` still counts every hit."""
+        read: a subscriber-only post is never matched by its text, and an
+        anonymous `viewer` (None) reads only the posts open to everyone. The
+        index is always asked to leave those posts out (a document that does
+        not say whether its post is locked matches nothing), so `total`
+        counts only hits the viewer may read and the page links cannot
+        reveal a locked post. Hits are checked again against the database as
+        well, and a post that is locked all the same is dropped and taken off
+        `total`, which can leave a page shorter than `per_page`."""
         from app.creator import gating
-        posts, total = super().search(expression, page, per_page,
-                                      include_hidden)
-        return [post for post in posts
-                if not gating.locked_for(post, viewer)], total
+        posts, total = super().search(
+            expression, page, per_page, include_hidden,
+            gating.search_filter(viewer))
+        posts = list(posts)
+        readable = [post for post in posts
+                    if not gating.locked_for(post, viewer)]
+        return readable, max(0, total - (len(posts) - len(readable)))
 
     def __repr__(self):
         return '<Post {}>'.format(self.body)

@@ -35,10 +35,10 @@ def naive_utc(moment):
 def trending_scores(now):
     """{tag_id: (score, post_count)} for the posts of the 24 hours up to
     `now` that may be counted: not hidden, not stamped after `now`, not the
-    announcement of an article that is not published, and not carrying a tag
-    an admin blocked. Each post counts once for each of its tags, and the
-    less old it is the more it counts: half as much for every 6 hours of
-    age."""
+    announcement of an article that is not published, not a subscriber-only
+    post (the list is shown to everyone) and not carrying a tag an admin
+    blocked. Each post counts once for each of its tags, and the less old it
+    is the more it counts: half as much for every 6 hours of age."""
     since = now - timedelta(hours=WINDOW_HOURS)
     rows = db.session.execute(
         sa.select(PostTag.tag_id, Post.timestamp)
@@ -47,6 +47,7 @@ def trending_scores(now):
         .join(Tag, Tag.id == PostTag.tag_id)
         .where(Post.timestamp > since, Post.timestamp <= now,
                Tag.trend_blocked_at.is_(None),
+               Post.required_tier_id.is_(None),
                *feed_filter(None, strict=True, mutes=False)))
     scores = {}
     for tag_id, timestamp in rows:

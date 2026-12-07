@@ -37,6 +37,7 @@ import math
 import sqlalchemy as sa
 from app import db
 from app.feed.signals import affinity_scores, naive_utc
+from app.creator.gating import readable_by
 from app.feed.visibility import feed_filter
 from app.models import Affinity, Post, PostLike, PostTag
 
@@ -111,10 +112,13 @@ def main_factor(author_id, author_score, tag_id, tag_score, likes):
 
 def candidate_query(user, now):
     """The id, author and time of every post `user` may be shown from the last
-    week, never one of their own."""
+    week, never one of their own. A subscriber-only post they cannot read is
+    not one: its tags would weigh in the ranking and show in the line that
+    says why the post is there."""
     return sa.select(Post.id, Post.user_id, Post.timestamp).where(
         Post.timestamp >= now - timedelta(days=WINDOW_DAYS),
-        Post.user_id != user.id, *feed_filter(user, blocks=True))
+        Post.user_id != user.id, readable_by(user),
+        *feed_filter(user, blocks=True))
 
 
 def tags_of_posts(user, post_ids):

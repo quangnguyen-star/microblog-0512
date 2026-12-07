@@ -4,4 +4,4 @@
                     <img src="{{ shown.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
-                {% include 'events/_event_card.html' %}{% include 'post/body/_tags.html' %}
+                {% if not shown.locked %}{% include 'events/_event_card.html' %}{% endif %}{% include 'post/body/_tags.html' %}

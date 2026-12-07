@@ -88,7 +88,7 @@ def translate_post(user, post, lang):
     if post.user_id == user.id:
         raise PostExtError(400, _l('You cannot translate your own post.'))
     post_id, user_id = post.id, user.id
-    shown = require_visible(post_id)
+    shown = require_visible(post_id, user)
     if shown.language == lang:
         return Translation(shown.body, True)
     if not usage.reserve('translate', user_id, TRANSLATE_CAP,

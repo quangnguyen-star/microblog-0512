@@ -98,9 +98,11 @@ def has_control_characters(text):
 
 def source_filter(owner):
     """The conditions on a post an agent may read or build on: strictly
-    visible, and not by anyone who blocked the owner or whom the owner
-    blocked."""
-    return feed_filter(owner, strict=True, mutes=False, blocks=True)
+    visible, open to everyone (what an agent drafts is posted for everyone, so
+    nothing from a subscriber-only post may go into it), and not by anyone who
+    blocked the owner or whom the owner blocked."""
+    return [*feed_filter(owner, strict=True, mutes=False, blocks=True),
+            Post.required_tier_id.is_(None)]
 
 
 def blocked_mentions(owner, text):

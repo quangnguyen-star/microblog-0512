@@ -98,6 +98,10 @@ These keys have a default, so none is required in any environment. They are read
 
 A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. `docs/ai-platform.md` describes the scheduler.
 
+## After a deploy
+
+**Run `flask reindex-posts` once after the deploy that brought subscriber-only posts, and after any later deploy that changes what a post's search document holds.** It MUST run: the search keeps a post only when its document says who may read it, so until the command has run, search returns nothing for every post indexed before the deploy. It needs `ELASTICSEARCH_URL` (it exits 1 without it), prints `posts_reindexed: <count>` of the documents it actually wrote, and works in batches of 500. An Elasticsearch error stops only the batch it met: the other batches are still written, each failed batch is listed on stderr and the exit code is 1. Run it again until it exits 0; a repeat rewrites the same documents under the same ids. See [subscriber-posts.md](subscriber-posts.md).
+
 ## Seeding
 
 `SEED_TEST_USER` defaults to `1` in `compose.yaml` and in the process runtime (`fleet.conf`), because those run against throwaway databases. With `APP_ENV=production` that default is a `ConfigError`, so set `SEED_TEST_USER=0` explicitly when you start production through either of them. The cluster image does not set it, so it is already off there.

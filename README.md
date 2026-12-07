@@ -85,6 +85,7 @@ The browser needs outbound internet access. The pages load Bootstrap and moment.
 
 - `/export_posts` returns 500 without Redis and an rq worker. Set `REDIS_URL` and run `rq worker microblog-tasks`.
 - Search returns no results without Elasticsearch (`ELASTICSEARCH_URL`).
+- `flask reindex-posts` MUST run once after deploying the release that brought subscriber-only posts, and after any later change to what a post's search document holds, or search returns nothing for every post indexed before it. It prints `posts_reindexed: <count>` of the documents it actually wrote, works in batches of 500, and exits 1 listing any batch an Elasticsearch error stopped; run it again to write those (see [docs/subscriber-posts.md](docs/subscriber-posts.md)).
 - Password-reset email is never delivered without SMTP, although the page tells the user to check their email.
 - Translate shows "Error: the translation service is not configured." without `MS_TRANSLATOR_KEY`.
 - Improve with AI needs `GEMINI_API_KEY`. Without it, and whenever the Gemini call fails, `POST /ai/improve` answers 503 and the post box shows "AI help is unavailable right now".

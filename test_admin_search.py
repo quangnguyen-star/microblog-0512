@@ -3,7 +3,9 @@ from datetime import datetime, timedelta
 import unittest
 from unittest import mock
 from app import create_app, db
+from app.creator import gating
 from app.models import User, Post
+from app.search import OPEN_TIER
 from config import Config
 
 
@@ -86,14 +88,16 @@ class IndexedPayloadCase(AdminSearchCase):
     def test_new_post_is_indexed_with_hidden_false(self):
         self.app.elasticsearch = mock.Mock()
         post_id, = self.make_posts(1)
-        self.assertEqual(self.indexed(post_id),
-                         [{'body': 'post 00', 'hidden': False}])
+        self.assertEqual(self.indexed(post_id), [{
+            'body': 'post 00', 'hidden': False,
+            'required_tier_id': OPEN_TIER, 'user_id': self.author}])
 
     def test_post_created_hidden_is_indexed_with_hidden_true(self):
         self.app.elasticsearch = mock.Mock()
         post_id, = self.make_posts(1, hidden=(0,))
-        self.assertEqual(self.indexed(post_id),
-                         [{'body': 'post 00', 'hidden': True}])
+        self.assertEqual(self.indexed(post_id), [{
+            'body': 'post 00', 'hidden': True,
+            'required_tier_id': OPEN_TIER, 'user_id': self.author}])
 
     def set_hidden(self, post_id, hidden):
         with self.app.app_context():
@@ -150,8 +154,9 @@ class SearchRequestCase(AdminSearchCase):
 
     def test_admin_request_carries_no_hidden_filter(self):
         query = self.request(include_hidden=True)['query']
-        self.assertEqual(query, {'multi_match': {'query': 'post',
-                                                 'fields': ['body']}})
+        self.assertEqual(query, {'bool': {
+            'must': [{'multi_match': {'query': 'post', 'fields': ['body']}}],
+            'filter': [gating.search_filter(None)]}})
         self.assertEqual(must_not(query), [])
 
     def test_multi_match_fields_are_the_searchable_fields(self):

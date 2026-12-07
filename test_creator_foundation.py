@@ -1085,7 +1085,7 @@ class SearchTests(ModelCase):
                 mock.patch('app.creator.gating.locked_for', locked_for):
             posts, total = Post.search('post', 1, 10, viewer=self.bob)
         self.assertEqual([post.id for post in posts], [shown.id])
-        self.assertEqual(total, 2)
+        self.assertEqual(total, 1)
 
     def test_search_without_a_viewer_still_asks_the_gate(self):
         post = self.add_post(self.alice, 'a post')
