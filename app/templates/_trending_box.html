@@ -15,7 +15,7 @@
         <p class="text-body-secondary mb-2" data-testid="trending-box-empty">{{ _('No tag is trending right now.') }}</p>
         {% endif %}
         {% if box.computed_at %}
-        <p class="small text-body-secondary mb-2" data-testid="trending-box-computed-at">{{ _('Computed') }} {{ moment(box.computed_at).fromNow() }}</p>
+        <p class="small text-body-secondary mb-2" data-testid="trending-box-computed-at">{{ _('Computed %(when)s', when=moment(box.computed_at).fromNow()) }}</p>
         {% endif %}
         <a href="{{ url_for('main.trending') }}" data-testid="trending-box-all">{{ _('See the full list') }}</a>
     </div>

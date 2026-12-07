@@ -1,0 +1,173 @@
+# Brands, campaigns and the creator marketplace (M0N-131)
+
+A user applies to run campaigns as a brand and an admin approves them; an
+approved brand tops up a balance, writes campaigns and launches them, which
+reserves the budget; a creator opts in to the marketplace with a rate and
+topics. Code: `app/sponsor/` (`brands.py`, `budget.py`, `campaigns.py`,
+`market.py`, `topics.py`, `text.py`, `rules.py`) and `app/api/sponsor_brand.py`.
+Tests: `test_sponsor_campaigns.py`. Offers, pacing, settlement and the
+sponsored-post review are other cards and have their own files in the package.
+
+Money is integer cents everywhere. Nothing in the package commits: the API
+views do, so a service call and the money it moves stand or fall together.
+Every route needs the bearer token (401 without), the brand routes need an
+admin-approved brand (403 otherwise) and the admin routes an admin (403).
+Every error is `{"error": "<status text>", "message": "..."}`. An id that is
+zero, negative or beyond the database range is a 404, like one that does not
+exist, and so is another brand's campaign.
+
+## Routes
+
+| Route | Who | Answer |
+| --- | --- | --- |
+| `POST /api/brand/apply` `{brand_name}` | any user | 200 brand |
+| `POST /api/admin/brands/<id>/approve`, `.../reject` | admin | 200 brand |
+| `GET /api/brand` | any user | 200 brand and `balance_cents` |
+| `POST /api/brand/topup` `{amount_cents, card_token}` | brand | 201 `{amount_cents, balance_cents}` |
+| `GET`, `PUT /api/me/marketplace` `{enabled, rate_cents, topics}` | creator | 200 marketplace profile |
+| `GET`, `PUT /api/me/topics` `{topics}` | any user | 200 `{topics, available}` |
+| `GET /api/brand/creators?topic=...` | brand | 200 page of creators |
+| `GET /api/brand/campaigns?status=...` | brand | 200 page of campaigns, newest first |
+| `POST /api/brand/campaigns` | brand | 201 campaign, `Location` header |
+| `GET`, `PUT`, `DELETE /api/brand/campaigns/<id>` | brand | 200 campaign, 200 campaign, 204 |
+| `POST /api/brand/campaigns/<id>/launch`, `pause`, `resume`, `cancel` | brand | 200 campaign |
+
+- A **brand** is `{id, username, brand_status, brand_name}`; `brand_status` is
+  `none`, `pending`, `approved` or `rejected`. A user who is `none` or
+  `rejected` may apply; a `pending` or `approved` one gets a 409, and only a
+  `pending` application can be approved or rejected (409 naming the status
+  otherwise).
+- A **marketplace profile** is `{enabled, rate_cents, topics}`. A field a PUT
+  leaves out keeps its value, opting in needs a rate, and a refused save
+  changes nothing. A creator who is also the brand looking is not listed to
+  themselves.
+- A **creator** in the listing is `{id, username, rate_cents, topics}`, by
+  username. `topic` may repeat or be comma-separated and matches a creator who
+  carries any of them. A creator who blocked the brand, and one the brand
+  blocked, are not listed. Pages take `page` and `per_page` (at most 100) and
+  answer `{items, _meta, _links}` like every list in the API.
+- A **campaign** is `{id, name, brief, topics, required_words, status,
+  budget_cents, daily_cap_cents, starts_on, ends_on, reserved_cents,
+  spent_cents, settled_cents, returned_cents, launched_at, paused_at,
+  cancelled_at, completed_at, created_at}`. A PUT is applied to the draft as a
+  whole: a field it leaves out keeps its value and the limits are checked on
+  the result, so an edit cannot leave the daily cap above a lowered budget.
+
+## Limits
+
+Every limit is a 400 and writes nothing.
+
+| Field | Limit |
+| --- | --- |
+| brand name | 1 to 80 characters |
+| creator rate | 1,000 to 500,000 cents (10 to 5,000 USD), a whole number |
+| creator topics | at most 5, from the fixed list of 20 in `rules.TOPICS` |
+| campaign name | 1 to 80 characters; left out on create it is `Untitled campaign`, and `null` is a 400 |
+| brief | 1 to 2,000 characters |
+| topics | at most 5 from the list |
+| required words | at most 10 different words (a word once, whatever its case) of 1 to 40 characters |
+| total budget | 10,000 to 5,000,000 cents (100 to 50,000 USD) |
+| daily cap | above 0 and no more than the budget |
+| dates | `YYYY-MM-DD`, the end not before the start, at most 60 days apart, and the end not in the past |
+| top-up | 100 to 5,000,000 cents, a whole number |
+| list in a request | a topic or word list of more than 50 items (repeats counted) is refused before it is cleaned |
+
+The end date is checked on create, on an edit that names it, and again on
+launch (a draft that waited past its end date cannot be launched).
+
+Text (names, briefs, words) goes through `text.clean_text`: it is stripped, and
+anything that does not encode to UTF-8 (a lone surrogate), a control character
+(category Cc, a NUL included) or a bidirectional override or isolate is a 400.
+Only a brief keeps a newline (`\n`) and a tab; a carriage return is refused,
+so send `\n`.
+
+## The state table
+
+A move the table does not allow is a 409 whose message names the current state
+("This campaign is paused and cannot be launched.") and nothing changes.
+
+| Action | From | To |
+| --- | --- | --- |
+| `launch` | draft | running |
+| `pause` | running | paused |
+| `resume` | paused | running |
+| `cancel` | draft, running, paused | cancelled |
+| complete (the pacing job; no route) | running, paused | completed |
+| `PUT` (edit) | draft | draft |
+| `DELETE` | draft | gone |
+
+A draft holds no money, so cancelling or deleting one returns nothing; a
+draft that was cancelled stays as a cancelled row, a deleted one is gone (its
+audit row stays). A campaign that was launched can no longer be edited or
+deleted (409). Every move locks the campaign row first and the ledger accounts
+after, so two moves of one campaign are taken one after the other.
+
+## Budget
+
+A brand's money is its ledger account `user:<id>` (see `docs/payments.md`).
+
+- **Top-up** charges the brand's own card (`cards.card_for`, 404 for any other)
+  through the test-mode provider and posts external -T, brand +T. A declined
+  charge is a 402 and writes nothing.
+- **Launch** reserves the whole budget once: brand -B, campaign +B, under the
+  group key `campaign:<id>:launch`. `reserve` locks `campaign:<id>` and
+  `user:<brand>` together with `ledger.lock_accounts`, in sorted order, before
+  it reads the balance, which is the order `post_campaign_launch` takes them
+  in. A balance that is short is a 409 that says by how much, and the campaign
+  stays a draft.
+- **Ending** (cancel, or complete by the pacing job) withdraws the offers still
+  open (`sent`, `accepted`, `submitted`, `in_review`, `changes_requested`
+  become `cancelled`) and returns what the campaign does not owe: campaign -U,
+  brand +U, group key `campaign:<id>:return`, once.
+
+What the campaign owes creators is not returned. `remaining = reserved -
+settled - committed offers - view spend`, and the ledger already holds
+`reserved - settled - view spend` in `campaign:<id>`, so on ending
+
+    U = max(balance(campaign:<id>) - committed, 0)
+    committed = SUM(rate_cents) of the offers in (approved, posted)
+                with settled_at IS NULL
+
+The committed amount stays in `campaign:<id>` for the settlement card to pay
+the creators. Money that card releases later (an approved offer that is never
+settled) is its own posting under its own key: `campaign:<id>:return` is
+written once, and writing it again with another amount is a 409 `key_in_use`.
+
+### The top-up key
+
+A top-up must carry an idempotency key: the `Idempotency-Key` header, or an
+`idempotency_key` in the body when there is no header. Without one, or with a
+blank one, one longer than 48 characters, or one with a character other than a
+letter, a digit or `._:-` (a NUL included), it is a 400 and nothing is charged.
+The same key with the same amount and card charges once and answers the same
+way, and writes one `brand_topup` audit row (only the request that posted the
+charge writes it, so two requests of one key at the same moment still leave
+one). A client that wants a second identical top-up sends a new key; a key
+reused for another amount or card is a 409.
+
+### Cross-card note: a top-up is not an earning
+
+A top-up credits `user:<id>`, the same account a creator's earnings and
+payouts use (a creator can also be an approved brand: one user, one account).
+The balance of that account is therefore not a creator's earnings. The payout
+availability check (S4, M0N-130) must count only `earning`-type rows (with the
+`fee` rows that net them, as the 7-day figure does), never a top-up, or a
+brand's own money could be paid out as earnings.
+
+## Notices and audit actions
+
+| Notice kind | When | Link |
+| --- | --- | --- |
+| `brand_approved`, `brand_rejected` | an admin decides the application | `/brand` |
+| `brand_campaign_ended` | a campaign is cancelled or completed | `/brand` |
+
+`/brand` is the brand dashboard, which is still the 501 page; the link stays so
+that it works the day the page does.
+
+| Audit action | Actor | Detail |
+| --- | --- | --- |
+| `brand_applied` | the user | `brand_name` |
+| `brand_approved`, `brand_rejected` | the admin | `brand_name` |
+| `brand_topup` | the brand | `amount_cents` |
+| `brand_campaign_launched` | the brand | `budget_cents` |
+| `brand_campaign_ended` | the brand for a cancel or a delete, none for a completion by the pacing job | `outcome` (`cancelled`, `completed` or `deleted`), `returned_cents` |

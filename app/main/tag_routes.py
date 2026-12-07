@@ -5,11 +5,12 @@ from flask import abort, current_app, flash, redirect, render_template, \
 from flask_babel import _
 from flask_login import current_user, login_required
 import sqlalchemy as sa
-from app import db
+from app import db, usage
 from app.feed import FeedError
 from app.feed import mutes as feed_mutes
 from app.feed import tags as feed_tags
 from app.feed.linkify import linkify_tags, tag_mentions
+from app.feed.listing import unlocked_for
 from app.feed.serialize import iso_z
 from app.feed.summary import get_summary
 from app.feed.timelines import tag_posts_query
@@ -18,11 +19,17 @@ from app.main import bp
 from app.main.forms import EmptyForm
 from app.main.routes import admin_required, bookmarked_ids_of, safe_next_url
 from app.models import MutedTerm, Tag, User, UserMute
+from app.moderation import utcnow
 from app.pagination import last_page_redirect, requested_page
 
 # Tag ids beyond the database integer range cannot match a row, and sqlite
 # raises on them instead of answering with no rows.
 MAX_TAG_ID = 2 ** 63 - 1
+
+# Each summary request can spend the shared hourly Gemini budget and hold a
+# thread for up to 65 seconds, so a user gets a few an hour.
+SUMMARY_SCOPE = 'tag_summary_user'
+SUMMARY_PER_HOUR = 20
 
 
 def trending_box():
@@ -31,6 +38,18 @@ def trending_box():
     show the box read the list."""
     entries, computed_at = trending_for(current_user)
     return {'entries': entries, 'computed_at': computed_at}
+
+
+def holds_mutes():
+    """Whether the signed-in user muted any word, tag or person."""
+    return feed_mutes.held_count(current_user) > 0 or bool(db.session.scalar(
+        sa.select(sa.exists().where(UserMute.user_id == current_user.id))))
+
+
+def seconds_to_next_hour():
+    """How long until the usage window of an hour rolls over (UTC)."""
+    now = utcnow()
+    return 3600 - (now.minute * 60 + now.second)
 
 
 def mute_settings():
@@ -118,16 +137,19 @@ def tag_page(name):
         if posts.has_next else None
     prev_url = url_for('main.tag_page', name=name, page=posts.prev_num) \
         if posts.has_prev else None
+    shown = unlocked_for(current_user, posts.items)
     tag = feed_tags.stored_tag(name)
     following = tag is not None \
         and feed_tags.is_following_tag(current_user, tag)
     muted = feed_mutes.find_term(current_user, 'tag', name) is not None
     return render_template('tag.html', title='#' + name, name=name,
                            following=following, muted=muted,
-                           posts=posts.items, next_url=next_url,
+                           holds_mutes=not shown and holds_mutes(),
+                           filtered=len(shown) < len(posts.items),
+                           posts=shown, next_url=next_url,
                            prev_url=prev_url,
                            summary_url=url_for('main.tag_summary', name=name),
-                           bookmarked_ids=bookmarked_ids_of(posts.items))
+                           bookmarked_ids=bookmarked_ids_of(shown))
 
 
 @bp.route('/tag/<name>/summary')
@@ -135,9 +157,14 @@ def tag_page(name):
 def tag_summary(name):
     """The AI summary of a tag as JSON, fetched by the tag page after it has
     loaded, because making one takes 30 to 50 seconds. `text` is null when
-    there is none: no key, a failed call, or too little to summarise."""
+    there is none: no key, a failed call, or too little to summarise. A user
+    gets SUMMARY_PER_HOUR requests an hour; past that the answer is
+    {text: null, retry_after: seconds}."""
     name = tag_name_or_404(name)
     try:
+        if not usage.reserve(SUMMARY_SCOPE, current_user.id,
+                             SUMMARY_PER_HOUR, 'hour'):
+            return {'text': None, 'retry_after': seconds_to_next_hour()}
         summary = get_summary(name)
     except Exception:
         db.session.rollback()

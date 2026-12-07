@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+    <body>
+        <p>Dear {{ user.username }},</p>
+        <p>Here is what you may have missed on Microblog this week.</p>
+        {% if summary %}
+        <p>{{ summary }}</p>
+        {% endif %}
+        {% for item in items %}
+        <p>
+            <strong>{{ item.username }}</strong><br>
+            {{ item.text }}<br>
+            <a href="{{ item.url }}">Read the post</a>
+        </p>
+        {% endfor %}
+        <p><a href="{{ more_url }}">See more in your For you feed</a></p>
+        <p>
+            <a href="{{ settings_url }}">Change your digest settings</a>
+            or <a href="{{ unsubscribe_url }}">unsubscribe</a>.
+        </p>
+        <img src="{{ pixel_url }}" width="1" height="1" alt="">
+    </body>
+</html>

@@ -1,6 +1,7 @@
 """Filtering a page of posts that was ranked outside the database."""
 import sqlalchemy as sa
 from app import db
+from app.creator import gating
 from app.feed.visibility import feed_filter
 from app.models import Post
 
@@ -19,3 +20,12 @@ def listed_for(viewer, posts):
         Post.id.in_([post.id for post in posts]),
         *feed_filter(viewer, strict=False))))
     return [post for post in posts if post.id in shown]
+
+
+def unlocked_for(viewer, posts):
+    """The posts of `posts` that `viewer` may read, in the order they came in:
+    a subscriber-only post the viewer cannot read (creator.gating.locked_for)
+    is left out. A listing that selects posts by their text, as a tag listing
+    does, would otherwise show the lock text of a post and so tell which tag
+    its body carries. A page can come back shorter than the page size."""
+    return [post for post in posts if not gating.locked_for(post, viewer)]

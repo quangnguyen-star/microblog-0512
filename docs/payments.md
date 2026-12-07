@@ -185,6 +185,19 @@ order.
   aborts one of the two with a deadlock. The rule for any caller that checks
   before it posts is to lock every account its posting takes, in sorted order,
   before the check.
+- **A top-up is not an earning.** A brand's top-up credits `user:<id>`, the same
+  account a creator's earnings and payouts use, and one user can be both an
+  approved brand and a creator. The balance of that account is therefore not a
+  creator's earnings: a payout availability check must count only `earning`
+  rows (with the `fee` rows that net them, as the 7-day figure does), never a
+  `topup` row, or a brand could pay its own top-up out as earnings. The
+  sponsor card posts a top-up (`budget.topup`, see `docs/sponsor.md`), the
+  payout card (S4, M0N-130) reads the earnings.
+- **A campaign launch locks the two accounts it posts to together.**
+  `budget.reserve` calls `ledger.lock_accounts({campaign_account(id),
+  user_account(brand_id)})` before it reads the brand's balance, so the
+  balance check and `post_campaign_launch` hold the same two locks in the same
+  sorted order.
 - **Amounts are bounded technically, not by the business.** `MAX_CENTS` is
   10**12 cents, the room the 64-bit columns leave, enforced by `check_cents` so
   nothing can overflow. A tip or a top-up that a person types must be capped
