@@ -2270,7 +2270,7 @@ class RetryAfterTests(ReportCase):
     def test_the_api_answers_it_as_a_retry_after_header(self):
         error = self.refusal()
         self.assertIsInstance(error, RetryableError)
-        with self.app.test_request_context('/api/practice/quota'):
+        with self.app.test_request_context('/api/rooms'):
             response = self.app.make_response(
                 self.app.handle_user_exception(error))
         self.assertEqual(response.status_code, 429)
@@ -2281,7 +2281,7 @@ class RetryAfterTests(ReportCase):
     def test_a_refusal_that_has_nothing_to_wait_for_sends_no_header(self):
         error = PracticeError(404, 'Gone.')
         self.assertIsNone(error.retry_after)
-        with self.app.test_request_context('/api/practice/quota'):
+        with self.app.test_request_context('/api/rooms'):
             response = self.app.make_response(
                 self.app.handle_user_exception(error))
         self.assertEqual(response.status_code, 404)

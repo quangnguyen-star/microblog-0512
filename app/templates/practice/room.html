@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.practice') }}">&larr; {{ _('Practice') }}</a></p>
+    <h1 class="text-break" data-testid="room-title">{{ room.role }}</h1>
+    <p class="text-body-secondary" data-testid="room-meta">{{ level_label }} &middot; {{ language_name }} &middot; {{ _('%(n)d questions', n=total) }}</p>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="answer-error">{{ error }}</div>
+    {% endif %}
+
+    {% if not is_open %}
+    <div class="alert alert-warning" role="status" data-testid="room-closed">{{ closed_message }}</div>
+    <a class="btn btn-primary" href="{{ url_for('main.new_practice_room') }}" data-testid="room-start-new">{{ _('Start a new room') }}</a>
+    {% elif question %}
+    <section data-testid="question-{{ question.number }}">
+        <p class="mb-1">
+            <span class="text-body-secondary" data-testid="question-progress">{{ _('Question %(n)d of %(total)d', n=question.question_index, total=total) }} &middot; {{ skill_label }}</span>
+            {% if question.follow_up %}<span class="badge text-bg-info ms-2" data-testid="question-follow-up">{{ _('Follow-up') }}</span>{% endif %}
+            {% if question.quick %}<span class="badge text-bg-warning ms-2" data-testid="question-quick">{{ _('Quick question') }}</span>{% endif %}
+        </p>
+        {% if question.quick and seconds_left is not none %}
+        <p class="fw-bold" role="timer" data-countdown data-seconds-left="{{ seconds_left }}" data-expired-text="{{ _('Time is up. Send what you have.') }}" data-testid="question-countdown">{{ _('Time left: %(n)d seconds', n=seconds_left) }}</p>
+        {% endif %}
+        <p class="fs-5 text-break" data-testid="question-text">{{ question.text }}</p>
+        <form method="post" action="{{ url_for('main.practice_answer', room_id=room.id) }}" novalidate data-submit-once data-working="practice-working" data-testid="answer-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <input type="hidden" name="number" value="{{ question.number }}">
+            <div class="mb-3">
+                <label class="form-label" for="answer-text">{{ _('Your answer') }}</label>
+                <textarea class="form-control" id="answer-text" name="text" rows="6" maxlength="{{ answer_max }}" data-testid="answer-text">{{ text }}</textarea>
+                <div class="form-text">{{ _('Up to %(n)d characters.', n=answer_max) }}</div>
+            </div>
+            <button type="submit" class="btn btn-primary" data-testid="answer-submit">{{ _('Send answer') }}</button>
+        </form>
+        <div id="practice-working" class="alert alert-info mt-3" role="status" hidden data-testid="room-working">{{ _('The interviewer is reading your answer. This can take up to a minute, so please keep this page open.') }}</div>
+    </section>
+    {% else %}
+    <div class="alert alert-info" role="status" data-reload-after="{{ reload_seconds }}" data-reload-cap="{{ reload_cap }}" data-stalled-text="{{ _('Still working. Reload this page later to see the next question.') }}" data-testid="room-working">{{ _('The interviewer is preparing the next question. This page looks again every few seconds.') }}</div>
+    <p><a href="{{ url_for('main.practice_room', room_id=room.id) }}" data-testid="room-check-again">{{ _('Check now') }}</a></p>
+    {% endif %}
+
+    {% if is_open %}
+    <hr>
+    <div class="d-flex flex-wrap align-items-center gap-3">
+        {% if can_finish %}
+        <form method="post" action="{{ url_for('main.practice_finish', room_id=room.id) }}" data-submit-once data-testid="finish-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary" data-testid="room-finish">{{ _('Finish and get my report') }}</button>
+        </form>
+        {% endif %}
+        <a href="{{ url_for('main.practice') }}" data-testid="room-pause">{{ _('Pause and come back later') }}</a>
+    </div>
+    <p class="text-body-secondary small mt-2">{{ _('To pause, leave this page. Open the room again from the Practice page within %(minutes)d minutes of your last answer to carry on where you stopped. After that the room is abandoned.', minutes=idle_minutes) }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='practice.js') }}" defer></script>
+{% endblock %}

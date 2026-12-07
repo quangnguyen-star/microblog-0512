@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.practice') }}">&larr; {{ _('Practice') }}</a></p>
+    <h1>{{ _('New practice room') }}</h1>
+    <p class="text-body-secondary">{{ _('The interviewer asks one question at a time. A quick question gives you 60 seconds. A room counts toward your monthly quota once you start it, and you can leave it and come back within 30 minutes.') }}</p>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="room-form-error">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.new_practice_room') }}" novalidate data-submit-once data-working="practice-working" data-testid="room-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="room-role">{{ _('Role you are practising for') }}</label>
+            <input class="form-control" type="text" id="room-role" name="role" maxlength="{{ role_max }}" value="{{ values.role }}" data-testid="room-role">
+            <div class="form-text">{{ _('For example, Data analyst or Support lead. At most %(n)d characters.', n=role_max) }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="room-level">{{ _('Level') }}</label>
+            <select class="form-select" id="room-level" name="level" data-testid="room-level">
+                {% for level, label in levels %}
+                <option value="{{ level }}"{% if values.level == level %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <fieldset class="mb-3" data-testid="room-skills">
+            <legend class="form-label fs-6">{{ _('Skills to practise') }}</legend>
+            <div class="row g-2">
+                {% for key, label in skills %}
+                <div class="col-12 col-sm-6 col-md-4">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="room-skill-{{ key }}" name="skills" value="{{ key }}"{% if key in values.skills %} checked{% endif %} data-testid="room-skill-{{ key }}">
+                        <label class="form-check-label" for="room-skill-{{ key }}">{{ label }}</label>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="form-text">{{ _('Choose %(min)d to %(max)d skills. A room cannot hold more skills than it has questions, so 6 skills need 10 questions.', min=min_skills, max=max_skills) }}</div>
+        </fieldset>
+        <div class="mb-3">
+            <label class="form-label" for="room-language">{{ _('Language') }}</label>
+            <select class="form-select" id="room-language" name="language" data-testid="room-language">
+                {% for code, name in languages %}
+                <option value="{{ code }}"{% if values.language == code %} selected{% endif %}>{{ name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <fieldset class="mb-3" data-testid="room-length">
+            <legend class="form-label fs-6">{{ _('Number of questions') }}</legend>
+            {% for count in lengths %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" id="room-length-{{ count }}" name="length" value="{{ count }}"{% if values.length|string == count|string %} checked{% endif %} data-testid="room-length-{{ count }}">
+                <label class="form-check-label" for="room-length-{{ count }}">{{ count }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="btn btn-primary" data-testid="room-form-submit">{{ _('Start the interview') }}</button>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.practice') }}">{{ _('Cancel') }}</a>
+    </form>
+    <div id="practice-working" class="alert alert-info mt-3" role="status" hidden data-testid="room-form-working">{{ _('The interviewer is getting ready. This can take up to a minute, so please keep this page open.') }}</div>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='practice.js') }}" defer></script>
+{% endblock %}

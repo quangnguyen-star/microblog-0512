@@ -101,10 +101,9 @@ PART_ERRORS = (
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'))
 WEB_STUBS = (
-    ('get', '/post/1/edit'), ('get', '/practice'))
+    ('get', '/post/1/edit'),)
 API_STUBS = (
-    ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
-    ('get', '/api/rooms'), ('get', '/api/practice/quota'))
+    ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'))
 
 # post/actions/_like.html belongs to the likes card, so the legacy side includes
 # it where the split side does and the comparison still guards the rest.

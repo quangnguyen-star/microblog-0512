@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Practice interviews') }}</h1>
+    <p class="text-body-secondary">{{ _('Rehearse a job interview with an AI interviewer. You choose the role, the level and the skills; it asks one question at a time and scores your answers in a report you can share.') }}</p>
+
+    <section class="card card-body mb-4" data-testid="practice-quota">
+        <h2 class="h5">{{ _('This month') }}</h2>
+        <p class="mb-1">{{ _('Rooms left this month:') }} <strong data-testid="quota-remaining">{{ quota.remaining }}</strong> {{ _('of') }} <span data-testid="quota-limit">{{ quota.limit }}</span></p>
+        <p class="text-body-secondary small mb-3">{{ _('Your quota starts again on %(date)s (UTC).', date=resets_on) }}</p>
+        {% if quota.remaining == 0 %}
+        <p class="mb-3" id="quota-used-up" role="status" data-testid="quota-used-up">{{ _('You have used all your practice rooms for this month.') }}</p>
+        {% endif %}
+        <div>
+            {% if quota.remaining == 0 %}
+            <button type="button" class="btn btn-primary" disabled aria-describedby="quota-used-up" data-testid="practice-new">{{ _('Start a practice room') }}</button>
+            {% else %}
+            <a class="btn btn-primary" href="{{ url_for('main.new_practice_room') }}" data-testid="practice-new">{{ _('Start a practice room') }}</a>
+            {% endif %}
+        </div>
+    </section>
+
+    <h2 class="h4">{{ _('Your scores over time') }}</h2>
+    {% if scores %}
+    <table class="table table-sm align-middle" data-testid="practice-scores">
+        <thead>
+            <tr>
+                <th scope="col">{{ _('Skill') }}</th>
+                <th scope="col">{{ _('Latest') }}</th>
+                <th scope="col">{{ _('Scores, oldest first') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for entry in scores %}
+            <tr data-testid="skill-{{ entry.skill }}">
+                <th scope="row">{{ entry.label }}</th>
+                <td data-testid="skill-latest-{{ entry.skill }}">{{ entry.latest }}/5</td>
+                <td>
+                    <ul class="list-inline mb-0">
+                        {% for point in entry.points %}
+                        <li class="list-inline-item"><span class="badge text-bg-secondary" data-testid="skill-point-{{ entry.skill }}-{{ point.room_id }}"{% if point.at %} title="{{ point.at.strftime('%Y-%m-%d') }}"{% endif %}>{{ point.score }}</span></li>
+                        {% endfor %}
+                    </ul>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p data-testid="scores-empty">{{ _('No scored rooms yet. Finish a room and its scores will show here, skill by skill.') }}</p>
+    {% endif %}
+
+    <h2 class="h4 mt-4">{{ _('Your rooms') }}</h2>
+    {% if rooms %}
+    <div class="table-responsive">
+        <table class="table align-middle" data-testid="practice-rooms">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Role') }}</th>
+                    <th scope="col">{{ _('Level') }}</th>
+                    <th scope="col">{{ _('Questions') }}</th>
+                    <th scope="col">{{ _('Opened') }}</th>
+                    <th scope="col">{{ _('Status') }}</th>
+                    <th scope="col">{{ _('Score') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Open') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for room in rooms %}
+                <tr data-testid="room-{{ room.id }}">
+                    <th scope="row" class="text-break" data-testid="room-role-{{ room.id }}">{{ room.role }}</th>
+                    <td>{{ room.level_label }}</td>
+                    <td>{{ room.length }} ({{ room.language_name }})</td>
+                    <td>{{ moment(room.created).format('ll') }}</td>
+                    <td data-testid="room-status-{{ room.id }}">{{ room.report_label or room.status_label }}</td>
+                    <td data-testid="room-overall-{{ room.id }}">{% if room.overall is not none %}{{ room.overall }}/5{% endif %}</td>
+                    <td>
+                        {% if room.status in ('created', 'in_progress') %}
+                        <a class="btn btn-sm btn-primary" href="{{ url_for('main.practice_room', room_id=room.id) }}" aria-label="{{ _('Resume: %(role)s, opened %(date)s', role=room.role, date=room.created.strftime('%Y-%m-%d')) }}" data-testid="room-link-{{ room.id }}">{{ _('Resume') }}</a>
+                        {% elif room.status == 'completed' %}
+                        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.practice_report', room_id=room.id) }}" aria-label="{{ _('View report: %(role)s, opened %(date)s', role=room.role, date=room.created.strftime('%Y-%m-%d')) }}" data-testid="room-link-{{ room.id }}">{{ _('View report') }}</a>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p class="text-body-secondary small">{{ _('An open room can be paused: leave it and come back within %(minutes)d minutes of your last answer, or it is abandoned.', minutes=idle_minutes) }}</p>
+    {% else %}
+    <p data-testid="rooms-empty">{{ _('You have not opened a practice room yet. Start one to rehearse an interview.') }}</p>
+    {% endif %}
+
+    {% if current_user.is_admin %}
+    <p class="mt-4"><a href="{{ url_for('main.admin_practice') }}" data-testid="practice-admin-link">{{ _('Practice administration') }}</a></p>
+    {% endif %}
+{% endblock %}
