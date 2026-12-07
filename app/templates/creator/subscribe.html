@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Subscribe to %(name)s', name=creator.username) }}</h1>
+    <p><a href="{{ url_for('main.user', username=creator.username) }}" data-testid="subscribe-profile-link">{{ _('Back to the profile of %(name)s', name=creator.username) }}</a></p>
+    {% if own_page %}
+    <p data-testid="subscribe-own-page">{{ _('This is your own page. You set up your tiers in Creator mode.') }}</p>
+    <p><a href="{{ url_for('main.creator') }}">{{ _('Go to Creator mode') }}</a></p>
+    {% elif not choices %}
+    <p data-testid="subscribe-empty">{{ _('%(name)s has no subscription tiers yet.', name=creator.username) }}</p>
+    {% elif live_id %}
+    <p data-testid="subscribe-already">{{ _('You are already subscribed to %(name)s.', name=creator.username) }}</p>
+    <p><a href="{{ url_for('main.my_subscriptions') }}#subscription-{{ live_id }}" data-testid="subscribe-manage-link">{{ _('Manage your subscription') }}</a></p>
+    {% else %}
+    <form method="post" action="{{ url_for('main.create_subscription', username=creator.username) }}" data-submit-once data-testid="subscribe-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <fieldset class="mb-3">
+            <legend class="fs-5">{{ _('Choose a tier') }}</legend>
+            {% for choice in choices %}
+            {% set tier = choice.tier %}
+            <div class="form-check mb-2" data-testid="subscribe-tier-{{ tier.id }}">
+                <input class="form-check-input" type="radio" name="tier_id" id="subscribe-tier-input-{{ tier.id }}" value="{{ tier.id }}"{{ ' checked' if tier.id == selected_id }}>
+                <input type="hidden" name="price_{{ tier.id }}" value="{{ choice.price_cents }}">
+                <label class="form-check-label" for="subscribe-tier-input-{{ tier.id }}">
+                    <strong>{{ tier.name }}</strong>
+                    <span data-testid="subscribe-price-{{ tier.id }}">{{ _('%(price)s a month', price=choice.price_cents|money) }}</span>
+                </label>
+                {% if tier.description %}<div class="small text-muted">{{ tier.description }}</div>{% endif %}
+                {% if choice.perks %}
+                <ul class="small text-muted mb-0">
+                    {% for perk in choice.perks %}<li>{{ perk }}</li>{% endfor %}
+                </ul>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </fieldset>
+        {% with scope='subscribe' %}{% include 'creator/_card_fields.html' %}{% endwith %}
+        <button type="submit" class="btn btn-primary" data-testid="subscribe-submit">{{ _('Subscribe') }}</button>
+        <p class="small text-muted mt-2">{{ _('You are charged now and again every 30 days until you cancel. You can cancel any time from your subscriptions.') }}</p>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+    {% endif %}
+{% endblock %}

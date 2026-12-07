@@ -1,0 +1,48 @@
+{#- One tier's form: a tier to edit, or `tier` of none for a new one. `key` is the tier's id or "new", and keeps the ids and the test ids of the forms on a page apart. `perks` holds the perks the tier has and `form_price` the price the form starts with. -#}
+<form method="post" action="{{ url_for('main.update_tier', tier_id=tier.id) if tier else url_for('main.create_tier') }}" data-tier-form data-submit-once data-help-url="{{ tier_help_url }}" data-csrf-token="{{ tier_help_csrf }}" data-unavailable="{{ _('Writing help unavailable') }}" data-testid="tier-form-{{ key }}">
+    {{ form.csrf_token(id=False) if form.csrf_token }}
+    <div class="mb-3">
+        <label class="form-label" for="tier-name-{{ key }}">{{ _('Tier name') }}</label>
+        <input type="text" class="form-control" id="tier-name-{{ key }}" name="name" maxlength="30" value="{{ tier.name if tier else '' }}" required data-testid="tier-name-{{ key }}">
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="tier-price-{{ key }}">{{ _('Price a month, in whole dollars (1 to 100)') }}</label>
+        <input type="number" class="form-control" id="tier-price-{{ key }}" name="price" min="1" max="100" step="1" value="{{ form_price if tier else '' }}" required data-testid="tier-price-{{ key }}">
+        {%- if tier and tier.pending_price_cents is not none %}
+        <div class="form-text" data-testid="tier-pending-{{ tier.id }}">{{ _("The price is %(current)s now. It changes to %(pending)s from each subscriber's next renewal.", current=tier.price_cents|money, pending=tier.pending_price_cents|money) }}</div>
+        {%- endif %}
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="tier-description-{{ key }}">{{ _('Description') }}</label>
+        <textarea class="form-control" id="tier-description-{{ key }}" name="description" rows="3" maxlength="500" data-testid="tier-description-{{ key }}">{{ tier.description if tier and tier.description else '' }}</textarea>
+    </div>
+    <fieldset class="mb-3">
+        <legend class="fs-6">{{ _('Perks') }}</legend>
+        {%- for perk, label in perk_labels.items() %}
+        <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="tier-perk-{{ perk }}-{{ key }}" name="perks" value="{{ perk }}"{{ ' checked' if perk in perks }} data-testid="tier-perk-{{ perk }}-{{ key }}">
+            <label class="form-check-label" for="tier-perk-{{ perk }}-{{ key }}">{{ label }}</label>
+        </div>
+        {%- endfor %}
+    </fieldset>
+    <div class="mb-3">
+        <label class="form-label" for="tier-notes-{{ key }}">{{ _('Notes for the writing help (optional, one per line)') }}</label>
+        <textarea class="form-control" id="tier-notes-{{ key }}" rows="2" data-tier-notes data-testid="tier-notes-{{ key }}"></textarea>
+        <div class="mt-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-tier-help aria-label="{{ _('Help me write the name and description of %(tier)s', tier=tier.name) if tier else _('Help me write the name and description of the new tier') }}" data-testid="tier-help-{{ key }}">{{ _('Help me write') }}</button>
+            <span class="ms-2 text-muted" role="status" data-tier-help-status hidden>
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                {{ _('Thinking...') }}
+            </span>
+        </div>
+        <div class="mt-2 text-danger small" role="alert" data-tier-help-error data-testid="tier-help-error-{{ key }}" hidden></div>
+        <div class="form-text">{{ _('The help fills in a name and a description for you to edit. It never sets a price and nothing is saved until you save the tier.') }}</div>
+    </div>
+    <button type="submit" class="btn btn-primary"{% if tier %} aria-label="{{ _('Save tier %(tier)s', tier=tier.name) }}"{% endif %} data-testid="tier-save-{{ key }}">{{ _('Save tier') if tier else _('Add tier') }}</button>
+</form>
+{%- if tier %}
+<form method="post" action="{{ url_for('main.delete_tier', tier_id=tier.id) }}" class="mt-2" data-submit-once>
+    {{ form.csrf_token(id=False) if form.csrf_token }}
+    <button type="submit" class="btn btn-outline-danger btn-sm" aria-label="{{ _('Delete tier %(tier)s', tier=tier.name) }}" data-testid="tier-delete-{{ tier.id }}">{{ _('Delete tier') }}</button>
+</form>
+{%- endif %}

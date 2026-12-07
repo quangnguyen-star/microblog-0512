@@ -1765,7 +1765,8 @@ class ProxyTimeoutTests(unittest.TestCase):
         with open(path, encoding='utf-8') as handle:
             config = handle.read()
         found = re.search(
-            r'location ~ \^/\(plan\|api/content-plans\)\$ \{[^}]*'
+            r'location ~ \^/\(plan\|api/content-plans(?:\|[^)]+)?\)\$ \{'
+            r'[^}]*'
             r'proxy_read_timeout (\d+)s;', config)
         self.assertIsNotNone(found)
         self.assertGreaterEqual(int(found.group(1)) * 1000,

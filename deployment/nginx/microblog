@@ -29,11 +29,12 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
-    location ~ ^/(plan|api/content-plans)$ {
+    location ~ ^/(plan|api/content-plans|creator/tiers/help|api/me/tiers/help)$ {
         # a plan is made by Gemini, which answers in 30 to 50 seconds and is
         # asked once more for an answer of the wrong shape: wait for both
         # (2 x 60 s) rather than answer 504 for a plan that may still be
-        # saved. Keep the rest the same as location /.
+        # saved. The tier writing help is one Gemini call of the same kind
+        # and waits as long. Keep the rest the same as location /.
         proxy_pass http://localhost:8000;
         proxy_redirect off;
         proxy_set_header Host $host;

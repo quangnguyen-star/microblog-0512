@@ -603,8 +603,8 @@ class NavCase(ModerationWebCase):
         self.assertEqual(sorted(found), [
             'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
             'nav-events', 'nav-lists', 'nav-live', 'nav-notifications',
-            'nav-practice', 'nav-settings', 'nav-transparency',
-            'nav-trending'])
+            'nav-practice', 'nav-settings', 'nav-subscriptions',
+            'nav-transparency', 'nav-trending'])
 
     def test_the_digest_link_is_for_an_admin_only(self):
         for name in ('pat', 'mona', 'alice'):
@@ -631,8 +631,8 @@ class NavCase(ModerationWebCase):
         self.assertEqual(sorted(found), [
             'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
             'nav-events', 'nav-lists', 'nav-live', 'nav-notifications',
-            'nav-practice', 'nav-settings', 'nav-transparency',
-            'nav-trending'])
+            'nav-practice', 'nav-settings', 'nav-subscriptions',
+            'nav-transparency', 'nav-trending'])
         urls = self.urls()
         self.assertEqual(found['nav-notifications'],
                          ('Notifications', urls['notifications']))
@@ -675,7 +675,8 @@ class NavCase(ModerationWebCase):
             'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
             'nav-events', 'nav-list-reports', 'nav-lists', 'nav-live',
             'nav-moderation', 'nav-notifications', 'nav-practice',
-            'nav-settings', 'nav-transparency', 'nav-trending'])
+            'nav-settings', 'nav-subscriptions', 'nav-transparency',
+            'nav-trending'])
         urls = self.urls('mona')
         self.assertEqual(found['nav-moderation'],
                          ('Moderation', urls['moderation']))
@@ -688,13 +689,14 @@ class NavCase(ModerationWebCase):
         # dashboard to open, so it is not among them.
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-admin-digest', 'nav-admin-tags', 'nav-agents',
-            'nav-ai-calibration', 'nav-ai-rubric',
+            'nav-admin-brands', 'nav-admin-digest', 'nav-admin-tags',
+            'nav-agents', 'nav-ai-calibration', 'nav-ai-rubric',
             'nav-articles', 'nav-audit', 'nav-brand', 'nav-creator',
             'nav-events', 'nav-list-reports', 'nav-lists', 'nav-live',
             'nav-message-reports', 'nav-moderation', 'nav-notifications',
-            'nav-practice', 'nav-settings', 'nav-transparency',
-            'nav-trending', 'nav-users'])
+            'nav-practice', 'nav-settings', 'nav-sponsor-review',
+            'nav-subscriptions', 'nav-transparency', 'nav-trending',
+            'nav-users'])
         urls = self.urls()
         self.assert_feed_and_creator_links(found, urls)
         self.assertEqual(found['nav-users'], ('Users', urls['users']))

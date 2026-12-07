@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Earnings') }}</h1>
+    <dl class="row" data-testid="earnings-summary">
+        <dt class="col-sm-4">{{ _('Pending') }}</dt>
+        <dd class="col-sm-8" data-testid="earnings-pending">{{ figures.pending_cents|money }}</dd>
+        <dt class="col-sm-4">{{ _('Available') }}</dt>
+        <dd class="col-sm-8" data-testid="earnings-available">{{ figures.available_cents|money }}</dd>
+        <dt class="col-sm-4">{{ _('Paid out') }}</dt>
+        <dd class="col-sm-8" data-testid="earnings-paid-out">{{ figures.paid_out_cents|money }}</dd>
+        <dt class="col-sm-4">{{ _('Earned in total') }}</dt>
+        <dd class="col-sm-8" data-testid="earnings-earned">{{ figures.earned_cents|money }}</dd>
+    </dl>
+    <p class="text-muted" data-testid="earnings-next-payout">{{ _('The next payout is due %(day)s. A payout needs at least %(min)s available.', day=figures.next_payout_at|day, min=figures.min_payout_cents|money) }}</p>
+    <p><a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.earnings_csv') }}" download data-testid="earnings-csv">{{ _('Download CSV') }}</a></p>
+
+    <h2 class="fs-4">{{ _('By week') }}</h2>
+    {% if figures.weeks %}
+    <table class="table" data-testid="earnings-weeks">
+        <thead>
+            <tr>
+                <th scope="col">{{ _('Week') }}</th>
+                <th scope="col" class="text-end">{{ _('Earned') }}</th>
+                <th scope="col" class="text-end">{{ _('Refunded') }}</th>
+                <th scope="col" class="text-end">{{ _('Paid out') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for week in figures.weeks %}
+            <tr data-testid="earnings-week-{{ week.week }}">
+                <th scope="row">{{ week.week }}</th>
+                <td class="text-end">{{ week.earned_cents|money }}</td>
+                <td class="text-end">{{ week.refunded_cents|money }}</td>
+                <td class="text-end">{{ week.paid_out_cents|money }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p data-testid="earnings-weeks-empty">{{ _('Nothing earned yet. Tips and subscription charges show here by week.') }}</p>
+    {% endif %}
+
+    <h2 class="fs-4">{{ _('Recent charges') }}</h2>
+    {% if figures.payments %}
+    <table class="table" data-testid="earnings-payments">
+        <thead>
+            <tr>
+                <th scope="col">{{ _('Date') }}</th>
+                <th scope="col">{{ _('Kind') }}</th>
+                <th scope="col" class="text-end">{{ _('Charged') }}</th>
+                <th scope="col"><span class="visually-hidden">{{ _('Refund') }}</span></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for payment in figures.payments %}
+            <tr data-testid="earnings-payment-{{ payment.payment_id }}">
+                <td>{{ payment.created_at|day }}</td>
+                <td>{{ _('Tip') if payment.kind == 'tip' else _('Subscription') }}</td>
+                <td class="text-end">{{ payment.amount_cents|money }}</td>
+                <td>
+                    {% if payment.refunded %}
+                    <span class="badge text-bg-secondary" data-testid="refunded-{{ payment.payment_id }}">{{ _('Refunded') }}</span>
+                    {% elif payment.refundable %}
+                    <form method="post" action="{{ url_for('main.refund_payment', payment_id=payment.payment_id) }}" data-submit-once>
+                        {{ form.csrf_token(id=False) if form.csrf_token }}
+                        <button type="submit" class="btn btn-outline-danger btn-sm" aria-label="{{ _('Refund the %(amount)s tip of %(day)s', amount=payment.amount_cents|money, day=payment.created_at|day) if payment.kind == 'tip' else _('Refund the %(amount)s subscription charge of %(day)s', amount=payment.amount_cents|money, day=payment.created_at|day) }}" data-testid="refund-{{ payment.payment_id }}">{{ _('Refund') }}</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <p class="small text-muted">{{ ngettext('You can refund a charge within %(num)d day. A refund is always the whole charge.', 'You can refund a charge within %(num)d days. A refund is always the whole charge.', refund_days) }}</p>
+    {% else %}
+    <p data-testid="earnings-payments-empty">{{ _('No charges yet.') }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

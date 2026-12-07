@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Creator mode') }}</h1>
+    {% if profile.is_creator %}
+    <p data-testid="creator-status">{{ _('Creator mode is on.') }}</p>
+    <p>
+        <a href="{{ url_for('main.earnings_page') }}" data-testid="creator-earnings-link">{{ _('Earnings') }}</a>
+        &middot;
+        <a href="{{ url_for('main.my_subscriptions') }}" data-testid="creator-subscriptions-link">{{ _('Your subscriptions') }}</a>
+        &middot;
+        <a href="{{ url_for('main.creator_analytics') }}" data-testid="creator-analytics-link">{{ _('Analytics') }}</a>
+    </p>
+    <h2>{{ _('Tiers') }}</h2>
+    <p class="text-muted">{{ ngettext('You can offer up to %(num)d tier.', 'You can offer up to %(num)d tiers.', max_tiers) }}</p>
+    {% for row in tier_rows %}
+    {% set tier = row.tier %}
+    <section class="card card-body mb-3" data-testid="tier-{{ tier.id }}">
+        <h3 class="fs-5">{{ tier.name }}</h3>
+        {% with key=tier.id, perks=row.perks, form_price=row.form_price %}{% include 'creator/_tier_form.html' %}{% endwith %}
+    </section>
+    {% else %}
+    <p data-testid="tiers-empty">{{ _('You have no tiers yet. Add one so people can subscribe to you.') }}</p>
+    {% endfor %}
+    {% if tier_rows|length < max_tiers %}
+    <section class="card card-body mb-3" data-testid="tier-new">
+        <h3 class="fs-5">{{ _('Add a tier') }}</h3>
+        {% with tier=none, key='new', perks=[], form_price='' %}{% include 'creator/_tier_form.html' %}{% endwith %}
+    </section>
+    {% else %}
+    <p class="text-muted" data-testid="tiers-full">{{ _('You have reached the most tiers you can offer. Delete one to add another.') }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='tiers.js') }}" defer></script>
+    <form method="post" action="{{ url_for('main.creator_mode') }}" class="mt-4" data-submit-once>
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <input type="hidden" name="mode" value="off">
+        <button type="submit" class="btn btn-outline-secondary" data-testid="creator-turn-off">{{ _('Turn off Creator mode') }}</button>
+        <div class="form-text">{{ _('Your tiers and subscriptions stay as they are.') }}</div>
+    </form>
+    {% else %}
+    <p>{{ _('Creator mode lets you offer paid monthly tiers, post for subscribers only, take tips on your posts and see what you earn.') }}</p>
+    <p><a href="{{ url_for('main.my_subscriptions') }}" data-testid="subscriptions-link">{{ _('Your subscriptions') }}</a></p>
+    <h2 class="fs-4">{{ _('Creator terms') }}</h2>
+    <ul data-testid="creator-terms">
+        <li>{{ _('You can offer up to 3 tiers, each priced from $1 to $100 a month.') }}</li>
+        <li>{{ _('The platform keeps 10%% of every tip and every subscription charge.') }}</li>
+        <li>{{ _('Money from a charge is pending for 7 days, then available. Payouts are made every Monday once at least $20.00 is available.') }}</li>
+        <li>{{ _('You can refund a tip or a subscription charge within 14 days.') }}</li>
+        <li>{{ _('You are responsible for what you post, and subscriber-only posts follow the same rules as any other post.') }}</li>
+    </ul>
+    <form method="post" action="{{ url_for('main.creator_mode') }}" data-submit-once>
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <input type="hidden" name="mode" value="on">
+        {% if not profile.terms_at %}
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="creator-terms-accept" name="accept_terms" value="1" data-testid="creator-terms-accept">
+            <label class="form-check-label" for="creator-terms-accept">{{ _('I accept the creator terms') }}</label>
+        </div>
+        {% else %}
+        <p class="text-muted">{{ _('You accepted the creator terms on %(day)s.', day=profile.terms_at|day) }}</p>
+        {% endif %}
+        <button type="submit" class="btn btn-primary" data-testid="creator-turn-on">{{ _('Turn on Creator mode') }}</button>
+    </form>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

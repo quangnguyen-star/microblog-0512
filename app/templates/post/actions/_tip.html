@@ -1,0 +1,50 @@
+{%- if post.required_tier_id and post_locked(post, current_user) -%}
+{%- if current_user.is_authenticated and post.user_id != current_user.id %}
+                <div class="mt-1">
+                    <a class="small" href="{{ url_for('main.subscribe', username=post.author.username, tier=post.required_tier_id) }}" data-testid="subscribe-link-{{ post.id }}">{{ _('Subscribe to @%(name)s', name=post.author.username) }}</a>
+                </div>
+{%- endif -%}
+{%- elif tip_counts is defined and not post.hidden -%}
+{%- set tip_total = tip_counts.get(post.id, 0) -%}
+{%- set can_tip = current_user.is_authenticated and post.user_id != current_user.id and post.author.is_creator -%}
+{%- if can_tip or tip_total %}
+                <div class="mt-1" data-testid="tip-box-{{ post.id }}">
+                    <span class="small text-muted" data-testid="tip-count-{{ post.id }}">{{ ngettext('%(num)d tip', '%(num)d tips', tip_total) }}</span>
+{%- if can_tip and tip_panel is not defined %}
+                    <a class="small ms-2" href="{{ url_for('main.post_permalink', post_id=post.id) }}#tip-{{ post.id }}" data-testid="tip-link-{{ post.id }}">{{ _('Tip this post') }}</a>
+{%- endif %}
+{%- if can_tip and tip_panel is defined %}
+                    <form class="card card-body mt-2" id="tip-{{ post.id }}" method="post" action="{{ url_for('main.tip_post', post_id=post.id) }}" data-submit-once data-testid="tip-form-{{ post.id }}">
+                        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                        <input type="hidden" name="key" value="{{ tip_panel.key }}">
+                        <fieldset class="mb-3">
+                            <legend class="fs-6">{{ _('Tip this post') }}</legend>
+{%- for amount in tip_panel.presets %}
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="radio" name="amount" id="tip-amount-{{ amount }}-{{ post.id }}" value="{{ amount }}"{{ ' checked' if amount == 5 }}>
+                                <label class="form-check-label" for="tip-amount-{{ amount }}-{{ post.id }}">${{ amount }}</label>
+                            </div>
+{%- endfor %}
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="radio" name="amount" id="tip-amount-custom-{{ post.id }}" value="custom">
+                                <label class="form-check-label" for="tip-amount-custom-{{ post.id }}">{{ _('Other amount') }}</label>
+                            </div>
+                            <div class="mt-2">
+                                <label class="form-label" for="tip-custom-{{ post.id }}">{{ _('Other amount in whole dollars (1 to 200)') }}</label>
+                                <input type="number" class="form-control" id="tip-custom-{{ post.id }}" name="custom_amount" min="1" max="200" step="1" data-testid="tip-custom-{{ post.id }}">
+                            </div>
+                        </fieldset>
+                        <div class="mb-3">
+                            <label class="form-label" for="tip-note-{{ post.id }}">{{ _('Public note (optional, up to 140 characters)') }}</label>
+                            <input type="text" class="form-control" id="tip-note-{{ post.id }}" name="note" maxlength="140" data-testid="tip-note-{{ post.id }}">
+                        </div>
+                        {% with cards=tip_panel.cards, scope='tip-' ~ post.id %}{% include 'creator/_card_fields.html' %}{% endwith %}
+                        <div>
+                            <button type="submit" class="btn btn-primary btn-sm" data-testid="tip-submit-{{ post.id }}">{{ _('Send tip') }}</button>
+                        </div>
+                    </form>
+                    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{%- endif %}
+                </div>
+{%- endif -%}
+{%- endif -%}

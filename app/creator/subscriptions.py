@@ -108,6 +108,12 @@ def already_subscribed():
     return CreatorError(409, _l('You already subscribe to this creator.'))
 
 
+def price_changed(tier, cents):
+    return CreatorError(409, _l(
+        'The price of %(tier)s is now %(price)s a month. Check it and try '
+        'again.', tier=tier.name, price='$%d.%02d' % divmod(cents, 100)))
+
+
 def not_changeable(sub):
     if sub.status == 'cancelled':
         return CreatorError(409, _l('This subscription has ended.'))
@@ -170,6 +176,20 @@ def get_own(user, sub_id, lock=False):
     if sub is None or sub.subscriber_id != user.id:
         raise no_subscription()
     return sub
+
+
+def check_shown_price(tier, now, expected_price):
+    """Refuse (409) a price other than the `expected_price` in cents that the
+    caller showed for `tier`, so nobody is charged a price they did not see.
+    None asks for no check. Call it right after get_tier(lock=True): the tier
+    is read again here, because one the caller loaded before the lock can be
+    stale, and a price edit that committed in the gap must be seen."""
+    if expected_price is None:
+        return
+    db.session.refresh(tier)
+    price = price_for_new_subscriber(tier, now)
+    if price != expected_price:
+        raise price_changed(tier, price)
 
 
 def lock_tier(tier_id):
@@ -246,9 +266,12 @@ def initial_key(subscriber_id, creator_id):
     return 'initial:%d:%d:%d' % (subscriber_id, creator_id, earlier)
 
 
-def subscribe(subscriber, creator_id, tier_id, card_token, now=None):
+def subscribe(subscriber, creator_id, tier_id, card_token, now=None,
+              expected_price=None):
     """Subscribe `subscriber` to the tier `tier_id` of `creator_id`, paying
-    with the card `card_token`. A creator or tier that does not exist, a
+    with the card `card_token`. `expected_price` is the price in cents the
+    caller showed; a tier that costs another price now is a 409 and nothing
+    is charged. A creator or tier that does not exist, a
     card that is not the subscriber's and a creator who blocks the subscriber
     (or is blocked) are a 404; the subscriber's own account is a 400; a live
     subscription to the creator already is a 409; a declined card is a 402 and
@@ -266,6 +289,7 @@ def subscribe(subscriber, creator_id, tier_id, card_token, now=None):
     # subscription, a payment or ledger rows in the caller's session.
     with db.session.begin_nested():
         tier = get_tier(creator, tier_id, lock=True)
+        check_shown_price(tier, now, expected_price)
         price = price_for_new_subscriber(tier, now)
         key = initial_key(subscriber.id, creator.id)
         sub = Subscription(
@@ -334,7 +358,7 @@ def refuse_card(card):
 
 
 def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
-                idem_key=None):
+                idem_key=None, expected_price=None):
     """Move the subscription to another tier of the same creator.
 
     A tier that costs at least what the subscriber pays now applies at once;
@@ -350,7 +374,11 @@ def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
     charge, so a request repeated after a crash is not charged twice. It
     replays only when the first try did not commit: once a change is
     committed the subscription is on the new tier, and a repeat is a 409
-    'You are already on this tier.' that charges nothing."""
+    'You are already on this tier.' that charges nothing.
+
+    `expected_price` is the price in cents the caller showed for the new
+    tier: a tier that costs another price now is a 409 and nothing is
+    changed or charged."""
     now = now or utcnow()
     idem_key = clean_idem_key(idem_key)
     card = None if card_token is None else cards.card_for(
@@ -368,6 +396,7 @@ def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
             refuse_card(card)
             sub.pending_tier_id = None
         else:
+            check_shown_price(tier, now, expected_price)
             move_to(sub, tier, card, now, idem_key)
     db.session.commit()
     return sub

@@ -53,6 +53,9 @@
               <a class="nav-link" href="{{ url_for('main.creator') }}" data-testid="nav-creator">{{ _('Creator') }}</a>
             </li>
             <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.my_subscriptions') }}" data-testid="nav-subscriptions">{{ _('Subscriptions') }}</a>
+            </li>
+            <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.brand') }}" data-testid="nav-brand">{{ _('Brand') }}</a>
             </li>
             {% if current_user.is_creator %}
