@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "bootstrap_wtf.html" as wtf %}
+
+{% block content %}
+    <h1>{{ _('New room') }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="room-form-error">{{ error }}</div>
+    {% endif %}
+    <form action="{{ url_for('main.room_new') }}" method="post" novalidate data-testid="room-form">
+        {{ form.hidden_tag() }}
+        {{ wtf.form_field(form.title, true) }}
+        <p class="form-text">{{ _('At most 80 characters.') }}</p>
+        {{ wtf.form_field(form.tags) }}
+        {{ wtf.form_field(form.audience) }}
+        {{ wtf.form_field(form.starts_at) }}
+        <button type="submit" name="action" value="schedule" class="btn btn-outline-primary" data-testid="room-schedule">{{ _('Schedule room') }}</button>
+        <button type="submit" name="action" value="now" class="btn btn-primary" data-testid="room-start-now">{{ _('Start now') }}</button>
+        <a class="btn btn-link" href="{{ cancel_url }}">{{ _('Cancel') }}</a>
+    </form>
+{% endblock %}

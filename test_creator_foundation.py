@@ -164,7 +164,7 @@ NEW_AUDIT_ACTIONS = (
     'export_ready', 'export_failed')
 FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
-WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'))
+WEB_STUBS = (('get', '/creator'), ('get', '/brand'))
 API_STUBS = ()
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',

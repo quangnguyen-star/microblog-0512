@@ -1,0 +1,12 @@
+{# Draws the node trees of app/main/room_trees.py: a string is text, and a
+   node is its tag, its attributes (True is written bare, None and False are
+   left out) and its children. Everything is escaped. #}
+{% macro node(spec) -%}
+{%- if spec is string -%}{{ spec }}{%- else -%}
+<{{ spec.tag }}{% for name, value in spec.attrs.items() %}{% if value is sameas true %} {{ name }}{% else %} {{ name }}="{{ value }}"{% endif %}{% endfor %}>{% for child in spec.children %}{{ node(child) }}{% endfor %}</{{ spec.tag }}>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro nodes(items) -%}
+{% for item in items %}{{ node(item) }}{% endfor %}
+{%- endmacro %}

@@ -85,6 +85,7 @@ These keys have a default, so none is required in any environment. They are read
 | `PRACTICE_JOB_SECONDS` | 60 | Seconds between runs of the practice interview job. |
 | `ROOMS_TICK_JOB_SECONDS` | 60 | Seconds between runs of the `rooms_tick` job, which cancels scheduled audio rooms 30 minutes late and ends live rooms that had no host or co-host for 5 minutes. |
 | `ROOM_RECAPS_JOB_SECONDS` | 60 | Seconds between runs of the `room_recaps` job (one recap per ended room). |
+| `ROOM_ICE_SERVERS` | empty | STUN or TURN server URLs, separated by commas, that the audio room pages give to WebRTC (`app/static/webrtc.js`). With none, only browsers that can reach each other directly (the same network) hear each other, so audio over the internet needs this set: `.env.example` has a public STUN server as an example. `webrtc.js` passes the URLs and nothing else, so a TURN server that needs a username and password cannot be used yet. |
 | `CHAT_PURGE_JOB_SECONDS` | 86400 | Seconds between runs of the `chat_purge` job, which deletes room chat older than 30 days. |
 | `RENEWALS_JOB_SECONDS` | 3600 | Seconds between runs of the `renewals` job, which charges due subscription periods once each. |
 | `PAYOUTS_JOB_SECONDS` | 300 | Seconds between runs of the `payouts` job. A run pays only when the payout is due: Monday 06:00 UTC, once per ISO week. |

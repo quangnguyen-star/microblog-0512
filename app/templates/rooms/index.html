@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% import 'rooms/_node.html' as n %}
+
+{% block content %}
+    <h1>{{ _('Live') }}</h1>
+    <p>
+        <a class="btn btn-primary" href="{{ url_for('main.room_new') }}" data-testid="room-new">{{ _('Start or schedule a room') }}</a>
+    </p>
+    <ul class="nav nav-pills mb-3" data-testid="room-filters">
+        {% for value, label in filters %}
+        <li class="nav-item">
+            <a class="nav-link{% if value == status %} active{% endif %}"{% if value == status %} aria-current="page"{% endif %} href="{{ url_for('main.live', status=value or None) }}" data-testid="filter-{{ value or 'open' }}">{{ label }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+    <p id="room-list-offline" class="alert alert-warning" role="status" hidden data-testid="room-list-offline">{{ _('Connection lost. Trying again.') }}</p>
+    <div id="room-list" data-url="{{ list_url }}" data-poll-ms="{{ poll_ms }}" data-login-url="{{ url_for('auth.login') }}" data-version="{{ list_version }}" data-testid="room-list">{{ n.nodes(list_nodes) }}</div>
+    <script src="{{ url_for('static', filename='room.js') }}" defer></script>
+{% endblock %}
