@@ -34,23 +34,40 @@ def record_open(token, now=None):
     return True
 
 
-def record_click(token, n, now=None):
-    """Note a click on link `n` of the digest of `token` and return the URL
-    to send the reader to; None for an unknown token or link. Every click is
-    kept, and counts for the figures only in the first 30 days after the
-    digest was sent. A click after that still redirects."""
+def find_link(token, n):
+    """The digest of `token` and its link `n`, or None for an unknown token
+    or link. It only reads: a HEAD or a prefetch answers from it, and a click
+    is counted by count_click once the response is built."""
     digest = digest_of(token)
     if digest is None or not 1 <= n <= LINK_COUNT:
         return None
     link = db.session.get(DigestLink, (digest.id, n))
     if link is None:
         return None
+    return digest, link
+
+
+def count_click(digest, n, now=None):
+    """Keep a click on link `n` of `digest`. Every click is kept, and counts
+    for the figures only in the first 30 days after the digest was sent."""
     now = as_utc(now)
     sent = digest.sent_at or digest.created_at
-    url = link.url
     db.session.add(DigestClick(digest_id=digest.id, link_n=n, at=now,
                                counted=now - sent <= COUNTED_FOR))
     db.session.commit()
+
+
+def record_click(token, n, now=None):
+    """Note a click on link `n` of the digest of `token` and return the URL
+    to send the reader to; None for an unknown token or link. Every click is
+    kept, and counts for the figures only in the first 30 days after the
+    digest was sent. A click after that still redirects."""
+    found = find_link(token, n)
+    if found is None:
+        return None
+    digest, link = found
+    url = link.url
+    count_click(digest, n, now)
     return url
 
 

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.agent_page', agent_id=agent.id) }}">&larr; {{ agent.name }}</a></p>
+    <h1>{{ _('Activity of %(name)s', name=agent.name) }}</h1>
+    <dl class="row" data-testid="agent-activity">
+        {% for key, label in rows %}
+        <dt class="col-sm-4">{{ label }}</dt>
+        <dd class="col-sm-8" data-testid="activity-{{ key }}">{{ counts[key] }}</dd>
+        {% endfor %}
+        <dt class="col-sm-4">{{ _('Drafting calls today') }}</dt>
+        <dd class="col-sm-8" data-testid="activity-calls_today">{{ _('%(used)d of %(limit)d, shared by all your agents', used=counts.calls_today, limit=calls_limit) }}</dd>
+    </dl>
+{% endblock %}

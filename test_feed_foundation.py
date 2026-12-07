@@ -101,13 +101,10 @@ PART_ERRORS = (
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'))
 WEB_STUBS = (
-    ('get', '/for-you'),
-    ('get', '/d/token/1'), ('get', '/plan'), ('get', '/analytics'),
-    ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
+    ('get', '/plan'), ('get', '/analytics'),
+    ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
-    ('get', '/api/feed/for-you'), ('get', '/api/digest'),
-    ('get', '/api/content-plans'),
-    ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
+    ('get', '/api/content-plans'), ('get', '/api/articles/1/stats'),
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
@@ -1251,7 +1248,8 @@ class SettingsTests(WebCase):
 
     def test_with_every_section_empty_the_page_says_so(self):
         self.app.jinja_loader = ChoiceLoader([
-            DictLoader({'settings/_mute.html': ''}),
+            DictLoader({'settings/_mute.html': '',
+                        'settings/_digest.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)
@@ -1261,7 +1259,8 @@ class SettingsTests(WebCase):
 
     def test_a_section_with_content_gets_its_own_block(self):
         self.app.jinja_loader = ChoiceLoader([
-            DictLoader({'settings/_mute.html': '<h2>Muted things</h2>'}),
+            DictLoader({'settings/_mute.html': '<h2>Muted things</h2>',
+                        'settings/_digest.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('data-testid="settings-mute"', html)
