@@ -10,28 +10,36 @@ from flask import abort, flash, redirect, render_template, request, url_for
 from flask_babel import _, lazy_gettext as _l
 from flask_login import current_user, login_required
 import sqlalchemy as sa
+import sqlalchemy.orm as so
 from app import db
 from app.agents import AgentError, audit
 from app.agents import service as agent_service
 from app.agents.activity import activity
 from app.agents.checks import TEXT_MAX, json_list, normalize_newlines
 from app.agents.drafting import AUTO_AFTER, CALLS_PER_DAY, drafting_available
-from app.agents.inbox import approve_draft, list_inbox, reject_draft
+from app.agents.inbox import (
+    PENDING_TTL, approve_draft, list_inbox, reject_draft)
 from app.agents.publishing import (
     DAILY_POST_LIMIT, DELETE_WINDOW, delete_agent_post, manual_post,
     owner_zone)
-from app.api.agents import MAX_ID, draft_of, owned_agent, takeback_drafts
+from app.api.agents import (
+    MAX_ID, check_plain_settings, draft_of, owned_agent, takeback_drafts)
 from app.main import bp
 from app.main.admin_routes import audit_detail_text
 from app.main.forms import EmptyForm
 from app.main.routes import safe_next_url
-from app.models import Agent, User
+from app.models import Agent, AuditLog, User
 from app.pagination import requested_page
 
 STATUS_LABELS = {
     'active': _l('Running'),
     'paused_owner': _l('Stopped by you'),
     'paused_auto': _l('Paused automatically'),
+}
+# What a moderator reads: the agents listed are other people's.
+MODERATION_STATUS_LABELS = {
+    **STATUS_LABELS,
+    'paused_owner': _l('Stopped by its owner'),
 }
 MODE_LABELS = {
     'human': _l('Human approval'),
@@ -50,6 +58,7 @@ ACTIVITY_ROWS = (
     ('likes_received', _l('Likes received')),
 )
 HISTORY_AGENTS_PER_PAGE = 10
+HISTORY_PER_AGENT = 50
 
 
 @bp.app_template_global('bot_owner')
@@ -62,8 +71,9 @@ def bot_owner(user):
 
 
 @bp.app_template_global('agent_status_label')
-def agent_status_label(agent):
-    return STATUS_LABELS.get(agent.status, agent.status)
+def agent_status_label(agent, moderator=False):
+    labels = MODERATION_STATUS_LABELS if moderator else STATUS_LABELS
+    return labels.get(agent.status, agent.status)
 
 
 @bp.app_template_global('agent_mode_label')
@@ -82,8 +92,8 @@ def signed_in_user():
 
 
 def my_agent(agent_id):
-    """The signed-in user's agent; 404 when there is none, 403 when it is
-    someone else's."""
+    """The signed-in user's agent; 404 when there is none, and when it is
+    someone else's, so a stranger cannot tell which agent ids exist."""
     try:
         return owned_agent(signed_in_user(), agent_id)
     except AgentError as error:
@@ -183,7 +193,9 @@ def save_form(agent, save):
         return render_form(agent, values, status=400, error=_(
             'That could not be saved. Please try again.'))
     try:
-        saved = save(signed_in_user(), settings_of(values))
+        settings = settings_of(values)
+        check_plain_settings(settings)
+        saved = save(signed_in_user(), settings)
     except AgentError as error:
         if error.status in (403, 404):
             abort(error.status)
@@ -202,7 +214,8 @@ def agents():
     return render_template(
         'agents/index.html', title=_('Agents'), rows=rows,
         can_create=len(rows) < agent_service.MAX_AGENTS,
-        max_agents=agent_service.MAX_AGENTS,
+        max_agents=agent_service.MAX_AGENTS, auto_after=AUTO_AFTER,
+        times_min=agent_service.TIMES_MIN, times_max=agent_service.TIMES_MAX,
         drafting_available=drafting_available())
 
 
@@ -311,6 +324,7 @@ def agent_inbox(agent_id):
         'agents/inbox.html', title=_('Inbox of %(name)s', name=agent.name),
         agent=agent, bot=db.session.get(User, agent.user_id),
         drafts=list_inbox(user, agent),
+        ttl_hours=int(PENDING_TTL.total_seconds() // 3600),
         drafting_available=drafting_available(), post_max=TEXT_MAX)
 
 
@@ -353,26 +367,60 @@ def agent_activity_page(agent_id):
         calls_limit=CALLS_PER_DAY)
 
 
-def history_rows(listed):
-    """For each of the `listed` agents its bot, its owner and its whole audit
-    history, newest first, with the people the entries name looked up
-    together."""
-    histories = {agent.id: audit.history(agent) for agent in listed}
+def histories_of(listed, full_id=None):
+    """The audit entries of the `listed` agents as {agent id: [entry]}, each
+    list newest first, read in one query. An agent has at most
+    HISTORY_PER_AGENT + 1 entries there, the extra one telling that there are
+    more; the agent `full_id` has its whole history."""
+    if not listed:
+        return {}
+    place = sa.func.row_number().over(
+        partition_by=AuditLog.target_id,
+        order_by=[AuditLog.created_at.desc(), AuditLog.id.desc()])
+    ranked = sa.select(AuditLog, place.label('place')).where(
+        AuditLog.target_type == 'agent',
+        AuditLog.target_id.in_([agent.id for agent in listed])).subquery()
+    wanted = ranked.c.place <= HISTORY_PER_AGENT + 1
+    if full_id is not None:
+        wanted = sa.or_(wanted, ranked.c.target_id == full_id)
+    found = db.session.scalars(
+        sa.select(so.aliased(AuditLog, ranked)).where(wanted)
+        .order_by(ranked.c.created_at.desc(), ranked.c.id.desc()))
+    histories = {}
+    for entry in found:
+        histories.setdefault(entry.target_id, []).append(entry)
+    return histories
+
+
+def history_rows(listed, full_id=None):
+    """For each of the `listed` agents its bot, its owner and its audit
+    history, newest first and cut at HISTORY_PER_AGENT entries (`more` says
+    it was) unless it is the agent `full_id`, with the people the entries name
+    looked up together."""
+    histories = histories_of(listed, full_id)
     user_ids = {agent.owner_id for agent in listed}
     user_ids |= {agent.user_id for agent in listed}
     user_ids |= {entry.actor_id for entries in histories.values()
                  for entry in entries if entry.actor_id is not None}
     names = {user.id: user for user in db.session.scalars(
         sa.select(User).where(User.id.in_(user_ids)))}
-    return [{
-        'agent': agent,
-        'bot': names.get(agent.user_id),
-        'owner': names.get(agent.owner_id),
-        'history': [{'log': entry,
-                     'actor': names.get(entry.actor_id),
-                     'detail': audit_detail_text(entry)}
-                    for entry in histories[agent.id]],
-    } for agent in listed]
+    rows = []
+    for agent in listed:
+        entries = histories.get(agent.id, [])
+        more = agent.id != full_id and len(entries) > HISTORY_PER_AGENT
+        if agent.id != full_id:
+            entries = entries[:HISTORY_PER_AGENT]
+        rows.append({
+            'agent': agent,
+            'bot': names.get(agent.user_id),
+            'owner': names.get(agent.owner_id),
+            'more': more,
+            'history': [{'log': entry,
+                         'actor': names.get(entry.actor_id),
+                         'detail': audit_detail_text(entry)}
+                        for entry in entries],
+        })
+    return rows
 
 
 @bp.route('/agents/moderation')
@@ -387,9 +435,13 @@ def agents_moderation():
     if page > 1 and not found.items:
         return redirect(url_for('main.agents_moderation',
                                 page=max(found.pages, 1)))
+    full_id = request.args.get('history', type=int)
+    if full_id not in {agent.id for agent in found.items}:
+        full_id = None
     return render_template(
         'agents/moderation.html', title=_('Agent moderation'),
-        rows=history_rows(found.items),
+        rows=history_rows(found.items, full_id), page=page,
+        history_per_agent=HISTORY_PER_AGENT,
         prev_url=url_for('main.agents_moderation', page=found.prev_num)
         if found.has_prev else None,
         next_url=url_for('main.agents_moderation', page=found.next_num)
@@ -414,9 +466,11 @@ def agent_clear(agent_id):
         else None
     if agent is None:
         abort(404)
+    was_cleared = agent.cleared_at is not None
     try:
         agent_service.clear_agent(signed_in_user(), agent)
     except AgentError as error:
         return failed(error, back_url)
-    flash(_('The agent was cleared. Its owner can run it again.'))
+    flash(_('This agent was already cleared.') if was_cleared
+          else _('The agent was cleared. Its owner can run it again.'))
     return redirect(back_url)

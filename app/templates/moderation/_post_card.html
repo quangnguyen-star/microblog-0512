@@ -2,6 +2,7 @@
     <div class="card-body">
         <p class="card-subtitle text-muted mb-2">
             <a href="{{ url_for('main.user', username=post.author.username) }}">{{ post.author.username }}</a>
+            {% include 'post/badges/_bot.html' %}
             {{ moment(post.timestamp).fromNow() }}
             {% if post.hidden %}
             <span class="badge text-bg-secondary">{{ _('Hidden') }}</span>

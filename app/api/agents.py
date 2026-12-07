@@ -2,10 +2,10 @@
 their inbox of drafts, approving and rejecting a draft, the mode, stopping and
 resuming, the activity summary and taking back an automatic post.
 
-Every endpoint is the owner's: someone else's agent is a 403 and an agent that
-does not exist, or an id past the database integer range, a 404. Errors of the
-agent services come back as {"error": message} through the ServiceError
-handler."""
+Every endpoint is the owner's: an agent that does not exist, an id past the
+database integer range and someone else's agent are all the same 404, so
+nobody can tell from the answer which agent ids exist. Errors of the agent
+services come back as {"error": message} through the ServiceError handler."""
 from flask import request, url_for
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
@@ -15,14 +15,14 @@ from app.agents.activity import activity
 from app.agents.checks import json_list
 from app.agents.drafting import drafting_available
 from app.agents.inbox import approve_draft, list_inbox, reject_draft
-from app.agents.publishing import (
-    DELETE_WINDOW, check_owner, delete_agent_post)
+from app.agents.publishing import DELETE_WINDOW, delete_agent_post
 from app.agents.service import (
     agents_of, create_agent, delete_agent, resume_agent, schedule_times,
     stop_agent, update_agent)
 from app.api import bp
 from app.api.auth import token_auth
 from app.feed.serialize import iso_z
+from app.lists.text import is_plain
 from app.models import Agent, AgentDraft, User
 from app.moderation import utcnow
 
@@ -35,6 +35,8 @@ MAX_ID = 2 ** 63 - 1
 CREATE_SETTINGS = ('persona', 'avoid_words', 'hashtags', 'times',
                    'avatar_gif_url')
 SETTINGS = ('name',) + CREATE_SETTINGS + ('mode',)
+# A persona may have line breaks and tabs; no other text of an agent may.
+PERSONA_WHITESPACE = '\r\n\t'
 
 
 def agent_dict(agent):
@@ -94,12 +96,35 @@ def takeback_drafts(agent, now=None):
 
 
 def owned_agent(owner, agent_id):
-    """The agent with this id when `owner` owns it. An id nobody can have is
-    a 404 like a missing agent, and another person's agent is a 403."""
+    """The agent with this id when `owner` owns it. An id nobody can have,
+    a missing agent and another person's agent are the same 404."""
     agent = (db.session.get(Agent, agent_id)
              if 0 < agent_id <= MAX_ID else None)
-    check_owner(owner, agent)
+    if agent is None or agent.owner_id != owner.id:
+        raise AgentError(404, _l('This agent does not exist.'))
     return agent
+
+
+def check_plain(value, what, allow=''):
+    """Refuse a control character or a lone surrogate in `value`, a string or
+    a list of them, apart from those in `allow`: PostgreSQL cannot store
+    either, so one that reached the database would be a 500. Anything that is
+    not a string is left to the services, which answer 400 for it."""
+    for item in value if isinstance(value, (list, tuple)) else [value]:
+        if isinstance(item, str) and not is_plain(item, allow):
+            raise AgentError(400, _l(
+                '%(what)s cannot contain control characters.', what=what))
+
+
+def check_plain_settings(settings):
+    """The one boundary check of the text an owner sends for an agent, shared
+    by the API and the pages: the name, the persona and the avoid words in
+    `settings`. The other settings are matched against patterns that no such
+    character passes."""
+    check_plain(settings.get('name'), _l('The name'))
+    check_plain(settings.get('persona'), _l('The persona'),
+                allow=PERSONA_WHITESPACE)
+    check_plain(settings.get('avoid_words'), _l('Each avoid word'))
 
 
 def draft_of(agent, draft_id):
@@ -135,6 +160,7 @@ def new_agent():
     """Create an agent, which starts in human mode and active; switch the mode
     with PUT /agents/<id>/mode."""
     data = json_object()
+    check_plain_settings(data)
     settings = {key: data[key] for key in CREATE_SETTINGS if key in data}
     agent = create_agent(token_auth.current_user(), name=data.get('name'),
                          **settings)
@@ -157,6 +183,7 @@ def change_agent(agent_id):
     changes = {key: data[key] for key in SETTINGS if key in data}
     if not changes:
         raise AgentError(400, _l('Send at least one setting to change.'))
+    check_plain_settings(changes)
     return agent_dict(update_agent(owner, agent, **changes))
 
 

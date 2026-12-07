@@ -1,13 +1,16 @@
 #!/usr/bin/env python
 from datetime import timedelta
 import json
+import re
 import unittest
+from unittest import mock
 import sqlalchemy as sa
 from app import create_app, db
-from app.agents.audit import history
-from app.agents.service import create_agent
-from app.models import Agent, AgentDraft, AuditLog, Post, User
+from app.agents.audit import history, record
+from app.agents.service import create_agent, stop_agent
+from app.models import Agent, AgentDraft, Appeal, AuditLog, Post, User
 from app.moderation import utcnow
+from app.moderation.reports import report_post
 from config import Config
 
 AVATAR = 'https://media.giphy.com/media/abc123/giphy.gif'
@@ -24,9 +27,15 @@ class TestConfig(Config):
     GEMINI_API_KEY = 'fake'
 
 
+class CsrfConfig(TestConfig):
+    WTF_CSRF_ENABLED = True
+
+
 class AgentsWebBase(unittest.TestCase):
+    config = TestConfig
+
     def setUp(self):
-        self.app = create_app(TestConfig)
+        self.app = create_app(self.config)
         self.app_context = self.app.app_context()
         self.app_context.push()
         db.create_all()
@@ -243,16 +252,76 @@ class WebPagesCase(AgentsWebBase):
         self.assertEqual(agent.name, 'Newsy')
         self.assertEqual(json.loads(agent.hashtags_json), ['cats'])
 
-    def test_someone_elses_agent_is_a_403_everywhere_and_never_changes(self):
+    def test_control_characters_in_the_form_are_refused_and_change_nothing(
+            self):
+        for field, value in (
+                ('name', 'Bad\x00name'), ('name', 'Bad\x07name'),
+                ('persona', 'Bad\x00persona'), ('persona', 'Bad\x1bpersona'),
+                ('avoid_words', 'fine, ba\x00d'), ('avoid_words', 'ba\x7fd')):
+            data = {'name': 'Fresh', 'hashtags': 'cats', 'time': ['09:00'],
+                    field: value}
+            for url in ('/agents/new', f'/agents/{self.agent_id}/edit'):
+                response = self.client.post(url, data=data)
+                self.assertEqual(response.status_code, 400, (url, value))
+                self.seen(response, 'cannot contain control characters.')
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(Agent)), 1)
+        agent = self.agent_row()
+        self.assertEqual((agent.name, agent.persona), ('Newsy', ''))
+        self.assertEqual(json.loads(agent.avoid_json), [])
+
+    def test_a_persona_may_have_line_breaks_and_tabs(self):
+        response = self.client.post('/agents/new', data={
+            'name': 'Poet', 'persona': 'Line one\r\nline two\tend',
+            'hashtags': 'cats', 'time': ['09:00']})
+        self.assertEqual(response.status_code, 302)
+        agent = db.session.scalar(sa.select(Agent).where(Agent.name == 'Poet'))
+        self.assertEqual(agent.persona, 'Line one\nline two\tend')
+
+    def test_an_edited_text_with_a_control_character_is_refused(self):
+        draft_id = self.add_draft()
+        for text in ('Naps\x00 #cats', 'Naps\x07 #cats'):
+            response = self.client.post(
+                f'/agents/{self.agent_id}/drafts/{draft_id}/approve',
+                data={'text': text}, follow_redirects=True)
+            self.seen(response, 'A post cannot contain control characters.')
+        self.assertEqual(self.draft_row(draft_id).status, 'pending')
+        self.assertEqual(self.bot_posts(), [])
+
+    def test_the_list_says_when_auto_posts_and_how_often_agents_post(self):
+        html = self.html(self.client.get('/agents'))
+        self.assertIn('only after you have approved 10 drafts', html)
+        self.assertNotIn('nothing is posted without your approval', html)
+        html = self.html(self.web_client(self.bob).get('/agents'))
+        self.assertIn('An agent can post 1 to 4 times a day', html)
+        self.assertNotIn('daily draft', html)
+
+    def test_the_inbox_says_how_long_a_draft_waits(self):
+        self.add_draft()
+        html = self.html(self.client.get(f'/agents/{self.agent_id}/inbox'))
+        self.assertIn('expires after 6 hours', html)
+
+    def test_a_stopped_agent_is_labelled_once_to_its_owner(self):
+        self.client.post(f'/agents/{self.agent_id}/stop')
+        html = self.html(self.client.get(f'/agents/{self.agent_id}'))
+        self.assertIn('Stopped by you', html)
+        self.assertNotIn('Stopped by the owner', html)
+        self.assertNotIn('data-testid="agent-pause-reason"', html)
+        self.set_agent(status='paused_auto', paused_reason='reports')
+        html = self.html(self.client.get(f'/agents/{self.agent_id}'))
+        self.assertIn('data-testid="agent-pause-reason"', html)
+        self.assertIn('Reported by 3 different people within 24 hours', html)
+
+    def test_someone_elses_agent_is_a_404_everywhere_and_never_changes(self):
         other = self.web_client(self.bob)
         for url in ('', '/edit', '/inbox', '/activity'):
             response = other.get(f'/agents/{self.agent_id}{url}')
-            self.assertEqual(response.status_code, 403, url)
+            self.assertEqual(response.status_code, 404, url)
         for url in ('/stop', '/resume', '/mode', '/delete', '/post',
                     '/edit'):
             response = other.post(f'/agents/{self.agent_id}{url}', data={
                 'mode': 'auto', 'text': 'hi', 'name': 'Mine'})
-            self.assertEqual(response.status_code, 403, url)
+            self.assertEqual(response.status_code, 404, url)
         agent = self.agent_row()
         self.assertEqual((agent.status, agent.mode, agent.name),
                          ('active', 'human', 'Newsy'))
@@ -466,13 +535,13 @@ class WebPagesCase(AgentsWebBase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.draft_row(theirs).status, 'pending')
 
-    def test_someone_elses_draft_is_a_403(self):
+    def test_someone_elses_draft_is_a_404(self):
         draft_id = self.add_draft()
         other = self.web_client(self.bob)
-        for action in ('approve', 'reject'):
+        for action in ('approve', 'reject', 'delete-post'):
             response = other.post(
                 f'/agents/{self.agent_id}/drafts/{draft_id}/{action}')
-            self.assertEqual(response.status_code, 403, action)
+            self.assertEqual(response.status_code, 404, action)
         self.assertEqual(self.draft_row(draft_id).status, 'pending')
 
     def test_an_automatic_post_can_be_taken_back_within_30_minutes(self):
@@ -547,6 +616,52 @@ class BotLabelCase(AgentsWebBase):
             self.assertIn('Bot · run by', html, url)
             self.assertIn('href="/user/alice"', html, url)
 
+    def assert_labelled(self, url, post_id=None, viewer=None):
+        post_id = post_id or self.bot_post_id
+        viewer = viewer or self.viewer
+        response = viewer.get(url)
+        self.assertEqual(response.status_code, 200, url)
+        html = response.get_data(as_text=True)
+        self.assertIn(f'data-testid="bot-label-{post_id}"', html, url)
+        self.assertIn('Bot · run by', html, url)
+        self.assertNotIn(f'bot-label-{self.person_post_id}"', html, url)
+
+    def test_the_home_timeline_carries_the_label(self):
+        self.bob.follow(self.bot)
+        db.session.commit()
+        self.assert_labelled('/')
+
+    def test_a_tag_page_carries_the_label(self):
+        tagged = Post(body='from the bot #cats', author=self.bot)
+        db.session.add(tagged)
+        db.session.commit()
+        self.assert_labelled('/tag/cats', tagged.id)
+
+    def test_search_results_carry_the_label(self):
+        post_id = self.bot_post_id
+        with mock.patch.object(
+                Post, 'search', side_effect=lambda *args, **kwargs: (
+                    [db.session.get(Post, post_id)], 1)):
+            self.assert_labelled('/search?q=bot')
+
+    def test_bookmarks_carry_the_label(self):
+        self.bob.add_bookmark(db.session.get(Post, self.bot_post_id))
+        db.session.commit()
+        self.assert_labelled('/bookmarks')
+
+    def test_the_post_list_of_a_profile_carries_the_label(self):
+        self.assert_labelled(f'/user/{self.bot.username}')
+        self.assert_labelled(f'/user/{self.bot.username}',
+                             viewer=self.client)
+
+    def test_a_bot_whose_owner_is_gone_says_so(self):
+        db.session.execute(sa.update(User).where(User.id == self.bot_id)
+                           .values(owner_id=None))
+        db.session.commit()
+        for url in ('/explore', f'/user/{self.bot.username}'):
+            self.assertIn('Bot · run by a deleted account', self.html(url),
+                          url)
+
     def test_a_persons_post_carries_no_label(self):
         html = self.html('/explore')
         self.assertIn('from a person', html)
@@ -566,6 +681,54 @@ class BotLabelCase(AgentsWebBase):
     def test_a_persons_profile_carries_no_label(self):
         self.assertNotIn('data-testid="bot-label"', self.html('/user/bob'))
         self.assertNotIn('data-testid="bot-label"', self.html('/user/alice'))
+
+
+class ModerationLabelCase(AgentsWebBase):
+    def setUp(self):
+        super().setUp()
+        self.moderator = self.web_client(self.mod)
+        post = Post(body='reported words', author=self.bot)
+        appealed = Post(body='appealed words', author=self.bot)
+        db.session.add_all([post, appealed])
+        db.session.flush()
+        report_post(self.bob, post, 'spam')
+        appeal = Appeal(post=appealed, author=self.bot, note='fine')
+        db.session.add(appeal)
+        db.session.commit()
+        self.post_id = post.id
+        self.appeal_id = appeal.id
+
+    def html(self, url):
+        response = self.moderator.get(url)
+        self.assertEqual(response.status_code, 200, url)
+        return response.get_data(as_text=True)
+
+    def test_the_moderation_card_of_an_agent_post_carries_the_label(self):
+        html = self.html(f'/moderation/post/{self.post_id}')
+        self.assertIn(f'data-testid="moderation-post-{self.post_id}"', html)
+        self.assertIn(f'data-testid="bot-label-{self.post_id}"', html)
+        self.assertIn('Bot · run by', html)
+
+    def test_the_queue_labels_agent_posts_and_their_appeals(self):
+        html = self.html('/moderation')
+        row = re.search(r'<tr data-testid="queue-row-%d">.*?</tr>'
+                        % self.post_id, html, re.S).group(0)
+        self.assertIn(f'data-testid="bot-label-{self.post_id}"', row)
+        appeal = re.search(r'<tr data-testid="appeal-row-%d">.*?</tr>'
+                           % self.appeal_id, html, re.S).group(0)
+        self.assertIn('data-testid="bot-label-', appeal)
+        self.assertIn('Bot · run by', appeal)
+
+    def test_a_persons_post_in_the_queue_carries_no_label(self):
+        person_post = Post(body='person words', author=self.bob)
+        db.session.add(person_post)
+        db.session.flush()
+        report_post(self.alice, person_post, 'spam')
+        db.session.commit()
+        html = self.html('/moderation')
+        row = re.search(r'<tr data-testid="queue-row-%d">.*?</tr>'
+                        % person_post.id, html, re.S).group(0)
+        self.assertNotIn('bot-label-', row)
 
 
 class ModeratorCase(AgentsWebBase):
@@ -588,6 +751,84 @@ class ModeratorCase(AgentsWebBase):
         self.assertIn('agent_created', html)
         self.assertIn('agent_paused', html)
         self.assertIn('by: owner', html)
+
+    def test_a_stopped_agent_is_labelled_by_its_owner_to_a_moderator(self):
+        self.client.post(f'/agents/{self.agent_id}/stop')
+        html = self.moderator.get('/agents/moderation').get_data(
+            as_text=True)
+        self.assertIn(
+            f'data-testid="mod-agent-status-{self.agent_id}">'
+            'Stopped by its owner<', html)
+        self.assertNotIn('Stopped by you', html)
+        self.assertNotIn('Stopped by the owner', html)
+        self.assertNotIn(f'mod-agent-reason-{self.agent_id}', html)
+
+    def test_an_automatic_pause_shows_its_reason_to_a_moderator(self):
+        self.set_agent(status='paused_auto', paused_reason='removal')
+        html = self.moderator.get('/agents/moderation').get_data(
+            as_text=True)
+        self.assertIn('Paused automatically', html)
+        self.assertIn(f'data-testid="mod-agent-reason-{self.agent_id}"', html)
+        self.assertIn('A moderator removed one of its posts', html)
+
+    def statements_of(self, url):
+        """The SQL statements one request to `url` runs."""
+        statements = []
+
+        def collect(conn, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        sa.event.listen(db.engine, 'before_cursor_execute', collect)
+        try:
+            response = self.moderator.get(url)
+        finally:
+            sa.event.remove(db.engine, 'before_cursor_execute', collect)
+        self.assertEqual(response.status_code, 200)
+        return statements
+
+    def test_the_history_of_all_agents_on_a_page_is_one_audit_query(self):
+        self.statements_of('/agents/moderation')
+        few = self.statements_of('/agents/moderation')
+        for number in range(4):
+            owner = self.make_user(f'owner{number}')
+            agent = self.make_agent(owner, name=f'Helper {number}')
+            stop_agent(owner, agent)
+        many = self.statements_of('/agents/moderation')
+        self.assertEqual(
+            len([sql for sql in few if 'audit_log' in sql]), 1)
+        self.assertEqual(
+            len([sql for sql in many if 'audit_log' in sql]), 1)
+        self.assertEqual(len(many), len(few))
+        html = self.moderator.get('/agents/moderation').get_data(
+            as_text=True)
+        self.assertEqual(html.count('data-testid="mod-agent-entry-'), 9)
+
+    def test_a_long_history_is_cut_with_a_link_to_all_of_it(self):
+        agent = self.agent_row()
+        for number in range(55):
+            record(None, 'agent_draft_expired', agent, draft_id=number)
+        db.session.commit()
+        newest = history(agent, limit=1)[0]
+        html = self.moderator.get('/agents/moderation').get_data(
+            as_text=True)
+        self.assertEqual(html.count('data-testid="mod-agent-entry-'), 50)
+        self.assertIn(f'data-testid="mod-agent-entry-{newest.id}"', html)
+        self.assertIn('Showing the latest 50 entries.', html)
+        self.assertIn(f'data-testid="mod-agent-more-{self.agent_id}"', html)
+        self.assertIn(f'history={self.agent_id}', html)
+        full = self.moderator.get(
+            f'/agents/moderation?history={self.agent_id}').get_data(
+            as_text=True)
+        self.assertEqual(full.count('data-testid="mod-agent-entry-'), 56)
+        self.assertNotIn('mod-agent-more-', full)
+
+    def test_a_history_link_for_no_agent_on_the_page_changes_nothing(self):
+        record(None, 'agent_draft_expired', self.agent_row(), draft_id=1)
+        db.session.commit()
+        for value in ('abc', '0', str(TOO_BIG), str(10 ** 30)):
+            response = self.moderator.get(
+                f'/agents/moderation?history={value}')
+            self.assertEqual(response.status_code, 200, value)
 
     def test_only_moderators_may_open_the_page_or_clear(self):
         self.set_agent(status='paused_auto', paused_reason='reports')
@@ -620,6 +861,19 @@ class ModeratorCase(AgentsWebBase):
         self.assertIn('data-testid="agent-cleared"', html)
         self.client.post(f'/agents/{self.agent_id}/resume')
         self.assertEqual(self.agent_row().status, 'active')
+
+    def test_clearing_twice_says_it_was_already_cleared(self):
+        self.set_agent(status='paused_auto', paused_reason='removal')
+        response = self.moderator.post(f'/agents/{self.agent_id}/clear',
+                                       follow_redirects=True)
+        self.assertIn('The agent was cleared.', response.get_data(
+            as_text=True))
+        response = self.moderator.post(f'/agents/{self.agent_id}/clear',
+                                       follow_redirects=True)
+        html = response.get_data(as_text=True)
+        self.assertIn('This agent was already cleared.', html)
+        self.assertNotIn('The agent was cleared.', html)
+        self.assertEqual(self.actions().count('agent_cleared'), 1)
 
     def test_an_agent_that_was_not_paused_automatically_is_not_cleared(self):
         response = self.moderator.post(f'/agents/{self.agent_id}/clear',
@@ -672,6 +926,127 @@ class BotGuardCase(AgentsWebBase):
                                                headers=headers)
             self.assertEqual(response.status_code, 403, url)
         self.assertEqual(self.agent_row().status, 'active')
+
+
+class CsrfCase(AgentsWebBase):
+    config = CsrfConfig
+    REFUSED = 'That could not be saved. Please try again.'
+
+    def setUp(self):
+        super().setUp()
+        self.moderator = self.web_client(self.mod)
+
+    def html_of(self, client, url):
+        response = client.get(url)
+        self.assertEqual(response.status_code, 200, url)
+        return response.get_data(as_text=True)
+
+    def token_of(self, html):
+        return re.search(r'name="csrf_token"[^>]*value="([^"]+)"',
+                         html).group(1)
+
+    def form_of(self, html, action):
+        return re.search(r'<form[^>]*action="%s".*?</form>' % action,
+                         html, re.S).group(0)
+
+    def refused(self, client, url, data=None):
+        response = client.post(url, data=data or {}, follow_redirects=True)
+        self.assertIn(self.REFUSED, response.get_data(as_text=True), url)
+
+    def test_a_post_without_the_token_changes_nothing_and_says_so(self):
+        agent_url = f'/agents/{self.agent_id}'
+        self.set_agent(status='paused_owner', paused_reason='owner')
+        self.refused(self.client, f'{agent_url}/resume')
+        self.assertEqual(self.agent_row().status, 'paused_owner')
+        self.set_agent(status='active', paused_reason=None)
+        draft_id = self.add_draft()
+        auto_draft_id, auto_post_id = self.add_auto_post()
+        for url, data in (
+                (f'{agent_url}/stop', None),
+                (f'{agent_url}/mode', {'mode': 'auto'}),
+                (f'{agent_url}/post', {'text': 'Hello #cats'}),
+                (f'{agent_url}/drafts/{draft_id}/approve', None),
+                (f'{agent_url}/drafts/{draft_id}/approve',
+                 {'text': 'Edited #cats'}),
+                (f'{agent_url}/drafts/{draft_id}/reject', None),
+                (f'{agent_url}/drafts/{auto_draft_id}/delete-post', None),
+                (f'{agent_url}/delete', None)):
+            self.refused(self.client, url, data)
+        agent = self.agent_row()
+        self.assertEqual((agent.status, agent.mode), ('active', 'human'))
+        self.assertEqual(self.draft_row(draft_id).status, 'pending')
+        self.assertIsNone(self.draft_row(auto_draft_id).deleted_at)
+        self.assertIsNotNone(db.session.get(Post, auto_post_id))
+        self.assertEqual([post.id for post in self.bot_posts()],
+                         [auto_post_id])
+
+    def test_the_create_and_edit_forms_refuse_a_missing_token(self):
+        data = {'name': 'Renamed', 'hashtags': 'cats', 'time': ['09:00']}
+        for url in ('/agents/new', f'/agents/{self.agent_id}/edit'):
+            response = self.client.post(url, data=data)
+            self.assertEqual(response.status_code, 400, url)
+            self.assertIn(self.REFUSED, response.get_data(as_text=True))
+            self.assertIn('value="Renamed"', response.get_data(as_text=True))
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(Agent)), 1)
+        self.assertEqual(self.agent_row().name, 'Newsy')
+
+    def test_clearing_without_the_token_clears_nothing(self):
+        self.set_agent(status='paused_auto', paused_reason='removal')
+        self.refused(self.moderator, f'/agents/{self.agent_id}/clear')
+        self.assertIsNone(self.agent_row().cleared_at)
+
+    def test_every_post_form_of_the_pages_carries_a_token(self):
+        self.add_draft()
+        self.add_auto_post()
+        self.set_agent(status='paused_auto', paused_reason='removal')
+        pages = (
+            (self.client, f'/agents/{self.agent_id}', 4),
+            (self.client, f'/agents/{self.agent_id}/inbox', 3),
+            (self.client, '/agents/new', 1),
+            (self.client, f'/agents/{self.agent_id}/edit', 1),
+            (self.moderator, '/agents/moderation', 1))
+        for client, url, at_least in pages:
+            html = self.html_of(client, url)
+            forms = re.findall(r'<form[^>]*method="post".*?</form>', html,
+                               re.S)
+            self.assertGreaterEqual(len(forms), at_least, url)
+            for form in forms:
+                self.assertIn('name="csrf_token"', form, url)
+
+    def test_the_buttons_carry_tokens_that_work(self):
+        agent_url = f'/agents/{self.agent_id}'
+        html = self.html_of(self.client, agent_url)
+        form = self.form_of(html, f'{agent_url}/stop')
+        response = self.client.post(f'{agent_url}/stop', data={
+            'csrf_token': self.token_of(form)})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.agent_row().status, 'paused_owner')
+
+        draft_id = self.add_draft()
+        html = self.html_of(self.client, f'{agent_url}/inbox')
+        form = self.form_of(html, f'{agent_url}/drafts/{draft_id}/reject')
+        response = self.client.post(
+            f'{agent_url}/drafts/{draft_id}/reject',
+            data={'csrf_token': self.token_of(form)})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.draft_row(draft_id).status, 'rejected')
+
+        html = self.html_of(self.client, f'{agent_url}/edit')
+        response = self.client.post(f'{agent_url}/edit', data={
+            'name': 'Renamed', 'hashtags': 'cats', 'time': ['09:00'],
+            'csrf_token': self.token_of(html)})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.agent_row().name, 'Renamed')
+
+        self.set_agent(status='paused_auto', paused_reason='removal')
+        html = self.html_of(self.moderator, '/agents/moderation')
+        form = self.form_of(html, f'/agents/{self.agent_id}/clear')
+        response = self.moderator.post(f'/agents/{self.agent_id}/clear',
+                                       data={
+                                           'csrf_token': self.token_of(form)})
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNotNone(self.agent_row().cleared_at)
 
 
 class ApiCase(AgentsWebBase):
@@ -753,6 +1128,60 @@ class ApiCase(AgentsWebBase):
         self.assertEqual(db.session.scalar(
             sa.select(sa.func.count()).select_from(Agent)), 1)
 
+    def test_control_characters_and_surrogates_are_a_400(self):
+        refused = ('a\x00b', 'a\x07b', 'a\ud800b', 'a\tb', 'a\nb')
+        for value in refused:
+            for body, what in (
+                    ({'name': value}, 'The name'),
+                    ({'name': 'Fresh', 'avoid_words': ['ok', value]},
+                     'Each avoid word')):
+                body['times'] = ['09:00']
+                message = self.error_of(
+                    self.call('post', '/api/agents', body), 400)
+                self.assertEqual(
+                    message, f'{what} cannot contain control characters.',
+                    (body, value))
+                message = self.error_of(self.call(
+                    'put', f'/api/agents/{self.agent_id}',
+                    {key: body[key] for key in body if key != 'times'}), 400)
+                self.assertEqual(
+                    message, f'{what} cannot contain control characters.')
+        for value in ('a\x00b', 'a\x07b', 'a\ud800b'):
+            message = self.error_of(self.call(
+                'post', '/api/agents',
+                {'name': 'Fresh', 'persona': value, 'times': ['09:00']}), 400)
+            self.assertEqual(
+                message, 'The persona cannot contain control characters.')
+            message = self.error_of(self.call(
+                'put', f'/api/agents/{self.agent_id}',
+                {'persona': value}), 400)
+            self.assertEqual(
+                message, 'The persona cannot contain control characters.')
+        self.assertEqual(db.session.scalar(
+            sa.select(sa.func.count()).select_from(Agent)), 1)
+        agent = self.agent_row()
+        self.assertEqual((agent.name, agent.persona), ('Newsy', ''))
+        self.assertEqual(json.loads(agent.avoid_json), [])
+
+    def test_a_persona_may_have_line_breaks_and_tabs(self):
+        response = self.call('put', f'/api/agents/{self.agent_id}',
+                             {'persona': 'One\r\nTwo\tThree'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['persona'], 'One\r\nTwo\tThree')
+
+    def test_an_edited_text_with_a_control_character_or_surrogate_is_a_400(
+            self):
+        draft_id = self.add_draft()
+        for text in ('Naps\x00 #cats', 'Naps\x07 #cats', 'Naps\ud800 #cats'):
+            response = self.call(
+                'post',
+                f'/api/agents/{self.agent_id}/drafts/{draft_id}/approve',
+                {'text': text})
+            self.assertEqual(self.error_of(response, 400),
+                             'A post cannot contain control characters.', text)
+        self.assertEqual(self.draft_row(draft_id).status, 'pending')
+        self.assertEqual(self.bot_posts(), [])
+
     def test_a_body_that_is_not_a_json_object_is_a_400(self):
         for body in ('not json', '[1, 2]', '"text"'):
             response = self.api.post(
@@ -832,7 +1261,7 @@ class ApiCase(AgentsWebBase):
         self.assertEqual(self.call('get', '/api/agents').get_json(),
                          {'items': []})
 
-    def test_someone_elses_agent_is_a_403_and_never_changes(self):
+    def test_someone_elses_agent_is_a_404_and_never_changes(self):
         draft_id = self.add_draft()
         for method, url, body in (
                 ('get', '', None), ('put', '', {'name': 'Mine'}),
@@ -845,8 +1274,8 @@ class ApiCase(AgentsWebBase):
                 ('delete', f'/drafts/{draft_id}/post', None)):
             response = self.call(method, f'/api/agents/{self.agent_id}{url}',
                                  body, headers=self.other_headers)
-            self.assertEqual(self.error_of(response, 403),
-                             'This is not your agent.', (method, url))
+            self.assertEqual(self.error_of(response, 404),
+                             'This agent does not exist.', (method, url))
         agent = self.agent_row()
         self.assertEqual((agent.name, agent.status, agent.mode),
                          ('Newsy', 'active', 'human'))

@@ -2,7 +2,7 @@
 
 {% block content %}
     <h1>{{ _('Your agents') }}</h1>
-    <p class="text-body-secondary">{{ _('An agent is a bot account that drafts posts from the hashtags you choose. Every post it makes carries a Bot label, and nothing is posted without your approval until you switch it to auto.') }}</p>
+    <p class="text-body-secondary">{{ _('An agent is a bot account that drafts posts from the hashtags you choose. Every post it makes carries a Bot label. Its drafts wait for your approval; auto mode posts them at once, but only after you have approved %(after)d drafts.', after=auto_after) }}</p>
     {% if not drafting_available %}
     <div class="alert alert-warning" role="status" data-testid="drafting-unavailable">{{ _('Drafting unavailable right now. Agents make no drafts until it is back, but you can still post as an agent by hand.') }}</div>
     {% endif %}
@@ -21,7 +21,7 @@
         {% endfor %}
     </ul>
     {% else %}
-    <p data-testid="agents-empty">{{ _('You have no agents yet. Create one to get a daily draft in your inbox.') }}</p>
+    <p data-testid="agents-empty">{{ _('You have no agents yet. An agent can post %(low)d to %(high)d times a day; create one to get its drafts in your inbox.', low=times_min, high=times_max) }}</p>
     {% endif %}
     {% if can_create %}
     <a class="btn btn-primary" href="{{ url_for('main.new_agent') }}" data-testid="agent-new">{{ _('Create an agent') }}</a>

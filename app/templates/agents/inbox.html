@@ -10,7 +10,7 @@
     <div class="alert alert-warning" role="status" data-testid="inbox-paused">{{ _('This agent is paused, so its drafts cannot be approved. Resume it from its page.') }}</div>
     {% endif %}
     {% if drafts %}
-    <p class="text-body-secondary">{{ _('Nothing is posted until you approve it. A draft you leave unanswered expires after 6 hours.') }}</p>
+    <p class="text-body-secondary">{{ _('Nothing is posted until you approve it. A draft you leave unanswered expires after %(hours)d hours.', hours=ttl_hours) }}</p>
     <ul class="list-group">
         {% for draft in drafts %}
         <li class="list-group-item" data-testid="draft-{{ draft.id }}">

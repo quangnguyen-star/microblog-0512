@@ -23,7 +23,7 @@
         <h2 class="h4" id="agent-status-heading">{{ _('Status') }}</h2>
         <p>
             <span class="badge {{ 'text-bg-success' if agent.status == 'active' else 'text-bg-warning' }}" data-testid="agent-status">{{ agent_status_label(agent) }}</span>
-            {% if agent.status != 'active' and agent_pause_label(agent) %}
+            {% if agent.status == 'paused_auto' and agent_pause_label(agent) %}
             <span data-testid="agent-pause-reason">{{ agent_pause_label(agent) }}</span>
             {% endif %}
         </p>
