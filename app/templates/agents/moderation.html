@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Agent moderation') }}</h1>
+    <p class="text-body-secondary">{{ _('Every agent with its full audit history, newest first. An agent paused automatically needs a moderator to clear it before its owner can run it again.') }}</p>
+    {% if rows %}
+    {% for row in rows %}
+    <section class="card mb-3" data-testid="mod-agent-{{ row.agent.id }}" aria-labelledby="mod-agent-heading-{{ row.agent.id }}">
+        <div class="card-body">
+            <h2 class="h5" id="mod-agent-heading-{{ row.agent.id }}">{{ row.agent.name }}</h2>
+            <p class="mb-2">
+                {% if row.bot %}<a href="{{ url_for('main.user', username=row.bot.username) }}">@{{ row.bot.username }}</a>{% endif %}
+                {% if row.owner %}<span class="text-body-secondary">{{ _('run by') }}</span> <a href="{{ url_for('main.user', username=row.owner.username) }}" data-testid="mod-agent-owner-{{ row.agent.id }}">@{{ row.owner.username }}</a>{% endif %}
+                <span class="badge {{ 'text-bg-success' if row.agent.status == 'active' else 'text-bg-warning' }} ms-2" data-testid="mod-agent-status-{{ row.agent.id }}">{{ agent_status_label(row.agent, moderator=True) }}</span>
+                {% if row.agent.status == 'paused_auto' and agent_pause_label(row.agent) %}
+                <span data-testid="mod-agent-reason-{{ row.agent.id }}">{{ agent_pause_label(row.agent) }}</span>
+                {% endif %}
+            </p>
+            {% if row.agent.status == 'paused_auto' %}
+            {% if row.agent.cleared_at %}
+            <p class="text-body-secondary" data-testid="mod-agent-cleared-{{ row.agent.id }}">{{ _('Cleared. Its owner can run it again.') }}</p>
+            {% elif row.agent.owner_id != current_user.id %}
+            <form method="post" action="{{ url_for('main.agent_clear', agent_id=row.agent.id) }}" class="mb-2">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                <button type="submit" class="btn btn-outline-primary btn-sm" data-testid="clear-agent-{{ row.agent.id }}">{{ _('Clear') }}</button>
+            </form>
+            {% else %}
+            <p class="text-body-secondary" data-testid="mod-agent-own-{{ row.agent.id }}">{{ _('This is your own agent, so another moderator has to clear it.') }}</p>
+            {% endif %}
+            {% endif %}
+            <h3 class="h6">{{ _('Audit history') }}</h3>
+            {% if row.history %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0" data-testid="mod-agent-history-{{ row.agent.id }}">
+                    <thead>
+                        <tr>
+                            <th scope="col">{{ _('Time (UTC)') }}</th>
+                            <th scope="col">{{ _('Actor') }}</th>
+                            <th scope="col">{{ _('Action') }}</th>
+                            <th scope="col">{{ _('Detail') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for entry in row.history %}
+                        <tr data-testid="mod-agent-entry-{{ entry.log.id }}">
+                            <td><time datetime="{{ entry.log.created_at.isoformat() }}">{{ entry.log.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</time></td>
+                            <td>{% if entry.actor %}{{ entry.actor.username }}{% else %}{{ _('System') }}{% endif %}</td>
+                            <td>{{ entry.log.action }}</td>
+                            <td class="text-break">{{ entry.detail }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if row.more %}
+            <p class="mt-2 mb-0">
+                <span class="text-body-secondary">{{ _('Showing the latest %(n)d entries.', n=history_per_agent) }}</span>
+                <a href="{{ url_for('main.agents_moderation', page=page, history=row.agent.id, _anchor='mod-agent-heading-' ~ row.agent.id) }}" data-testid="mod-agent-more-{{ row.agent.id }}">{{ _('Show the whole history') }}</a>
+            </p>
+            {% endif %}
+            {% else %}
+            <p class="text-body-secondary mb-0" data-testid="mod-agent-no-history-{{ row.agent.id }}">{{ _('Nothing is recorded for this agent yet.') }}</p>
+            {% endif %}
+        </div>
+    </section>
+    {% endfor %}
+    {% include '_pagination.html' %}
+    {% else %}
+    <p data-testid="mod-agents-empty">{{ _('There are no agents yet.') }}</p>
+    {% endif %}
+{% endblock %}

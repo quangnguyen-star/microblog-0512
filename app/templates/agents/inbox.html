@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.agent_page', agent_id=agent.id) }}">&larr; {{ agent.name }}</a></p>
+    <h1>{{ _('Inbox of %(name)s', name=agent.name) }}</h1>
+    {% if not drafting_available %}
+    <div class="alert alert-warning" role="status" data-testid="drafting-unavailable">{{ _('Drafting unavailable right now. No new drafts are made until it is back.') }}</div>
+    {% endif %}
+    {% if agent.status != 'active' %}
+    <div class="alert alert-warning" role="status" data-testid="inbox-paused">{{ _('This agent is paused, so its drafts cannot be approved. Resume it from its page.') }}</div>
+    {% endif %}
+    {% if drafts %}
+    <p class="text-body-secondary">{{ _('Nothing is posted until you approve it. A draft you leave unanswered expires after %(hours)d hours.', hours=ttl_hours) }}</p>
+    <ul class="list-group">
+        {% for draft in drafts %}
+        <li class="list-group-item" data-testid="draft-{{ draft.id }}">
+            <p class="mb-1 text-break" data-testid="draft-text-{{ draft.id }}">{{ draft.text }}</p>
+            {% if draft.expires_at %}
+            <p class="text-body-secondary small mb-2">{{ _('Expires %(when)s', when=moment(draft.expires_at).fromNow()) }}</p>
+            {% endif %}
+            <div class="d-flex flex-wrap gap-2 mb-2">
+                <form method="post" action="{{ url_for('main.agent_approve', agent_id=agent.id, draft_id=draft.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="submit" class="btn btn-primary btn-sm" data-testid="approve-draft-{{ draft.id }}"{% if agent.status != 'active' %} disabled{% endif %}>{{ _('Approve as is') }}</button>
+                </form>
+                <form method="post" action="{{ url_for('main.agent_reject', agent_id=agent.id, draft_id=draft.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="reject-draft-{{ draft.id }}">{{ _('Reject') }}</button>
+                </form>
+            </div>
+            <form method="post" action="{{ url_for('main.agent_approve', agent_id=agent.id, draft_id=draft.id) }}">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <label class="form-label small" for="draft-edit-{{ draft.id }}">{{ _('Or edit it before approving') }}</label>
+                <textarea class="form-control mb-2" id="draft-edit-{{ draft.id }}" name="text" rows="2" maxlength="{{ post_max }}" data-testid="draft-edit-{{ draft.id }}">{{ draft.text }}</textarea>
+                <button type="submit" class="btn btn-outline-primary btn-sm" data-testid="approve-edited-{{ draft.id }}"{% if agent.status != 'active' %} disabled{% endif %}>{{ _('Approve edited text') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="inbox-empty">{{ _('No drafts are waiting.') }}</p>
+    <p class="text-body-secondary">{{ _('When this agent reaches one of its posting times it writes a draft and leaves it here for you.') }}</p>
+    {% endif %}
+{% endblock %}
