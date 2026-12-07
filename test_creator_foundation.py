@@ -166,8 +166,7 @@ FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/lists'))
-API_STUBS = (
-    ('get', '/api/me/exports'),)
+API_STUBS = ()
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
@@ -199,8 +198,7 @@ STUB_MODULES = (
 # The job entry points the platform registers (app/jobs.py), each in the
 # module that will own it.
 JOB_FUNCTIONS = (
-    ('app.analytics.exports', 'exports_job'),
-    ('app.analytics.insights', 'insights_job'))
+    ('app.analytics.insights', 'insights_job'),)
 JOB_KEYS = (
     ('ROOMS_TICK_JOB_SECONDS', 60), ('ROOM_RECAPS_JOB_SECONDS', 60),
     ('CHAT_PURGE_JOB_SECONDS', 86400), ('RENEWALS_JOB_SECONDS', 3600),

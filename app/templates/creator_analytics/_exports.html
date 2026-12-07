@@ -1,0 +1,68 @@
+{% set panel = analytics_exports() %}
+<section id="exports" class="mb-4" data-testid="exports">
+    <h2 class="h4">{{ _('Exports') }}</h2>
+    <p class="text-body-secondary">{{ _('Download your daily totals or the stats of each post as a file. We build it in the background and email you when it is ready. You can ask for %(limit)d a day, and a range can be up to %(days)d days.', limit=panel.limit, days=panel.max_days) }}</p>
+
+    <form method="post" action="{{ url_for('main.request_analytics_export') }}" class="row g-3 mb-3" data-testid="export-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="export-kind">{{ _('What to export') }}</label>
+            <select class="form-select" id="export-kind" name="kind" data-testid="export-kind">
+                {% for value, name in panel.kinds %}
+                <option value="{{ value }}">{{ name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-2">
+            <label class="form-label" for="export-format">{{ _('File format') }}</label>
+            <select class="form-select" id="export-format" name="format" data-testid="export-format">
+                {% for value, name in panel.formats %}
+                <option value="{{ value }}">{{ name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="export-from">{{ _('From') }}</label>
+            <input class="form-control" type="date" id="export-from" name="from" value="{{ panel.first }}" required data-testid="export-from">
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="export-to">{{ _('To') }}</label>
+            <input class="form-control" type="date" id="export-to" name="to" value="{{ panel.last }}" required data-testid="export-to">
+        </div>
+        <div class="col-12">
+            <button type="submit" class="btn btn-primary" data-testid="export-submit"{{ ' disabled' if not panel.left_today }}>{{ _('Request export') }}</button>
+            <span class="text-body-secondary ms-2" data-testid="export-left">{{ ngettext('%(num)d request left today', '%(num)d requests left today', panel.left_today) }}</span>
+        </div>
+    </form>
+
+    {% if panel.rows %}
+    <div class="table-responsive">
+        <table class="table align-middle" data-testid="export-list">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Export') }}</th>
+                    <th scope="col">{{ _('Range') }}</th>
+                    <th scope="col">{{ _('Status') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Download') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in panel.rows %}
+                <tr data-testid="export-{{ item.id }}">
+                    <td>{{ _('Daily totals') if item.kind == 'daily' else _('Stats of each post') }} ({{ item.format|upper }})</td>
+                    <td>{{ item['from'] }} &ndash; {{ item['to'] }}</td>
+                    <td data-testid="export-status-{{ item.id }}">{{ item.status_label }}</td>
+                    <td>
+                        {% if item.download_url %}
+                        <a class="btn btn-sm btn-outline-primary" href="{{ item.download_url }}" data-testid="export-download-{{ item.id }}">{{ _('Download') }}</a>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-body-secondary" data-testid="export-empty">{{ _('You have not asked for an export yet. Choose what you want above and we will build it for you.') }}</p>
+    {% endif %}
+</section>
