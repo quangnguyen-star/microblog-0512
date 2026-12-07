@@ -935,7 +935,7 @@ class OverRoomSignalTests(ServiceCase):
 class RecapCase(ServiceCase):
     def ended_room(self, lines=CHAT, host=None):
         """A live room with bob and carol in it, their lines said (three, by
-        default: the fewest a recap is made from), ended."""
+        default), ended."""
         room = self.live_room(self.bob, self.carol, host=host)
         users = itertools.cycle((self.bob, self.carol))
         for body in lines:
@@ -1011,35 +1011,37 @@ class RecapJobTests(RecapCase):
         self.assertEqual(lines[0], '- line-004')
         self.assertEqual(lines[-1], '- line-303')
 
-    def test_a_room_with_fewer_than_3_lines_costs_no_call(self):
-        self.assertEqual(recap.CHAT_LINES_MIN, 3)
-        for lines in ((), CHAT[:1], CHAT[:2]):
-            with self.subTest(lines=len(lines)):
-                room = self.ended_room(lines)
-                counts, upstream = self.run_job()
-                self.assertEqual(
-                    counts, {'ready': 0, 'unavailable': 1, 'failed': 0})
-                self.assertEqual(upstream.prompts, [])
-                row = self.recap_of(room)
-                self.assertEqual(
-                    (row.status, row.error, row.summary, self.topics(row)),
-                    ('unavailable', 'few_lines', None, []))
+    def test_a_room_with_no_chat_costs_no_call(self):
+        self.assertEqual(recap.CHAT_LINES_MIN, 1)
+        room = self.ended_room(())
+        counts, upstream = self.run_job()
+        self.assertEqual(counts,
+                         {'ready': 0, 'unavailable': 1, 'failed': 0})
+        self.assertEqual(upstream.prompts, [])
+        row = self.recap_of(room)
+        self.assertEqual(
+            (row.status, row.error, row.summary, self.topics(row)),
+            ('unavailable', 'few_lines', None, []))
         self.assertEqual(self.count(GeminiCall), 0)
         self.assertEqual(self.count(UsageCounter), 0)
         self.assertEqual(self.count(Notice, kind='room_recap_ready'), 0)
 
-    def test_deleted_lines_do_not_count_towards_the_3(self):
+    def test_deleted_lines_do_not_count_as_chat(self):
         room = self.live_room(self.bob)
-        lines = [self.put_line(self.bob, room, f'line {number}',
-                               NOW + number * SECOND) for number in range(3)]
-        chat.delete_line(self.host, room.id, lines[0].id, now=NOW)
+        line = self.put_line(self.bob, room, 'line 0', NOW)
+        chat.delete_line(self.host, room.id, line.id, now=NOW)
         service.end_room(self.host, room.id, now=NOW + HOUR)
-        self.assertEqual(self.run_job()[0]['unavailable'], 1)
+        counts, upstream = self.run_job()
+        self.assertEqual(counts['unavailable'], 1)
+        self.assertEqual(upstream.prompts, [])
         self.assertEqual(self.recap_of(room).error, 'few_lines')
 
-    def test_3_lines_are_enough(self):
-        room = self.ended_room(CHAT[:3])
-        self.assertEqual(self.run_job()[0]['ready'], 1)
+    def test_one_line_is_enough_to_ask_about_the_room(self):
+        room = self.ended_room(CHAT[:1])
+        counts, upstream = self.run_job()
+        self.assertEqual(counts['ready'], 1)
+        self.assertEqual(len(upstream.prompts), 1)
+        self.assertIn('- I love jazz', upstream.prompts[0])
         self.assertEqual(self.recap_of(room).status, 'ready')
 
     def test_the_host_is_told_the_recap_is_ready(self):
@@ -1486,7 +1488,7 @@ class RecapQuotaTests(RecapCase):
         self.ended_room()
         self.run_job()
         self.app.config['GEMINI_API_KEY'] = FAKE_KEY
-        self.ended_room(CHAT[:2])
+        self.ended_room(())
         self.run_job()
         self.assertEqual(self.count(UsageCounter), 0)
 
@@ -1744,7 +1746,7 @@ class PostRecapTests(RecapCase):
             f'By hand {BASE_URL}/live/{other.id}')
 
     def test_a_room_with_no_summary_can_be_posted_about(self):
-        other = self.ended_room(CHAT[:1])
+        other = self.ended_room(())
         self.run_job()
         self.assertEqual(self.recap_of(other).error, 'few_lines')
         self.assertEqual(

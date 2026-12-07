@@ -35,9 +35,10 @@ from app.rooms import RoomError, service
 FEATURE = 'room_recap'
 PROMPT_VERSION = 'p2'
 CHAT_LINES_MAX = 300
-# A room with fewer lines than this has nothing to summarise: it gets an
-# unavailable recap and no call.
-CHAT_LINES_MIN = 3
+# A room with fewer lines than this has nothing to summarise (the title alone
+# would make the model invent a summary): it gets an unavailable recap and no
+# call. Any room with a line is asked about.
+CHAT_LINES_MIN = 1
 SUMMARY_WORDS_MAX = 80
 TOPICS_MAX = 5
 TOPIC_CHARS_MAX = 40
