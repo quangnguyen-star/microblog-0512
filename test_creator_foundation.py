@@ -165,9 +165,9 @@ NEW_AUDIT_ACTIONS = (
 FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
-             ('get', '/creator/analytics'), ('get', '/lists'))
+             ('get', '/lists'))
 API_STUBS = (
-    ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
+    ('get', '/api/me/exports'),)
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',

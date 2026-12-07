@@ -3,7 +3,8 @@
 What happens to a creator's account and posts is written down as raw events
 and rolled up into one row per creator and day. The dashboard, the exports and
 the weekly insights read the rollups; nothing reads the raw events but the
-rollup job.
+rollup job and the best hour of the week on the dashboard, which needs the
+hour of each event (`docs/creator-analytics.md`).
 
 | Piece | File |
 | --- | --- |
