@@ -95,9 +95,10 @@ def get_audio_room_recap(id):
 @token_auth.login_required
 def post_audio_room_recap(id):
     """Post about an ended room as its host: `{text}` is the short text in
-    front of the address of the ended page (a short one is made from the
-    recap when there is none). The address is on PUBLIC_BASE_URL, or on the
-    address of this request when that is not set."""
+    front of the address of the ended page (one made from the title of a
+    public room when there is none). The room's recap must be settled. The
+    address is on PUBLIC_BASE_URL, or on the address of this request when
+    that is not set."""
     viewer = token_auth.current_user()
     data = json_object() if request.data else {}
     base_url = current_app.config.get('PUBLIC_BASE_URL') or request.host_url
