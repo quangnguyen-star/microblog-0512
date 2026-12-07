@@ -27,9 +27,9 @@ jobs:
     secrets: inherit
     with:
       environments: '["beta","production"]'
-      smoke_path: '/'
+      smoke_path: '/auth/login'
       smoke_port: '5000'
-      smoke_accept: '^[234]'
+      smoke_accept: '^[23]'
       smoke_postgres: 'true'
     permissions:
       # OIDC: the token GitHub mints here is what Google exchanges for the deploy
