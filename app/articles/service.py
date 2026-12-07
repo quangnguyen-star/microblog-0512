@@ -129,9 +129,16 @@ def plain_text(body_md):
 # Field validation
 
 def refuse_nul(value):
-    """A 400 for text with a NUL character, which PostgreSQL cannot store."""
+    """A 400 for text the database cannot store: one with a NUL character,
+    which PostgreSQL refuses, or with a lone surrogate (category Cs), which
+    does not encode to UTF-8, so the driver would fail on it at the commit."""
     if '\x00' in value:
         raise ArticleError(400, _l('The text cannot contain a NUL character.'))
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        raise ArticleError(400, _l(
+            'The text cannot contain a lone surrogate character.')) from None
 
 
 def clean_title(value):
@@ -181,6 +188,7 @@ def clean_tags(values):
     for value in values:
         if not isinstance(value, str):
             raise ArticleError(400, _l('The tags must be text.'))
+        refuse_nul(value)
         name = value.strip().lstrip('#').lower()
         if not name:
             continue
