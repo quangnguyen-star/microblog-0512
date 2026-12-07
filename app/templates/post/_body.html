@@ -1,4 +1,4 @@
-{% set shown = post_view(post, current_user) %}{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ shown.body }}</span>
+{% set shown = post_view(post, current_user) %}{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ shown|linkify(post) }}</span>
                 {% if shown.gif_url %}
                 <div class="mt-2">
                     <img src="{{ shown.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">

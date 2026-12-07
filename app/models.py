@@ -246,14 +246,14 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             self.following.add(user)
             from app.feed.signals import record_signal
             record_signal(self.id, 'follow_author', author_id=user.id)
-            from app.analytics import events
-            events.record_event('follow', user.id, actor_id=self.id)
+            from app.analytics import hooks
+            hooks.follow_changed('follow', user, self)
 
     def unfollow(self, user):
         if self.is_following(user):
             self.following.remove(user)
-            from app.analytics import events
-            events.record_event('unfollow', user.id, actor_id=self.id)
+            from app.analytics import hooks
+            hooks.follow_changed('unfollow', user, self)
 
     def is_following(self, user):
         query = self.following.select().where(User.id == user.id)

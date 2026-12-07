@@ -10,7 +10,7 @@ from typing import Any, Optional
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
 from app import db
-from app.analytics import events as analytics_events
+from app.analytics import hooks as analytics_hooks
 from app.creator import gating
 from app.models import Offer, User
 
@@ -50,11 +50,11 @@ def post_view(post, viewer):
 
 def render_post_view(post, viewer):
     """post_view for a post a page is about to show, which also tells the
-    analytics that the post was viewed."""
-    analytics_events.record_event(
-        'post_view', post.user_id, post_id=post.id,
-        actor_id=getattr(viewer, 'id', None))
-    return post_view(post, viewer)
+    analytics that the post was viewed (queued, not stored: a locked post and
+    the author's own view are not views)."""
+    view = post_view(post, viewer)
+    analytics_hooks.post_rendered(post, viewer, view.locked)
+    return view
 
 
 def post_json(post, viewer):
