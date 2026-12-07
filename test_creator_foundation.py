@@ -168,7 +168,6 @@ WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'))
 API_STUBS = (
     ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
-    ('get', '/api/offers'),
     ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
@@ -203,7 +202,6 @@ STUB_MODULES = (
 JOB_FUNCTIONS = (
     ('app.rooms.recap', 'room_recaps_job'),
     ('app.rooms.chat', 'chat_purge_job'),
-    ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
     ('app.analytics.exports', 'exports_job'),
     ('app.analytics.insights', 'insights_job'))
 JOB_KEYS = (
@@ -1000,7 +998,7 @@ class ErrorTests(ModelCase):
 
 class PostViewTests(ModelCase):
     JSON_KEYS = {'id', 'body', 'timestamp', 'language', 'gif_url', 'user_id',
-                 'username'}
+                 'username', 'sponsored_by'}
 
     def test_an_ordinary_post_shows_its_text_and_gif(self):
         post = self.add_post(self.alice, 'hello', gif_url=GIF)
@@ -1045,7 +1043,8 @@ class PostViewTests(ModelCase):
         self.assertEqual(
             keys, {'id', 'body', 'timestamp', 'language', 'gif_url',
                    'content_warning', 'user_id', 'username', 'tags',
-                   'like_count', 'edited_at', 'article_id', 'bot'})
+                   'like_count', 'edited_at', 'article_id', 'bot',
+                   'sponsored_by'})
         data, = post_dicts([post], self.bob)
         self.assertEqual((data['body'], data['gif_url']), ('secret', GIF))
         with mock.patch('app.creator.gating.locked_for',

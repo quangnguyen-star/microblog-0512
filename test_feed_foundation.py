@@ -51,7 +51,7 @@ POST_COLUMNS = ('content_warning', 'edited_at', 'article_id')
 POST_KEYS = {
     'id', 'body', 'timestamp', 'language', 'gif_url', 'content_warning',
     'user_id', 'username', 'tags', 'like_count', 'edited_at', 'article_id',
-    'bot'}
+    'bot', 'sponsored_by'}
 NEW_NOTICE_TEXTS = {
     'article_returned_to_draft': 'Your article was returned to draft.',
     'agent_paused': 'One of your agents was paused.',
@@ -806,7 +806,7 @@ class SerializeTests(ModelCase):
             'language': 'en', 'gif_url': None, 'content_warning': None,
             'user_id': self.alice.id, 'username': 'alice', 'tags': [],
             'like_count': 0, 'edited_at': None, 'article_id': None,
-            'bot': None})
+            'bot': None, 'sponsored_by': None})
 
     def test_tags_likes_warning_and_edit_time_are_filled_in(self):
         post = self.add_post(self.alice, 'hello #python #apps',

@@ -140,7 +140,8 @@ def edit_post(user, post, body, content_warning, now=None):
     """Replace the post's body and content warning and return the post.
 
     Only the author may, else 403. A hidden or removed post, the companion
-    post of an article (edit the article instead) or one posted more than 30
+    post of an article (edit the article instead), a sponsored post (the
+    brand approved and paid for the text it saw) or one posted more than 30
     minutes before `now` is 409. The body and warning are checked after that:
     400 for an empty, over-long or NUL-bearing body and for a warning past 60
     characters; a blank warning removes it. An edit that changes nothing is
@@ -170,6 +171,8 @@ def edit_post(user, post, body, content_warning, now=None):
             raise PostExtError(409, _l('This post can no longer be edited.'))
         if post.article_id is not None:
             raise PostExtError(409, _l('Edit the article instead.'))
+        if post.sponsor_offer_id is not None:
+            raise PostExtError(409, _l('A sponsored post cannot be edited.'))
         if now > naive_utc(post.timestamp) + EDIT_WINDOW:
             raise PostExtError(
                 409, _l('A post can only be edited within 30 minutes.'))

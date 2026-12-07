@@ -258,7 +258,7 @@ class HiddenPostsCase(unittest.TestCase):
             self.assertEqual(
                 set(data['post']),
                 {'id', 'body', 'timestamp', 'language', 'gif_url', 'user_id',
-                 'username'})
+                 'username', 'sponsored_by'})
 
 
 class MigrationCase(unittest.TestCase):

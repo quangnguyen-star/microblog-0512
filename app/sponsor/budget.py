@@ -13,7 +13,7 @@ import re
 import sqlalchemy as sa
 from flask_babel import lazy_gettext as _l
 from app import db
-from app.models import AuditLog, Offer
+from app.models import AuditLog, OPEN_OFFER_STATES, Offer
 from app.payments import cards, errors, ledger, provider
 from app.sponsor import SponsorError
 from app.sponsor.rules import (
@@ -105,24 +105,34 @@ def reserve(campaign):
     campaign.reserved_cents = campaign.budget_cents
 
 
-def committed_cents(campaign):
-    """What `campaign` owes creators: the rates of its offers that are
-    approved or posted and not yet settled."""
-    return db.session.scalar(
+def committed_cents(campaign, excluding=None):
+    """What `campaign` has promised creators: the rates of its open offers
+    (sent, accepted, submitted, in review or changes requested) and of its
+    approved or posted offers that are not settled yet. A creator's rate is a
+    commitment from the moment the offer is sent, so nothing may draw the
+    campaign's account below this: a new offer, an approval and the pacing of
+    views all read it. `excluding` is an offer id to leave out, the one an
+    approval is about to pay, whose own rate the caller is checking."""
+    query = (
         sa.select(sa.func.coalesce(sa.func.sum(Offer.rate_cents), 0))
         .where(Offer.campaign_id == campaign.id,
-               Offer.status.in_(COMMITTED_OFFER_STATUSES),
-               Offer.settled_at.is_(None)))
+               sa.or_(Offer.status.in_(OPEN_OFFER_STATES),
+                      sa.and_(Offer.status.in_(COMMITTED_OFFER_STATUSES),
+                              Offer.settled_at.is_(None)))))
+    if excluding is not None:
+        query = query.where(Offer.id != excluding)
+    return db.session.scalar(query)
 
 
 def return_unspent(campaign):
     """Give what the campaign does not owe back to its brand: campaign -U,
     brand +U, and return U. U is the balance of the campaign's account less
     `committed_cents`, never below 0: what was spent on views and paid to
-    creators is not in the account any more, and what approved or posted
-    offers are owed stays in it for the settlement card to pay. Called again
-    it finds nothing more to give back and returns 0, so the money goes back
-    once."""
+    creators is not in the account any more. Ending withdraws the open offers
+    first (`campaigns.end`), so what stays is what approved or posted offers
+    that are not settled are owed, which approval never leaves behind.
+    Called again it finds nothing more to give back and returns 0, so the
+    money goes back once."""
     account = ledger.campaign_account(campaign.id)
     ledger.lock_account(account)
     left = max(ledger.balance(account) - committed_cents(campaign), 0)

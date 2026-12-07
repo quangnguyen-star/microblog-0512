@@ -2248,10 +2248,13 @@ class Campaign(db.Model):
         server_default=sa.func.current_timestamp())
 
 
-# The offer statuses that count as open, as the condition of the partial
-# unique index on (campaign_id, creator_id). The migration spells it out.
-OPEN_OFFER_STATUSES = ("status IN ('sent', 'accepted', 'submitted', "
-                       "'in_review', 'changes_requested')")
+# The offer statuses that count as open, and the same as the condition of the
+# partial unique index on (campaign_id, creator_id). The migration spells it
+# out.
+OPEN_OFFER_STATES = ('sent', 'accepted', 'submitted', 'in_review',
+                     'changes_requested')
+OPEN_OFFER_STATUSES = 'status IN (%s)' % ', '.join(
+    "'%s'" % state for state in OPEN_OFFER_STATES)
 
 
 class Offer(db.Model):
@@ -2311,8 +2314,9 @@ class Offer(db.Model):
 
 class SponsorReview(db.Model):
     # One admin review of a submitted sponsored post. status is pending,
-    # passed or rejected; check_json is the safety check's verdict (risky,
-    # fits_brief, a short reason) or null when it could not run.
+    # passed, rejected or void (its offer ended before an admin decided it);
+    # check_json is the safety check's verdict (risky, fits_brief, a short
+    # reason) or null when it could not run.
     __table_args__ = (
         sa.Index('ix_sponsor_review_offer_id', 'offer_id'),
         sa.Index('ix_sponsor_review_status_id', 'status', 'id'),

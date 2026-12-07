@@ -3,12 +3,12 @@ from datetime import timezone
 import sqlalchemy as sa
 from app import db
 from app.models import PaginatedAPIMixin, PostLike, PostTag, Tag, User
-from app.post_view import post_view
+from app.post_view import post_view, sponsor_usernames
 
 POST_KEYS = (
     'id', 'body', 'timestamp', 'language', 'gif_url', 'content_warning',
     'user_id', 'username', 'tags', 'like_count', 'edited_at', 'article_id',
-    'bot')
+    'bot', 'sponsored_by')
 
 
 def iso_z(value):
@@ -66,7 +66,8 @@ def post_dicts(posts, viewer=None):
     posts = list(posts)
     if not posts:
         return []
-    views = [post_view(post, viewer) for post in posts]
+    sponsors = sponsor_usernames(posts)
+    views = [post_view(post, viewer, sponsors) for post in posts]
     post_ids = [post.id for post in posts]
     tags = tag_names_by_post(post_ids)
     likes = like_counts_by_post(post_ids)
@@ -87,6 +88,7 @@ def post_dicts(posts, viewer=None):
         'edited_at': None if view.locked else iso_z(post.edited_at),
         'article_id': None if view.locked else post.article_id,
         'bot': bot_of(authors[post.user_id], owners),
+        'sponsored_by': view.sponsored_by,
     } for post, view in zip(posts, views)]
 
 

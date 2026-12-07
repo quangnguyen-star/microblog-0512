@@ -19,7 +19,8 @@ import sqlalchemy as sa
 from flask_babel import lazy_gettext as _l
 from app import db
 from app.models import (
-    AuditLog, Campaign, Notice, OPEN_OFFER_STATUSES, Offer, User)
+    AuditLog, Campaign, Notice, OPEN_OFFER_STATUSES, Offer, SponsorReview,
+    User)
 from app.moderation import utcnow
 from app.sponsor import SponsorError, budget
 from app.sponsor.brands import require_approved
@@ -241,13 +242,27 @@ def start(campaign, now):
                     budget_cents=campaign.budget_cents)
 
 
+def void_reviews(offer_ids, now):
+    """Close the admin reviews of the offers `offer_ids` that still wait
+    (status `void`): a post whose offer was withdrawn or expired has nobody
+    left to decide it, and an open review would sit in the admin queue for
+    ever. Called in the transaction that ends the offers."""
+    if offer_ids:
+        db.session.execute(
+            sa.update(SponsorReview)
+            .where(SponsorReview.offer_id.in_(offer_ids),
+                   SponsorReview.status == 'pending')
+            .values(status='void', decided_at=now))
+
+
 def end(campaign, status, now):
     """Finish a campaign as `status` (cancelled or completed): the offers
-    still open are withdrawn, so nothing stays committed against them, what
-    the campaign does not owe creators goes back to the brand (see
-    `budget.return_unspent`) and the brand is told. A draft was never funded:
-    cancelling it returns nothing. The return is once: the state check keeps
-    a second end out."""
+    still open are withdrawn, and the reviews of those that waited for an
+    admin are closed, so nothing stays committed against them or in the
+    admin queue, what the campaign does not owe creators goes back to the
+    brand (see `budget.return_unspent`) and the brand is told. A draft was
+    never funded: cancelling it returns nothing. The return is once: the
+    state check keeps a second end out."""
     funded = campaign.status != 'draft'
     campaign.status = status
     campaign.paused_at = None
@@ -257,10 +272,12 @@ def end(campaign, status, now):
         campaign.completed_at = now
     returned = 0
     if funded:
-        for offer in db.session.scalars(
-                sa.select(Offer).where(Offer.campaign_id == campaign.id,
-                                       sa.text(OPEN_OFFER_STATUSES))):
+        withdrawn = db.session.scalars(
+            sa.select(Offer).where(Offer.campaign_id == campaign.id,
+                                   sa.text(OPEN_OFFER_STATUSES))).all()
+        for offer in withdrawn:
             offer.status = 'cancelled'
+        void_reviews([offer.id for offer in withdrawn], now)
         returned = budget.return_unspent(campaign)
     brand = db.session.get(User, campaign.brand_id)
     AuditLog.record(brand if status == 'cancelled' else None,

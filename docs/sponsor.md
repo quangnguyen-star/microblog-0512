@@ -120,21 +120,59 @@ A brand's money is its ledger account `user:<id>` (see `docs/payments.md`).
   stays a draft.
 - **Ending** (cancel, or complete by the pacing job) withdraws the offers still
   open (`sent`, `accepted`, `submitted`, `in_review`, `changes_requested`
-  become `cancelled`) and returns what the campaign does not owe: campaign -U,
-  brand +U, group key `campaign:<id>:return`, once.
+  become `cancelled`), closes the admin reviews of those that waited for one
+  (status `void`, so the queue holds nothing for an offer that ended) and
+  returns what the campaign does not owe: campaign -U, brand +U, group key
+  `campaign:<id>:return`, once.
 
-What the campaign owes creators is not returned. `remaining = reserved -
-settled - committed offers - view spend`, and the ledger already holds
-`reserved - settled - view spend` in `campaign:<id>`, so on ending
+### What the campaign has promised: `budget.committed_cents`
 
-    U = max(balance(campaign:<id>) - committed, 0)
-    committed = SUM(rate_cents) of the offers in (approved, posted)
-                with settled_at IS NULL
+A creator's rate is a **commitment** from the moment the offer is sent
+(contract decision 7), not from the moment it is approved. `remaining =
+reserved - settled - committed offers - view spend`, and the ledger already
+holds `reserved - settled - view spend` in `campaign:<id>`, so
 
-The committed amount stays in `campaign:<id>` for the settlement card to pay
-the creators. Money that card releases later (an approved offer that is never
-settled) is its own posting under its own key: `campaign:<id>:return` is
-written once, and writing it again with another amount is a 409 `key_in_use`.
+    remaining = balance(campaign:<id>) - committed_cents(campaign)
+    committed_cents = SUM(rate_cents) of
+        every OPEN offer (sent, accepted, submitted, in_review,
+                          changes_requested)
+      + the offers in (approved, posted) with settled_at IS NULL
+
+`budget.committed_cents(campaign, excluding=None)` is the one place that rule
+is written (`models.OPEN_OFFER_STATES`, the one list of open statuses, which
+also spells the condition of the partial unique index, and
+`rules.COMMITTED_OFFER_STATUSES`). It
+takes the campaign row, as the landed callers do, not its id; `excluding` is
+an offer id to leave out. Everything that spends the campaign's account reads
+it:
+
+- sending an offer is a 409 when the rate is more than `remaining`;
+- approving is a 409 when the rate is more than `remaining` with the offer
+  being approved left out (`excluding=offer.id`), so a view charge that was
+  let through cannot make an approval spend what another open offer was
+  promised;
+- `return_unspent` on ending gives back `balance - committed_cents`, never
+  below 0. The open offers have been withdrawn first, so only what approved or
+  posted offers that are not settled are owed stays;
+- **M0N-133's pacing must use it too: a view charge is allowed only when
+  `balance(campaign:<id>) - committed_cents(campaign)` is at least its price,
+  so view spend never draws `campaign:<id>` below what is committed.**
+  `pacing.remaining_cents` on that branch already reads the helper in that
+  way, and nothing there needs to change.
+
+**Settlement happens at approval.** When the brand approves, the post goes
+live and the creator is paid in the same transaction (AC-3.7, see
+`docs/sponsor-offers.md`): the offer goes from `submitted` straight to
+`posted` with `settled_at` set, and **`approved` is never persisted**. That is
+accepted: nothing is waiting between approval and payment, so the
+approved-and-unsettled kind of commitment is empty at rest and exists only as a
+guard for a row written by hand. What a creator was promised and is not yet
+paid is therefore the open offers, and ending a campaign gives all of it back
+(the offers are withdrawn).
+
+The return of what is left is its own posting under its own key:
+`campaign:<id>:return` is written once, and writing it again with another
+amount is a 409 `key_in_use`.
 
 ### The top-up key
 
@@ -214,11 +252,12 @@ shows, the promoted one included, and nothing outside the money transaction
 belongs in its savepoint.
 
 The committed offers come from `budget.committed_cents(campaign)`, read in the
-one place `pacing.remaining_cents`. That is the M0N-131 function (offers that are
-approved or posted and not yet settled). M0N-132 widens it to every open offer
-(`m0n-97-campaign-money-seams`); as long as it keeps the name and takes the
-campaign, `serve` and the stats pick the wider sum up with no change here, and if
-it changes its argument `remaining_cents` is the one call to adapt.
+one place `pacing.remaining_cents`. That is the M0N-131 function, which M0N-132
+has widened to every open offer (sent, accepted, submitted, in review or changes
+requested) as well as the approved or posted ones not yet settled
+(`m0n-97-campaign-money-seams`). It keeps its name and takes the campaign, so
+`serve` and the stats read the wider sum with no change here; if it changes its
+argument `remaining_cents` is the one call to adapt.
 
 ### The job
 
