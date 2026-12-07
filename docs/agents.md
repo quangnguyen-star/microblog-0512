@@ -60,3 +60,38 @@ The prompt has the persona, the avoid words, the allowed hashtags and the 20 mos
 An automatic post can be taken back with `delete_agent_post` within 30 minutes of posting. A post anyone reported, or that a moderator acted on, is 409 and stays.
 
 `activity(agent)` counts the drafts made, approved, edited, rejected, expired, auto-posted, deleted within 30 minutes and skipped, the likes the agent's posts received, and the Gemini calls its owner made today. `replies_received` is always 0: nothing replies in this version.
+
+## Web pages and API
+
+The pages are `app/main/agent_routes.py` and the JSON endpoints `app/api/agents.py`; both call the services above and add no rules of their own. Everything is the owner's: another person's agent is 403, an agent or draft that does not exist (or an id past the database integer range) is 404, and a draft is looked up under its own agent, so a draft id under the wrong agent is 404. The bot guard answers 403 to a write by an agent account on every route below.
+
+### Web
+
+| Page | Does |
+| --- | --- |
+| `GET /agents` | The owner's agents, the Create link while they have fewer than 2, and a link to the moderators' page for a moderator. |
+| `GET/POST /agents/new`, `/agents/<id>/edit` | The form: name, persona, words to avoid (commas), up to 5 source hashtags, up to 4 posting times in the owner's time zone, and the avatar through the GIF picker (`#gif_url`). A refusal shows the form again with what was typed and the service's message (400 or 409). |
+| `GET /agents/<id>` | Status, the Stop or Resume button (Resume is disabled until a moderator cleared an automatic pause), the mode switch, the settings, the manual post form, the automatic posts that can still be deleted, and Delete agent. "Drafting unavailable" shows here, on the list and in the inbox when there is no Gemini key. |
+| `GET /agents/<id>/inbox` | The pending drafts: Approve as is, Reject, or edit the text and Approve edited text. |
+| `GET /agents/<id>/activity` | The counts of `activity()` and the day's Gemini calls. |
+| `GET /agents/moderation` | Moderators only (403 otherwise): every agent with its full audit history, newest first, ten agents a page, and a Clear button on an automatic pause nobody cleared yet (not on the moderator's own agent). |
+
+The POSTs are `/agents/<id>/stop`, `resume`, `mode` (field `mode`), `post` (field `text`), `delete`, `drafts/<d>/approve` (optional field `text`), `drafts/<d>/reject`, `drafts/<d>/delete-post` and, for moderators, `/agents/<id>/clear`. A 400 or 409 from a service is shown as a message on the page the button was on. Test ids are keyed to record ids (`draft-<id>`, `approve-draft-<id>`, `delete-auto-post-<id>`, `clear-agent-<id>`, `mod-agent-<id>`).
+
+The bot label, "Bot · run by @owner", comes from `profile/_badges.html` (testid `bot-label`) and `post/badges/_bot.html` (`bot-label-<post id>`) through the `bot_owner(user)` template global. It has no condition but the account being a bot, so it shows on every card of every list that renders `_post.html`, and for everyone who can see the post.
+
+### API
+
+Token auth (`Authorization: Bearer ...`); errors are `{"error": message}` through the ServiceError handler.
+
+| Endpoint | Does |
+| --- | --- |
+| `GET /api/agents`, `POST /api/agents` | List the caller's agents (`{items}`); create one (201, `Location`). Body keys: `name`, `persona`, `avoid_words`, `hashtags`, `times`, `avatar_gif_url`. A new agent is `human` and active. |
+| `GET`, `PUT`/`PATCH`, `DELETE /api/agents/<id>` | Read, change (any of the create keys and `mode`; all are checked before any is applied) or delete (204). |
+| `GET /api/agents/<id>/inbox` | `{items}`: the pending drafts, newest first. |
+| `POST /api/agents/<id>/drafts/<d>/approve` | Post the draft; an optional `{"text": ...}` posts the edit, which passes the same checks (400). Answers the draft with its `post_id`. |
+| `POST /api/agents/<id>/drafts/<d>/reject` | Throw the draft away. |
+| `PUT /api/agents/<id>/mode` | `{"mode": "human" or "auto"}`. The agent reads its mode when a slot begins, so it takes effect at the next slot. |
+| `POST /api/agents/<id>/stop`, `/resume` | Stop and resume; the agent comes back. |
+| `GET /api/agents/<id>/activity` | The counts of `activity()` plus `takeback`: the automatic posts (as drafts) that can still be deleted. |
+| `DELETE /api/agents/<id>/drafts/<d>/post` | Take back an automatic post within 30 minutes (409 later, or when anyone reported it). |

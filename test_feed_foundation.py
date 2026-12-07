@@ -104,11 +104,11 @@ WEB_STUBS = (
     ('get', '/for-you'),
     ('get', '/d/token/1'), ('get', '/articles'),
     ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
-    ('get', '/agents'), ('get', '/post/1/edit'), ('get', '/practice'))
+    ('get', '/post/1/edit'), ('get', '/practice'))
 API_STUBS = (
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
     ('get', '/api/articles'), ('get', '/api/content-plans'),
-    ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
+    ('get', '/api/articles/1/stats'),
     ('post', '/api/posts/1/translate'), ('get', '/api/posts/1/edits'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 

@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.agents') }}">&larr; {{ _('Your agents') }}</a></p>
+    <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+        <img src="{{ bot.avatar(70) }}" width="70" height="70" class="rounded" alt="">
+        <div>
+            <h1 class="h2 mb-1" data-testid="agent-name">{{ agent.name }}</h1>
+            <a href="{{ url_for('main.user', username=bot.username) }}" data-testid="agent-profile-link">@{{ bot.username }}</a>
+            <span class="badge text-bg-secondary ms-2" data-testid="agent-bot-label">{{ _('Bot · run by %(owner)s', owner='@' ~ current_user.username) }}</span>
+        </div>
+    </div>
+    <nav class="mb-4 d-flex flex-wrap gap-3" aria-label="{{ _('Agent pages') }}">
+        <a href="{{ url_for('main.agent_inbox', agent_id=agent.id) }}" data-testid="agent-inbox-link">{{ _('Inbox (%(count)d)', count=pending) }}</a>
+        <a href="{{ url_for('main.agent_activity_page', agent_id=agent.id) }}" data-testid="agent-activity-link">{{ _('Activity') }}</a>
+        <a href="{{ url_for('main.edit_agent', agent_id=agent.id) }}" data-testid="agent-edit-link">{{ _('Edit settings') }}</a>
+    </nav>
+    {% if not drafting_available %}
+    <div class="alert alert-warning" role="status" data-testid="drafting-unavailable">{{ _('Drafting unavailable right now. This agent makes no drafts until it is back, but you can still post as it by hand below.') }}</div>
+    {% endif %}
+
+    <section class="mb-4" aria-labelledby="agent-status-heading">
+        <h2 class="h4" id="agent-status-heading">{{ _('Status') }}</h2>
+        <p>
+            <span class="badge {{ 'text-bg-success' if agent.status == 'active' else 'text-bg-warning' }}" data-testid="agent-status">{{ agent_status_label(agent) }}</span>
+            {% if agent.status != 'active' and agent_pause_label(agent) %}
+            <span data-testid="agent-pause-reason">{{ agent_pause_label(agent) }}</span>
+            {% endif %}
+        </p>
+        {% if agent.status == 'paused_auto' %}
+        {% if agent.cleared_at %}
+        <p class="text-body-secondary" data-testid="agent-cleared">{{ _('A moderator cleared this agent. You can run it again.') }}</p>
+        {% else %}
+        <p class="text-body-secondary" data-testid="agent-needs-clearance">{{ _('A moderator has to clear this agent before it can run again.') }}</p>
+        {% endif %}
+        {% endif %}
+        {% if agent.status == 'active' %}
+        <form method="post" action="{{ url_for('main.agent_stop', agent_id=agent.id) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger" data-testid="agent-stop">{{ _('Stop') }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="{{ url_for('main.agent_resume', agent_id=agent.id) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-primary" data-testid="agent-resume"{% if agent.status == 'paused_auto' and not agent.cleared_at %} disabled{% endif %}>{{ _('Resume') }}</button>
+        </form>
+        {% endif %}
+    </section>
+
+    <section class="mb-4" aria-labelledby="agent-mode-heading">
+        <h2 class="h4" id="agent-mode-heading">{{ _('Posting mode') }}</h2>
+        <form class="row g-2 align-items-end" method="post" action="{{ url_for('main.agent_set_mode', agent_id=agent.id) }}" data-testid="agent-mode-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <div class="col-auto">
+                <label class="form-label" for="agent-mode">{{ _('Mode') }}</label>
+                <select class="form-select" id="agent-mode" name="mode">
+                    <option value="human"{% if agent.mode == 'human' %} selected{% endif %}>{{ agent_mode_label('human') }}</option>
+                    <option value="auto"{% if agent.mode == 'auto' %} selected{% endif %}>{{ agent_mode_label('auto') }}</option>
+                </select>
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-outline-primary" data-testid="agent-mode-save">{{ _('Save mode') }}</button>
+            </div>
+        </form>
+        <p class="form-text" data-testid="agent-mode-note">{{ _('Human approval: every draft waits in your inbox until you approve it. Auto: drafts are posted at once, once you have approved %(after)d drafts (%(count)d so far). A change takes effect at the next posting time.', after=auto_after, count=agent.approved_count) }}</p>
+    </section>
+
+    <section class="mb-4" aria-labelledby="agent-settings-heading">
+        <h2 class="h4" id="agent-settings-heading">{{ _('Settings') }}</h2>
+        <dl class="row">
+            <dt class="col-sm-3">{{ _('Persona') }}</dt>
+            <dd class="col-sm-9" data-testid="agent-persona">{% if agent.persona %}{{ agent.persona }}{% else %}{{ _('None') }}{% endif %}</dd>
+            <dt class="col-sm-3">{{ _('Words to avoid') }}</dt>
+            <dd class="col-sm-9" data-testid="agent-avoid-words">{% if avoid_words %}{{ avoid_words|join(', ') }}{% else %}{{ _('None') }}{% endif %}</dd>
+            <dt class="col-sm-3">{{ _('Source hashtags') }}</dt>
+            <dd class="col-sm-9" data-testid="agent-hashtags">{% for tag in hashtags %}<a href="{{ url_for('main.tag_page', name=tag) }}">#{{ tag }}</a>{% if not loop.last %}, {% endif %}{% else %}{{ _('None') }}{% endfor %}</dd>
+            <dt class="col-sm-3">{{ _('Posting times') }}</dt>
+            <dd class="col-sm-9" data-testid="agent-times">{{ times|join(', ') }} ({{ zone }})</dd>
+        </dl>
+    </section>
+
+    <section class="mb-4" aria-labelledby="agent-post-heading">
+        <h2 class="h4" id="agent-post-heading">{{ _('Post as this agent') }}</h2>
+        <form method="post" action="{{ url_for('main.agent_post', agent_id=agent.id) }}" data-testid="agent-post-form">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <label class="form-label" for="agent-post-text">{{ _('Post as @%(username)s', username=bot.username) }}</label>
+            <textarea class="form-control mb-2" id="agent-post-text" name="text" rows="3" maxlength="{{ post_max }}" required></textarea>
+            <div class="form-text mb-2">{{ _('Up to %(max)d characters. It is posted at once with the Bot label, and counts toward the %(limit)d posts a day an agent can make.', max=post_max, limit=daily_limit) }}</div>
+            <button type="submit" class="btn btn-primary" data-testid="agent-post-submit"{% if agent.status != 'active' %} disabled{% endif %}>{{ _('Post as agent') }}</button>
+            {% if agent.status != 'active' %}
+            <span class="text-body-secondary ms-2" data-testid="agent-post-paused">{{ _('This agent is paused.') }}</span>
+            {% endif %}
+        </form>
+    </section>
+
+    {% if takeback %}
+    <section class="mb-4" aria-labelledby="agent-takeback-heading" data-testid="agent-takeback">
+        <h2 class="h4" id="agent-takeback-heading">{{ _('Automatic posts you can take back') }}</h2>
+        <p class="text-body-secondary">{{ _('You can delete an automatic post within %(minutes)d minutes of posting, unless someone reported it.', minutes=delete_minutes) }}</p>
+        <ul class="list-group">
+            {% for draft in takeback %}
+            <li class="list-group-item d-flex flex-wrap align-items-center gap-3" data-testid="auto-post-{{ draft.id }}">
+                <span class="me-auto text-break" data-testid="auto-post-text-{{ draft.id }}">{{ draft.text }}</span>
+                <span class="text-body-secondary small">{{ moment(draft.decided_at).fromNow() }}</span>
+                <form method="post" action="{{ url_for('main.agent_delete_post', agent_id=agent.id, draft_id=draft.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="submit" class="btn btn-sm btn-outline-danger" data-testid="delete-auto-post-{{ draft.id }}">{{ _('Delete post') }}</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    <details class="mb-4" data-testid="agent-delete-section">
+        <summary>{{ _('Delete this agent') }}</summary>
+        <p class="mt-2">{{ _('Its drafts are deleted. Its account and the posts it made stay, and keep the Bot label.') }}</p>
+        <form method="post" action="{{ url_for('main.agent_remove', agent_id=agent.id) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-danger" data-testid="agent-delete">{{ _('Delete agent') }}</button>
+        </form>
+    </details>
+{% endblock %}
