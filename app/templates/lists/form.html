@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ title }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="{{ kind }}-form-error">{{ error }}</div>
+    {% endif %}
+    <form action="" method="post" novalidate data-submit-once data-testid="{{ kind }}-form">
+        {{ form.hidden_tag() }}
+        <div class="mb-3">
+            {{ form.name.label(class='form-label') }}
+            {{ form.name(class='form-control', maxlength=name_max, autofocus=True, **{'data-testid': kind ~ '-name-input'}) }}
+            <div class="form-text">{{ _('At most %(max)d characters.', max=name_max) }}</div>
+        </div>
+        <div class="mb-3">
+            {{ form.description.label(class='form-label') }}
+            {{ form.description(class='form-control', rows=3, maxlength=description_max, **{'data-testid': kind ~ '-description-input'}) }}
+            <div class="form-text">{{ _('At most %(max)d characters.', max=description_max) }}</div>
+        </div>
+        {% if kind == 'collection' %}
+        <div class="mb-3" data-testid="collection-cover">
+            <p class="form-label mb-1">{{ _('Cover GIF (optional)') }}</p>
+            {% include '_gif_picker.html' %}
+        </div>
+        {% endif %}
+        <div class="form-check mb-3">
+            {{ form.is_public(class='form-check-input', **{'data-testid': kind ~ '-public-input'}) }}
+            {{ form.is_public.label(class='form-check-label') }}
+            <div class="form-text">
+                {% if kind == 'list' %}
+                {{ _('Anyone who is signed in can see and follow a public list. A private list is only yours.') }}
+                {% else %}
+                {{ _('Anyone who is signed in can see and follow a public collection. A private collection is only yours.') }}
+                {% endif %}
+            </div>
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="{{ kind }}-save">{{ _('Save') }}</button>
+        <a class="btn btn-link" href="{{ cancel_url }}">{{ _('Cancel') }}</a>
+    </form>
+    {% if delete_url %}
+    <hr class="my-4">
+    <section aria-labelledby="delete-heading">
+        <h2 class="h5 text-danger" id="delete-heading">{{ _('Delete') }}</h2>
+        {% if kind == 'list' %}
+        <p>{{ _('Deleting the list removes it with its members and its followers. This cannot be undone.') }}</p>
+        {% else %}
+        <p>{{ _('Deleting the collection removes it with its posts and its followers. The posts themselves stay where they are. This cannot be undone.') }}</p>
+        {% endif %}
+        <form method="post" action="{{ delete_url }}" data-submit-once>
+            {{ delete_form.csrf_token(id=False) if delete_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger" data-testid="{{ kind }}-delete-{{ form_id }}">{{ _('Delete this list') if kind == 'list' else _('Delete this collection') }}</button>
+        </form>
+    </section>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

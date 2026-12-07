@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Lists') }}</h1>{% include '_feed_tabs.html' %}
+    <ul class="nav nav-tabs mb-3" data-testid="lists-views">
+        <li class="nav-item">
+            <a class="nav-link{% if view == 'updates' %} active{% endif %}" href="{{ url_for('main.lists', view='updates') }}"{% if view == 'updates' %} aria-current="page"{% endif %} data-testid="lists-view-updates">{{ _('Updates') }}</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link{% if view == 'mine' %} active{% endif %}" href="{{ url_for('main.lists', view='mine') }}"{% if view == 'mine' %} aria-current="page"{% endif %} data-testid="lists-view-mine">{{ _('My lists and collections') }}</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link{% if view == 'following' %} active{% endif %}" href="{{ url_for('main.lists', view='following') }}"{% if view == 'following' %} aria-current="page"{% endif %} data-testid="lists-view-following">{{ _('Following') }}</a>
+        </li>
+    </ul>
+
+    {% if view == 'updates' %}
+    {% if updated_collections %}
+    <section class="mb-4" aria-labelledby="updated-collections-heading" data-testid="updated-collections">
+        <h2 class="h5" id="updated-collections-heading">{{ _('Collections you follow') }}</h2>
+        {% for entry in updated_collections %}
+        {% include 'lists/_collection_card.html' %}
+        {% endfor %}
+    </section>
+    {% endif %}
+    <section aria-labelledby="list-updates-heading" data-testid="list-updates">
+        <h2 class="h5" id="list-updates-heading">{{ _('Posts from the lists you follow') }}</h2>
+        {% for post in posts %}
+            {% include '_post.html' %}
+        {% else %}
+        <p data-testid="lists-updates-empty">{{ _('Nothing to show yet. Follow a public list to see what its accounts post, or a public collection to see when it changes. What you follow is under Following.') }}</p>
+        {% endfor %}
+        {% if posts or prev_url %}
+            {% include '_pagination.html' %}
+        {% endif %}
+    </section>
+
+    {% elif view == 'mine' %}
+    <section class="mb-5" aria-labelledby="my-lists-heading" data-testid="my-lists">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h4 mb-0" id="my-lists-heading">{{ _('My lists') }}</h2>
+            <span class="text-body-secondary small" data-testid="my-lists-count">{{ _('%(num)d of %(max)d lists', num=my_lists|length, max=list_limit) }}</span>
+            <a class="btn btn-primary btn-sm" href="{{ url_for('main.new_list') }}" data-testid="new-list">{{ _('New list') }}</a>
+        </div>
+        {% for entry in my_lists %}
+        {% include 'lists/_list_card.html' %}
+        {% else %}
+        <p data-testid="my-lists-empty">{{ _('You have no lists yet. A list gathers accounts and shows what they post in one place.') }}</p>
+        {% endfor %}
+    </section>
+    <section aria-labelledby="my-collections-heading" data-testid="my-collections">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h4 mb-0" id="my-collections-heading">{{ _('My collections') }}</h2>
+            <span class="text-body-secondary small" data-testid="my-collections-count">{{ _('%(num)d of %(max)d collections', num=my_collections|length, max=collection_limit) }}</span>
+            <a class="btn btn-primary btn-sm" href="{{ url_for('main.new_collection') }}" data-testid="new-collection">{{ _('New collection') }}</a>
+        </div>
+        {% for entry in my_collections %}
+        {% include 'lists/_collection_card.html' %}
+        {% else %}
+        <p data-testid="my-collections-empty">{{ _('You have no collections yet. A collection keeps posts you saved in an order you choose.') }}</p>
+        {% endfor %}
+    </section>
+
+    {% else %}
+    <section class="mb-5" aria-labelledby="followed-lists-heading" data-testid="followed-lists">
+        <h2 class="h4" id="followed-lists-heading">{{ _('Lists you follow') }}</h2>
+        {% for entry in followed_lists %}
+        {% include 'lists/_list_card.html' %}
+        {% else %}
+        <p data-testid="followed-lists-empty">{{ _('You do not follow any list. Open a public list and choose Follow.') }}</p>
+        {% endfor %}
+        {% if lists_prev or lists_next %}
+        {% with prev_url=lists_prev, next_url=lists_next, newer_label=_('Previous lists'), older_label=_('Next lists') %}
+            {% include '_pagination.html' %}
+        {% endwith %}
+        {% endif %}
+    </section>
+    <section aria-labelledby="followed-collections-heading" data-testid="followed-collections">
+        <h2 class="h4" id="followed-collections-heading">{{ _('Collections you follow') }}</h2>
+        {% for entry in followed_collections %}
+        {% include 'lists/_collection_card.html' %}
+        {% else %}
+        <p data-testid="followed-collections-empty">{{ _('You do not follow any collection. Open a public collection and choose Follow.') }}</p>
+        {% endfor %}
+        {% if collections_prev or collections_next %}
+        {% with prev_url=collections_prev, next_url=collections_next, newer_label=_('Previous collections'), older_label=_('Next collections') %}
+            {% include '_pagination.html' %}
+        {% endwith %}
+        {% endif %}
+    </section>
+    {% endif %}
+{% endblock %}

@@ -1,0 +1,30 @@
+<div class="card mb-3" data-testid="list-card-{{ entry.id }}">
+    <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+            <h2 class="h5 mb-1 text-break">
+                <a href="{{ url_for('main.show_list', slug=entry.slug) }}" data-testid="list-link-{{ entry.id }}">{{ entry.name }}</a>
+            </h2>
+            <span class="badge text-bg-secondary" data-testid="list-visibility-{{ entry.id }}">{{ _('Public') if entry.is_public else _('Private') }}</span>
+        </div>
+        {% if entry.description %}
+        <p class="text-break mb-1">{{ entry.description }}</p>
+        {% endif %}
+        <p class="text-body-secondary small mb-2">
+            {% if entry.owner_id != current_user.id %}<span class="me-3">{{ _('By %(owner)s', owner=entry.owner) }}</span>{% endif %}
+            <span class="me-3" data-testid="list-members-{{ entry.id }}">{{ ngettext('%(num)d member', '%(num)d members', entry.member_count) }}</span>
+            <span data-testid="list-followers-{{ entry.id }}">{{ ngettext('%(num)d follower', '%(num)d followers', entry.follower_count) }}</span>
+        </p>
+        <div class="d-flex flex-wrap gap-2">
+            {% if entry.owner_id == current_user.id %}
+            <a class="btn btn-outline-primary btn-sm" href="{{ url_for('main.manage_members', list_id=entry.id) }}" data-testid="list-members-link-{{ entry.id }}" aria-label="{{ _('Members of %(name)s', name=entry.name) }}">{{ _('Members') }}</a>
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.edit_list', list_id=entry.id) }}" data-testid="list-edit-{{ entry.id }}" aria-label="{{ _('Edit %(name)s', name=entry.name) }}">{{ _('Edit') }}</a>
+            {% else %}
+            <form method="post" action="{{ url_for('main.unfollow_list_page', list_id=entry.id) }}" class="d-inline">
+                {{ form.csrf_token(id=False) if form.csrf_token }}
+                <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                <button type="submit" class="btn btn-outline-secondary btn-sm" data-testid="list-unfollow-{{ entry.id }}" aria-label="{{ _('Unfollow %(name)s', name=entry.name) }}">{{ _('Unfollow') }}</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>

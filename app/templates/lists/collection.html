@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <div class="row">
+    <div class="col-lg-8">
+    {% if collection.cover_gif_url %}
+    <img src="{{ collection.cover_gif_url }}" alt="{{ _('Cover GIF') }}" class="img-fluid rounded mb-3" style="max-height: 220px;" data-testid="collection-cover">
+    {% endif %}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+        <h1 class="mb-0 text-break" data-testid="collection-name">{{ collection.name }}</h1>
+        <span class="badge text-bg-secondary" data-testid="collection-visibility">{{ _('Public') if collection.is_public else _('Private') }}</span>
+    </div>
+    {% if collection.description %}
+    <p class="text-break" style="white-space: pre-wrap;" data-testid="collection-description">{{ collection.description }}</p>
+    {% endif %}
+    <p class="text-body-secondary">
+        <span class="me-3" data-testid="collection-owner">{{ _('By') }} <a href="{{ url_for('main.user', username=data.owner) }}">{{ data.owner }}</a></span>
+        <span class="me-3" data-testid="collection-post-count">{{ ngettext('%(num)d post', '%(num)d posts', data.post_count) }}</span>
+        <span data-testid="collection-follower-count">{{ ngettext('%(num)d follower', '%(num)d followers', data.follower_count) }}</span>
+    </p>
+    <div class="d-flex flex-wrap gap-2 mb-4" data-testid="collection-actions">
+        {% if is_owner %}
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.edit_collection', collection_id=collection.id) }}" data-testid="collection-edit-{{ collection.id }}">{{ _('Edit collection') }}</a>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.export_collection_csv', collection_id=collection.id) }}" data-testid="collection-export-{{ collection.id }}">{{ _('Export CSV') }}</a>
+        {% else %}
+        {% if data.following %}
+        <form method="post" action="{{ url_for('main.unfollow_collection_page', collection_id=collection.id) }}" class="d-inline">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-primary btn-sm" data-testid="collection-unfollow-{{ collection.id }}">{{ _('Unfollow') }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="{{ url_for('main.follow_collection_page', collection_id=collection.id) }}" class="d-inline">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-primary btn-sm" data-testid="collection-follow-{{ collection.id }}">{{ _('Follow') }}</button>
+        </form>
+        {% endif %}
+        <a class="btn btn-outline-danger btn-sm" href="{{ url_for('main.report_collection_page', collection_id=collection.id) }}" data-testid="collection-report-{{ collection.id }}">{{ _('Report') }}</a>
+        {% endif %}
+    </div>
+
+    {% if is_owner %}
+    <section class="mb-4" aria-labelledby="add-post-heading" data-testid="collection-add-post">
+        <h2 class="h5" id="add-post-heading">{{ _('Add a saved post') }}</h2>
+        {% if saved_count %}
+        <form method="post" action="{{ url_for('main.add_collection_post_page', collection_id=collection.id) }}" class="row g-2 align-items-end" data-submit-once>
+            {{ add_form.hidden_tag() }}
+            <div class="col-md-9">
+                {{ add_form.post_id.label(class='form-label') }}
+                {{ add_form.post_id(class='form-select', **{'data-testid': 'collection-add-post-select'}) }}
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-primary" data-testid="collection-add-post-submit">{{ _('Add to collection') }}</button>
+            </div>
+        </form>
+        {% else %}
+        <p class="mb-0" data-testid="collection-add-post-empty">{{ _('You have no saved posts to add. Save a post with its bookmark button, then add it here.') }} <a href="{{ url_for('main.bookmarks') }}">{{ _('Your bookmarks') }}</a></p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    <section aria-labelledby="collection-posts-heading" data-testid="collection-posts">
+        <h2 class="h5" id="collection-posts-heading">{{ _('Posts') }}</h2>
+        {% if rows %}
+        <div id="collection-order"{% if is_owner %} data-order-url="{{ url_for('main.put_collection_order', collection_id=collection.id) }}" data-all-ids='{{ all_ids|tojson }}' data-offset="{{ offset }}" data-saved="{{ _('The new order is saved.') }}" data-failed="{{ _('The order could not be saved. It was put back.') }}"{% endif %}>
+            {% if is_owner %}
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <p class="small text-body-secondary" id="collection-order-hint" hidden>{{ _('Drag a post to a new place, or use its Move buttons.') }}</p>
+            <div class="small mb-2" id="collection-order-status" role="status" data-testid="collection-order-status"></div>
+            {% endif %}
+            <ol class="list-unstyled" id="collection-items">
+                {% for row in rows %}
+                <li class="mb-3" data-testid="collection-item-{{ row.item_id }}"{% if is_owner and row.post_id %} data-post-id="{{ row.post_id }}"{% endif %}>
+                    {% if row.available and row.post %}
+                        {% set post = row.post %}
+                        {% include '_post.html' %}
+                    {% else %}
+                    <div class="card">
+                        <div class="card-body text-body-secondary" data-testid="collection-unavailable-{{ row.item_id }}">{{ row.message or _('Post unavailable') }}</div>
+                    </div>
+                    {% endif %}
+                    {% if is_owner %}
+                    {% set here = offset + loop.index0 %}
+                    {% set post_name = _('post %(id)d by %(author)s', id=row.post_id, author=row.post.author.username) if row.post else _('post %(id)d', id=row.post_id) %}
+                    <div class="d-flex flex-wrap gap-2" data-testid="collection-item-controls-{{ row.item_id }}">
+                        <form method="post" action="{{ url_for('main.move_collection_post', collection_id=collection.id, post_id=row.post_id) }}" class="d-inline">
+                            {{ form.csrf_token(id=False) if form.csrf_token }}
+                            <input type="hidden" name="direction" value="up">
+                            <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                            <button type="submit" class="btn btn-outline-secondary btn-sm" data-move="up" data-testid="collection-move-up-{{ row.item_id }}" aria-label="{{ _('Move up: %(post)s', post=post_name) }}"{% if here == 0 %} disabled{% endif %}>{{ _('Move up') }}</button>
+                        </form>
+                        <form method="post" action="{{ url_for('main.move_collection_post', collection_id=collection.id, post_id=row.post_id) }}" class="d-inline">
+                            {{ form.csrf_token(id=False) if form.csrf_token }}
+                            <input type="hidden" name="direction" value="down">
+                            <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                            <button type="submit" class="btn btn-outline-secondary btn-sm" data-move="down" data-testid="collection-move-down-{{ row.item_id }}" aria-label="{{ _('Move down: %(post)s', post=post_name) }}"{% if here == total - 1 %} disabled{% endif %}>{{ _('Move down') }}</button>
+                        </form>
+                        <form method="post" action="{{ url_for('main.remove_collection_post_page', collection_id=collection.id, post_id=row.post_id) }}" class="d-inline">
+                            {{ form.csrf_token(id=False) if form.csrf_token }}
+                            <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                            <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="collection-remove-{{ row.item_id }}" aria-label="{{ _('Take out of collection: %(post)s', post=post_name) }}">{{ _('Take out of collection') }}</button>
+                        </form>
+                    </div>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ol>
+        </div>
+        {% else %}
+        <p data-testid="collection-empty">
+            {% if is_owner %}
+            {{ _('This collection has no posts yet. Add a post you saved above.') }}
+            {% else %}
+            {{ _('This collection has no posts yet.') }}
+            {% endif %}
+        </p>
+        {% endif %}
+        {% if rows or prev_url %}
+            {% with newer_label=_('Previous posts'), older_label=_('Next posts') %}
+                {% include '_pagination.html' %}
+            {% endwith %}
+        {% endif %}
+    </section>
+    </div>
+    </div>
+    {% if is_owner and rows %}
+    <script src="{{ url_for('static', filename='collection_order.js') }}" defer></script>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}
