@@ -165,13 +165,10 @@ FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
-             ('get', '/moderation/lists'), ('get', '/out/1/1'))
+             ('get', '/out/1/1'))
 API_STUBS = (
-    ('get', '/api/subscriptions'), ('post', '/api/subscriptions/1/retry'),
-    ('get', '/api/me/earnings'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
-    ('get', '/api/me/analytics'), ('get', '/api/me/exports'),
-    ('post', '/api/lists/1/suggestions'))
+    ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
@@ -203,8 +200,6 @@ STUB_MODULES = (
 # The job entry points the platform registers (app/jobs.py), each in the
 # module that will own it.
 JOB_FUNCTIONS = (
-    ('app.creator.jobs', 'renewals_job'),
-    ('app.creator.payouts', 'payouts_job'),
     ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
     ('app.sponsor.pacing', 'sponsor_pacing_job'),
     ('app.analytics.rollup', 'rollup_job'),

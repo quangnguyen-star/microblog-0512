@@ -1,0 +1,3 @@
+{%- set card_article = article_card(post) -%}
+{%- if card_article %} <span class="badge text-bg-info" data-testid="article-badge-{{ post.id }}">{{ _('Article') }}</span> <a href="{{ url_for('main.article_page', slug=card_article.slug) }}" data-testid="article-link-{{ card_article.id }}">{{ _('Read the article') }}</a>
+{%- endif -%}

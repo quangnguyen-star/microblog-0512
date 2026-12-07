@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ title }}</h1>
+    <div class="card mb-4">
+        <div class="card-body">
+            <h2 class="h5 text-break" data-testid="report-target-name">{{ target.name }}</h2>
+            {% if target.description %}
+            <p class="mb-0 text-break" data-testid="report-target-description">{{ target.description }}</p>
+            {% endif %}
+        </div>
+    </div>
+    <form action="" method="post" data-testid="report-form">
+        {{ form.hidden_tag() }}
+        {%- for field, errors in form.errors.items() %}
+            {%- if form[field].widget.input_type == 'hidden' %}
+                {%- for error in errors %}
+        <div class="text-danger small mb-2" role="alert">{{ error }}</div>
+                {%- endfor %}
+            {%- endif %}
+        {%- endfor %}
+        <div class="mb-3">
+            {{ form.reason.label(class='form-label') }}
+            {{ form.reason(class='form-select') }}
+        </div>
+        <div class="mb-3">
+            {{ form.note.label(class='form-label') }}
+            {{ form.note(class='form-control', rows=3, maxlength=note_max) }}
+            <div class="form-text" data-testid="report-note-counter" data-counter-for="note">{{ (form.note.data or '')|length }} / {{ note_max }}</div>
+        </div>
+        {{ form.submit(class='btn btn-primary') }}
+        <a class="btn btn-link" href="{{ url_for('main.index') }}">{{ _('Cancel') }}</a>
+    </form>
+    <script src="{{ url_for('static', filename='char_counter.js') }}" defer></script>
+{% endblock %}
