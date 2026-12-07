@@ -8,7 +8,9 @@ line where it starts.
 
 A username can start with a character a spreadsheet reads as a formula or
 that the import would take for markup (an @), so the export puts a ' in front
-of any that does, and the import takes that ' off again.
+of any that does, and the import takes that ' off again. The import refuses a
+control character, so the export leaves out an account whose username holds
+one: it could be added by id, but its handle could never be imported.
 
 Every function that writes commits once and raises ListError.
 """
@@ -50,7 +52,8 @@ class Placement:
 
 def export_csv(user_list, owner):
     """The handles of the accounts on `owner`'s list, one per line, in the
-    order they were added."""
+    order they were added. An account whose username the import would refuse
+    (a control character or a surrogate in it) is left out."""
     if user_list.owner_id != owner.id:
         raise not_found()
     query = members_query(user_list).order_by(None).order_by(
@@ -58,7 +61,8 @@ def export_csv(user_list, owner):
     out = io.StringIO()
     writer = csv.writer(out, lineterminator='\n')
     for user in db.session.scalars(query):
-        writer.writerow([escaped(user.username)])
+        if is_plain(user.username):
+            writer.writerow([escaped(user.username)])
     return out.getvalue()
 
 
@@ -80,10 +84,17 @@ def bad_character():
         'text. Only line breaks are allowed.'))
 
 
+def broken_handle():
+    return ListError(400, _l('A handle cannot contain a line break.'))
+
+
 def handle_of(cell):
     """The handle a cell of the CSV names, None when the cell is blank. A
     cell the export escaped is the username as it was written; any other
-    loses its leading @. A cell with a control character is a 400."""
+    loses its leading @. A cell with a line break or another control
+    character is a 400."""
+    if '\r' in cell or '\n' in cell:
+        raise broken_handle()
     if not is_plain(cell):
         raise bad_character()
     cell = cell.strip()

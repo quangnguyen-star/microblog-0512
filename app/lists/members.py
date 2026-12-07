@@ -13,11 +13,14 @@ from sqlalchemy.exc import IntegrityError
 from app import db
 from app.lists import ListError
 from app.lists.lists import (
-    MEMBER_LIMIT, is_blocked_either_way, is_id, member_count, not_found)
-from app.lists.text import is_plain
+    MEMBER_LIMIT, find_list, get_list, is_blocked_either_way, is_id,
+    member_count, not_found)
+from app.lists.text import exceeds_raw_limit, is_plain
 from app.models import ListMember, Notice, User, UserList
 from app.moderation import utcnow
 
+# The length of the username column
+USERNAME_MAX = User.__table__.c.username.type.length
 # One answer for a block, so the owner cannot tell which of the two made it.
 NOT_ADDABLE = _l("This account can't be added to your list.")
 
@@ -40,16 +43,24 @@ def bad_username():
         'A username cannot hold control characters or line breaks.'))
 
 
+def username_too_long():
+    return ListError(400, _l('A username is at most %(max)d characters.',
+                             max=USERNAME_MAX))
+
+
 def resolve_account(target):
     """`target` as a User: it may already be one, an id, or a username with
-    or without the @. A username with a control character or a surrogate is a
-    400; an account that is not there is a 404."""
+    or without the @. A username far past the column's length, or with a
+    control character or a surrogate, is a 400; an account that is not there
+    is a 404."""
     if isinstance(target, User):
         return target
     account = None
     if is_id(target):
         account = db.session.get(User, target)
     elif isinstance(target, str):
+        if exceeds_raw_limit(target, USERNAME_MAX):
+            raise username_too_long()
         if not is_plain(target):
             raise bad_username()
         name = target.strip().removeprefix('@')
@@ -186,6 +197,18 @@ def remove_member(user_list, owner, target):
     if user_list.owner_id != owner.id:
         raise not_found()
     take_off(user_list, resolve_account(target), left_by_self=False)
+
+
+def get_list_to_leave(list_id, account):
+    """The list with this id as `account` may see it, else a 404; a list that
+    `account` is on comes back however it is shown (private now, removed or
+    in a block with its owner), so a member can always leave. Without a
+    place on it the answer is the same 404 as for any list `account` may not
+    see."""
+    user_list = find_list(list_id)
+    if user_list is not None and is_member(user_list, account):
+        return user_list
+    return get_list(list_id, account)
 
 
 def leave_list(user_list, account):
