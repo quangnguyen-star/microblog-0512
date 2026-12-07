@@ -24,6 +24,7 @@ DECLINED_CARD = '4000 0000 0000 0002'
 RENEWAL_CARD = '4000 0000 0000 0341'
 CVC = '123'
 DECLINED = provider.ChargeResult('declined', None)
+KEY_IN_USE = 'That request key was already used for something else.'
 IDLE = {'renewed': 0, 'past_due': 0, 'retried': 0, 'recovered': 0,
         'ended': 0, 'failed': 0}
 
@@ -264,11 +265,37 @@ class SubscribeTests(ServiceCase):
         key = 'initial:%d:%d:0' % (self.bob.id, self.alice.id)
         provider.charge(self.ok.token, 400, key, 'initial')
         db.session.commit()
-        status, _ = self.refusal(self.subscribe)
-        self.assertEqual(status, 409)
+        status, message = self.refusal(self.subscribe)
+        self.assertEqual((status, message), (409, KEY_IN_USE))
         self.assertEqual(self.count(Subscription), 0)
         self.assertEqual(self.count(SubscriptionPeriod), 0)
         self.assertEqual(self.balance(self.alice), 0)
+
+    def test_a_declined_first_charge_leaves_nothing_under_its_key(self):
+        slow = self.card(self.bob, RENEWAL_CARD)
+        key = 'initial:%d:%d:0' % (self.bob.id, self.alice.id)
+        real_charge = provider.charge
+
+        def declining(token, cents, key, kind):
+            # A real declined payment written under the key, as a card that
+            # declines the first charge leaves: the savepoint of the
+            # request has to take it back.
+            return real_charge(token, cents, key, 'renewal')
+
+        with mock.patch.object(provider, 'charge', side_effect=declining):
+            status, message = self.refusal(self.subscribe, card=slow)
+        self.assertEqual((status, message), (402, 'Your card was declined.'))
+        self.assertIsNone(provider.payment_for(key))
+        self.assertEqual(self.count(Payment), 0)
+        self.assertEqual(self.count(Subscription), 0)
+        sub = self.subscribe(card=self.ok)
+        charge, = self.payments('initial')
+        self.assertEqual(
+            (charge.idem_key, charge.status, charge.payment_method_id),
+            (key, 'succeeded', self.ok.id))
+        self.assertEqual((sub.status, sub.payment_method_id),
+                         ('active', self.ok.id))
+        self.assertEqual(self.balance(self.alice), 450)
 
     def test_other_creators_are_independent(self):
         basic = tiers.create_tier(self.carol, 'Basic', 3)
@@ -534,13 +561,51 @@ class ChangeTierTests(ServiceCase):
         key = self.key_of(self.gold, self.platinum, 'try-1')
         provider.charge(self.ok.token, 100, key, 'change')
         db.session.commit()
-        status, _ = self.refusal(self.change, self.platinum, NOW + 15 * DAY,
-                                 idem_key='try-1')
-        self.assertEqual(status, 409)
+        status, message = self.refusal(
+            self.change, self.platinum, NOW + 15 * DAY, idem_key='try-1')
+        self.assertEqual((status, message), (409, KEY_IN_USE))
         self.assertEqual((self.sub.tier_id, self.sub.price_cents),
                          (self.gold.id, 500))
         self.assertEqual(len(self.payments('change')), 1)
         self.assertEqual(self.balance(self.alice), 450)
+
+    def test_a_change_repeated_after_it_committed_is_a_409_not_a_replay(self):
+        self.change(self.platinum, NOW + 15 * DAY, idem_key='try-1')
+        status, message = self.refusal(
+            self.change, self.platinum, NOW + 15 * DAY + HOUR,
+            idem_key='try-1')
+        self.assertEqual((status, message),
+                         (409, 'You are already on this tier.'))
+        self.assertEqual((self.sub.tier_id, self.sub.price_cents),
+                         (self.platinum.id, 1000))
+        self.assertEqual(len(self.payments('change')), 1)
+        self.assertEqual(self.balance(self.alice), 450 + 225)
+
+    def test_a_declined_change_leaves_nothing_under_its_key(self):
+        slow = self.card(self.bob, RENEWAL_CARD)
+        key = self.key_of(self.gold, self.platinum, 'auto')
+        real_charge = provider.charge
+
+        def declining(token, cents, key, kind):
+            # A real declined payment written under the key, which the
+            # savepoint of the change has to take back.
+            return real_charge(token, cents, key, 'renewal')
+
+        with mock.patch.object(provider, 'charge', side_effect=declining):
+            status, message = self.refusal(
+                self.change, self.platinum, NOW + 15 * DAY,
+                card_token=slow.token)
+        self.assertEqual((status, message), (402, 'Your card was declined.'))
+        self.assertIsNone(provider.payment_for(key))
+        self.assertEqual(self.payments('change'), [])
+        sub = self.change(self.platinum, NOW + 15 * DAY + HOUR,
+                          card_token=self.ok.token)
+        self.assertEqual((sub.tier_id, sub.payment_method_id),
+                         (self.platinum.id, self.ok.id))
+        charge, = self.payments('change')
+        self.assertEqual((charge.idem_key, charge.status,
+                          charge.payment_method_id),
+                         (key, 'succeeded', self.ok.id))
 
     def test_an_idempotency_key_is_bounded_and_has_no_nul(self):
         for key in ('', '   ', 'x' * (subscriptions.IDEM_KEY_MAX + 1),
@@ -772,6 +837,28 @@ class RenewalTests(ServiceCase):
         self.assertEqual(len(self.payments('renewal')), 1)
         self.assertEqual(sub.current_period_end, NOW + 2 * PERIOD)
         self.assertEqual(self.balance(self.alice), 900)
+
+    def test_a_subscription_more_than_a_period_late_renews_once_per_run(self):
+        other = self.subscribe(user=self.dave, now=NOW + 2 * DAY)
+        now = NOW + 2 * PERIOD + DAY
+        self.assertEqual(self.run_job(now), counts(renewed=2))
+        self.assertEqual(self.sub.current_period_end, NOW + 2 * PERIOD)
+        self.assertEqual(other.current_period_end, NOW + 2 * DAY + 2 * PERIOD)
+        self.assertEqual(len(self.payments('renewal')), 2)
+        self.assertEqual(self.run_job(now), counts(renewed=1))
+        self.assertEqual(self.sub.current_period_end, NOW + 3 * PERIOD)
+        self.assertEqual(len(self.payments('renewal')), 3)
+        self.assertEqual(len(self.periods(self.sub)), 3)
+        self.assertEqual(self.run_job(now), IDLE)
+        self.assertEqual(self.balance(self.alice), 5 * 450)
+
+    def test_a_repeat_is_skipped_when_it_is_on_a_later_page(self):
+        self.subscribe(user=self.dave, now=NOW + 2 * DAY)
+        with mock.patch.object(jobs, 'BATCH', 1):
+            self.assertEqual(self.run_job(NOW + 2 * PERIOD + DAY),
+                             counts(renewed=2))
+        self.assertEqual(len(self.payments('renewal')), 2)
+        self.assertEqual(self.sub.current_period_end, NOW + 2 * PERIOD)
 
     def test_a_late_run_charges_from_the_end_of_the_paid_period(self):
         self.run_job(NOW + PERIOD + 2 * DAY)
@@ -1010,6 +1097,42 @@ class PastDueTests(ServiceCase):
             (self.due, 500, 'unpaid', 1, self.due, charge.id, None))
         self.assertEqual(self.balance(self.alice), 450)
 
+    def test_a_first_decline_after_the_grace_period_ends_it_at_once(self):
+        late = self.due + GRACE + DAY
+        self.assertEqual(self.run_job(late), counts(ended=1))
+        sub = db.session.get(Subscription, self.sub.id)
+        self.assertEqual((sub.status, sub.cancelled_at, sub.pending_tier_id),
+                         ('cancelled', late, None))
+        self.assertEqual(self.notices(self.bob, 'sub_past_due'), [])
+        self.assertEqual(self.audits('sub_past_due'), [])
+        self.assertEqual(
+            self.notices(self.bob, 'sub_ended'),
+            [{'text': 'Your subscription to alice ended because it was not '
+              'paid.', 'url': '/user/alice'}])
+        self.assertEqual(
+            self.notices(self.alice, 'sub_ended'),
+            [{'text': 'The subscription of bob ended because it was not '
+              'paid.', 'url': '/user/bob'}])
+        entry, = self.audits('sub_cancelled')
+        self.assertEqual(json.loads(entry.detail_json), {'reason': 'unpaid'})
+        charge, = self.payments('renewal')
+        self.assertEqual(charge.status, 'declined')
+        period = self.periods(sub)[-1]
+        self.assertEqual((period.status, period.attempts), ('unpaid', 1))
+        self.assertEqual(self.balance(self.alice), 450)
+        self.assertEqual(self.run_job(late), IDLE)
+        self.assertEqual(self.run_job(late + HOUR), IDLE)
+        self.assertEqual(len(self.payments('renewal')), 1)
+
+    def test_a_first_decline_just_inside_the_grace_period_is_past_due(self):
+        inside = self.due + GRACE - timedelta(seconds=1)
+        self.assertEqual(self.run_job(inside), counts(past_due=1))
+        self.assertEqual(self.notices(self.bob, 'sub_ended'), [])
+
+    def test_a_first_decline_at_the_end_of_the_grace_period_ends_it(self):
+        self.assertEqual(self.run_job(self.due + GRACE), counts(ended=1))
+        self.assertEqual(self.notices(self.bob, 'sub_past_due'), [])
+
     def test_the_subscriber_is_told_and_it_is_audited(self):
         self.overdue()
         text, = self.notices(self.bob, 'sub_past_due')
@@ -1135,6 +1258,27 @@ class PastDueTests(ServiceCase):
             subscriptions.retry, self.dave, healthy.id, theirs.token, NOW)
         self.assertEqual(status, 409)
         self.assertEqual(message, 'Nothing is overdue on this subscription.')
+
+    def test_a_retry_with_the_card_a_healthy_subscription_pays_with_is_a_200(
+            self):
+        theirs = self.card(self.dave)
+        healthy = self.subscribe(user=self.dave, card=theirs)
+        payments, balance = self.count(Payment), self.balance(self.alice)
+        again = subscriptions.retry(self.dave, healthy.id, theirs.token,
+                                    NOW + DAY)
+        self.assertEqual((again.id, again.status, again.grace_until),
+                         (healthy.id, 'active', None))
+        self.assertEqual(self.count(Payment), payments)
+        self.assertEqual(self.balance(self.alice), balance)
+        self.assertEqual(len(self.periods(again)), 1)
+        other = self.card(self.dave)
+        status, message = self.refusal(
+            subscriptions.retry, self.dave, healthy.id, other.token,
+            NOW + DAY)
+        self.assertEqual(
+            (status, message),
+            (409, 'Nothing is overdue on this subscription.'))
+        self.assertEqual(self.count(Payment), payments)
 
     def test_a_retry_that_worked_and_is_repeated_is_a_replay(self):
         self.overdue()
@@ -1444,6 +1588,19 @@ class ManageApiTests(ApiCase):
             charge, = db.session.scalars(
                 sa.select(Payment).where(Payment.kind == 'change')).all()
             self.assertTrue(charge.idem_key.endswith(':try-1'))
+
+    def test_repeating_a_change_that_went_through_is_a_409(self):
+        headers = {'Idempotency-Key': 'try-1'}
+        first = self.send('put', self.url, now=NOW + 15 * DAY,
+                          json={'tier_id': self.platinum}, headers=headers)
+        self.assertStatus(first, 200)
+        again = self.send('put', self.url, now=NOW + 15 * DAY + HOUR,
+                          json={'tier_id': self.platinum}, headers=headers)
+        self.assertStatus(again, 409, 'You are already on this tier.')
+        with self.app.app_context():
+            charge, = db.session.scalars(
+                sa.select(Payment).where(Payment.kind == 'change')).all()
+            self.assertEqual(charge.amount_cents, 250)
 
     def test_an_oversize_idempotency_key_is_a_400(self):
         key = 'x' * (subscriptions.IDEM_KEY_MAX + 1)
