@@ -1192,6 +1192,17 @@ class BatchTests(ListCase):
         self.assertEqual(list_dicts([], self.bob), [])
         self.assertEqual(list_dicts([first], None)[0]['following'], False)
 
+    def test_a_batch_of_list_dicts_names_the_owner_of_each_list(self):
+        mine = self.make_list(self.alice, 'Mine', is_public=True)
+        theirs = self.make_list(self.bob, 'Theirs', is_public=True)
+        also = self.make_list(self.bob, 'Also theirs', is_public=True)
+        owners = {item['name']: (item['owner'], item['owner_id'])
+                  for item in list_dicts([mine, theirs, also], self.carol)}
+        self.assertEqual(owners, {
+            'Mine': ('alice', self.alice.id),
+            'Theirs': ('bob', self.bob.id),
+            'Also theirs': ('bob', self.bob.id)})
+
 
 class BlockVisibilityTests(ListCase):
     def setUp(self):
@@ -1370,6 +1381,23 @@ class ApiListTests(ApiCase):
                                headers=self.bob_h)
         self.assertEqual(read.status_code, 200)
         self.assertEqual(read.get_json()['slug'], data['slug'])
+
+    def test_a_page_of_lists_names_the_owner_of_each_list(self):
+        shared = self.create(name='Shared', is_public=True).get_json()
+        self.client.post('/api/lists/%d/follow' % shared['id'],
+                         headers=self.bob_h)
+        own = self.client.get('/api/lists', headers=self.alice_h)
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(
+            [(item['id'], item['owner']) for item in own.get_json()['items']],
+            [(shared['id'], 'alice')])
+        followed = self.client.get('/api/lists/following',
+                                   headers=self.bob_h)
+        self.assertEqual(followed.status_code, 200)
+        self.assertEqual(
+            [(item['id'], item['owner'], item['following'])
+             for item in followed.get_json()['items']],
+            [(shared['id'], 'alice', True)])
 
     def test_a_new_list_is_private_by_default(self):
         data = self.create().get_json()

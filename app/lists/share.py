@@ -106,10 +106,12 @@ def copy_list(user, source):
     copy = stage_list(user, source.name, source.description, False)
     blocked = blocked_with(user.id)
     now = utcnow()
-    for member_id in db.session.scalars(
-            sa.select(ListMember.user_id).where(
-                ListMember.list_id == source.id,
-                ListMember.removed_at.is_(None))):
+    # read to the end before adding rows, so no flush happens mid-iteration
+    member_ids = db.session.scalars(
+        sa.select(ListMember.user_id).where(
+            ListMember.list_id == source.id,
+            ListMember.removed_at.is_(None))).all()
+    for member_id in member_ids:
         if member_id not in blocked:
             db.session.add(ListMember(list_id=copy.id, user_id=member_id,
                                       added_at=now))

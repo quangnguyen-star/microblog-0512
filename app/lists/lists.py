@@ -328,8 +328,10 @@ def list_dicts(user_lists, viewer):
     members = counts_by_list(ListMember, list_ids,
                              ListMember.removed_at.is_(None))
     followers = counts_by_list(ListFollow, list_ids)
+    # .all() matters: dict() reads a Result as a mapping (it has keys()) and
+    # subscripts it, which raises TypeError; a list of rows is read as pairs.
     owners = dict(db.session.execute(sa.select(User.id, User.username).where(
-        User.id.in_({user_list.owner_id for user_list in user_lists}))))
+        User.id.in_({user_list.owner_id for user_list in user_lists}))).all())
     followed = set()
     viewer_id = viewer_id_of(viewer)
     if viewer_id is not None:
