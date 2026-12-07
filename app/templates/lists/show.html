@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <div class="row">
+    <div class="col-lg-8">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+        <h1 class="mb-0 text-break" data-testid="list-name">{{ user_list.name }}</h1>
+        <span class="badge text-bg-secondary" data-testid="list-visibility">{{ _('Public') if user_list.is_public else _('Private') }}</span>
+    </div>
+    {% if user_list.description %}
+    <p class="text-break" style="white-space: pre-wrap;" data-testid="list-description">{{ user_list.description }}</p>
+    {% endif %}
+    <p class="text-body-secondary">
+        <span class="me-3" data-testid="list-owner">{{ _('By') }} <a href="{{ url_for('main.user', username=data.owner.username) }}">{{ data.owner.username }}</a></span>
+        <span class="me-3" data-testid="list-member-count">{{ ngettext('%(num)d member', '%(num)d members', data.member_count) }}</span>
+        <span data-testid="list-follower-count">{{ ngettext('%(num)d follower', '%(num)d followers', data.follower_count) }}</span>
+    </p>
+    <div class="d-flex flex-wrap gap-2 mb-4" data-testid="list-actions">
+        {% if data.is_owner %}
+        <a class="btn btn-primary btn-sm" href="{{ url_for('main.manage_members', list_id=user_list.id) }}" data-testid="list-manage-members-{{ user_list.id }}">{{ _('Manage members') }}</a>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.edit_list', list_id=user_list.id) }}" data-testid="list-edit-{{ user_list.id }}">{{ _('Edit list') }}</a>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.export_list_csv', list_id=user_list.id) }}" data-testid="list-export-{{ user_list.id }}">{{ _('Export CSV') }}</a>
+        {% else %}
+        {% if data.following %}
+        <form method="post" action="{{ url_for('main.unfollow_list_page', list_id=user_list.id) }}" class="d-inline">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-primary btn-sm" data-testid="list-unfollow-{{ user_list.id }}">{{ _('Unfollow') }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="{{ url_for('main.follow_list_page', list_id=user_list.id) }}" class="d-inline">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-primary btn-sm" data-testid="list-follow-{{ user_list.id }}">{{ _('Follow') }}</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('main.copy_list_page', list_id=user_list.id) }}" class="d-inline" data-submit-once>
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary btn-sm" data-testid="list-copy-{{ user_list.id }}">{{ _('Copy into a new private list') }}</button>
+        </form>
+        <a class="btn btn-outline-danger btn-sm" href="{{ url_for('main.report_list_page', list_id=user_list.id) }}" data-testid="list-report-{{ user_list.id }}">{{ _('Report') }}</a>
+        {% endif %}
+    </div>
+
+    <section class="mb-4" aria-labelledby="list-members-heading" data-testid="list-members">
+        <h2 class="h5" id="list-members-heading">{{ _('Accounts on this list') }}</h2>
+        {% if member_preview %}
+        <ul class="list-inline mb-0">
+            {% for account in member_preview %}
+            <li class="list-inline-item"><a href="{{ url_for('main.user', username=account.username) }}" data-testid="list-member-{{ account.id }}">{{ account.username }}</a></li>
+            {% endfor %}
+        </ul>
+        {% if data.member_count > member_preview|length %}
+        <p class="text-body-secondary small mt-2 mb-0">{{ _('%(num)d more not shown here.', num=data.member_count - member_preview|length) }}</p>
+        {% endif %}
+        {% else %}
+        <p class="mb-0" data-testid="list-members-empty">
+            {% if data.is_owner %}
+            {{ _('No accounts are on this list yet. Add some on the members page.') }}
+            {% else %}
+            {{ _('No accounts are on this list yet.') }}
+            {% endif %}
+        </p>
+        {% endif %}
+    </section>
+
+    <section aria-labelledby="list-timeline-heading" data-testid="list-timeline">
+        <h2 class="h5" id="list-timeline-heading">{{ _('Posts') }}</h2>
+        {% for post in posts %}
+            {% include '_post.html' %}
+        {% else %}
+        <p data-testid="list-timeline-empty">{{ _('Nothing to show yet. Posts from the accounts on this list appear here.') }}</p>
+        {% endfor %}
+        {% if posts or prev_url %}
+            {% include '_pagination.html' %}
+        {% endif %}
+    </section>
+    </div>
+    </div>
+{% endblock %}

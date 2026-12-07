@@ -1,6 +1,6 @@
 # Lists of accounts
 
-A user curates lists of accounts, with a timeline of what those accounts post, shares them and follows other people's. The services are in `app/lists/` and raise `ListError` (a `RetryableError`, so the API answers `{"error": ..., "message": ...}` with its status). Every function that writes commits once. Nothing in the services uses `request`, `current_user` or `url_for`, and their messages are lazy, so str() one only inside a request. The REST API is in `app/api/lists.py` and takes a bearer token. The pages of `/lists` and `/l/<slug>` and the collections are other cards.
+A user curates lists of accounts, with a timeline of what those accounts post, shares them and follows other people's. The services are in `app/lists/` and raise `ListError` (a `RetryableError`, so the API answers `{"error": ..., "message": ...}` with its status). Every function that writes commits once. Nothing in the services uses `request`, `current_user` or `url_for`, and their messages are lazy, so str() one only inside a request. The REST API is in `app/api/lists.py` and takes a bearer token. The web pages are described under Web pages below.
 
 ## Lists
 
@@ -64,3 +64,33 @@ Usernames are not restricted, so the export protects them. A username that start
 A request body over `MAX_CONTENT_LENGTH` (6 MB) is a 413 before any list code runs, for a JSON body and a `text/csv` one alike; a CSV over 100,000 characters but under that limit is the 400 above. Every route answers 404 for a list id that is not one, is not visible to the caller or, for a change, is not the caller's; the two exceptions are the caller dropping a follow or leaving a list they have a place on.
 
 `/api/lists/<id>/report` and `/api/lists/<id>/suggestions` are described in `docs/list-reports.md`.
+
+## Web pages
+
+The pages are in `app/main/list_routes.py` (lists) and `app/main/collection_routes.py` (collections), with the templates in `app/templates/lists/` and the forms in `app/main/list_forms.py`. Every page needs a signed-in user: a visitor who is signed out is sent to the login page. A page calls the same services as the API, so every rule above holds on the page too. A list or collection that the viewer may not see, and any change to somebody else's, is the ordinary 404 page. A value that a service refuses (a name that is too long, a list limit, a handle that cannot be added) is said on the page it came from, in the form again for a form and in a message after a redirect for a button. A page number past the end shows the last page.
+
+### The Lists tab and `/lists`
+
+`/lists` is the page the "Lists" link of the feed tabs and the navigation point to. It has three views, picked with `?view=`:
+
+- `updates` (the default, and what an unknown view falls back to) is the Lists tab: the posts of the accounts on the public lists the viewer follows, newest first and paged, and above them the followed collections that changed last (up to ten). A list that is private now, removed or in a block with its owner contributes nothing, as in `followed_posts_query`. With nothing to show the page says how to follow a list or a collection.
+- `mine` has the viewer's own lists (with "n of 20") and collections (with "n of 50") and the buttons "New list" and "New collection".
+- `following` has the public lists and the collections the viewer follows, each with an Unfollow button. The two are paged on their own, with `lists_page` and `collections_page`, and each pager keeps the other one's page.
+
+### Lists
+
+`/lists/new` and `/lists/<id>/edit` are the forms: name (at most 40), description (at most 200) and a "Public" box. A new list is private unless the box is checked. Saving an edit with the box unchecked makes a public list private. The edit page also has the Delete button, which removes the list with its members and its followers. `/l/<slug>` is the list: its name, description, owner, counts, up to 20 of its accounts and its timeline (paged). A non-owner gets Follow or Unfollow, "Copy into a new private list" and Report (which opens `/lists/<id>/report`); the owner gets "Manage members", "Edit list" and "Export CSV". Follow, Unfollow and Copy are POST forms with a CSRF token. A follower can still drop a follow of a list that is private now: the button is on the Following view, which no longer lists it, but `POST /lists/<id>/unfollow` accepts it, as the API does.
+
+`/lists/<id>/members` is the owner's page. It has a form to add an account by handle (an `@` in front is ignored), the accounts on the list with a Remove button each (paged), the import and export section and the account suggestions. "Suggest accounts" is a POST that asks for up to ten accounts; the page shows the fallback "Popular with members" before it is asked, and after it when no key is set (with the message that the assistant is unavailable and no quota used). Each suggestion has an Add button; nothing is ever added without one. The request can take up to a minute, so the button is disabled after it is pressed and the page says so beside it.
+
+The import form takes a CSV file or pasted handles, one per line, at most 500. The page answers with a summary (added, already on the list, not added) and a table of every rejected line with its own line number, the handle and the reason (no such account, blocked, left the list, list full). A file that is not text, has a control character or holds more than 500 handles adds nothing and says why. "Export CSV" downloads the list's handles, named after the slug.
+
+### Collections
+
+`/collections/new` and `/collections/<id>/edit` are the forms: name (at most 60), description (at most 200), the cover GIF (picked with the GIF picker, whose hidden field is `gif_url`; "Remove GIF" clears the cover) and the "Public" box. `/c/<slug>` is the collection: the cover, name, description, owner, counts and its posts in the manual order, paged. A non-owner gets Follow or Unfollow and Report (`/collections/<id>/report`).
+
+A post that is hidden, removed, by an author in a block with the viewer, or not visible for any other reason, is a row that says "Post unavailable" in its place, for every viewer: its text, GIF and author are never in the page. The row keeps its place, and the owner can still take it out. Every row, readable or not, has the testid `collection-item-<id>` with the id of the `collection_item` row, so a row has a name whoever the viewer is.
+
+The owner also sees a form to add a saved post (a select of the bookmarks they can read and that are not in the collection yet, the latest 50), "Take out of collection" on each row, and "Export CSV". The order can be changed two ways. Each row has "Move up" and "Move down" buttons, a POST form each, which swap the post with its neighbour in the whole order (across pages too) through `order.set_order`; they work without a script and are the keyboard alternative. `static/collection_order.js` adds dragging: a row is dragged to a new place, and when the drag ends the script sends the whole order to `PUT /collections/<id>/order` with the CSRF token in the `X-CSRFToken` header. A page holds only some of the posts, so the page carries the whole order in `data-all-ids` and the script replaces its own slice of it. If the save fails the rows go back to where they were and the page says so.
+
+`PUT /collections/<id>/order` is the page's own route, not the REST API's: the API route of the same name takes a bearer token, which a signed-in browser does not have, so this one takes the session. It takes the same `{"post_ids": [...]}`, every post once, calls the same `set_order` and answers `{"post_ids": [...]}` or `{"error": message}` with the status of the refusal (400 for a bad order or a missing or wrong CSRF token, 404 for a collection that is not the caller's).

@@ -12,5 +12,5 @@ from app.main import (
     plan_routes, analytics_routes, agent_routes, post_routes, practice_routes,
     permalink_routes, creator_hooks, room_routes, creator_routes,
     sponsor_routes, creator_analytics_routes, list_routes, list_report_routes,
-    out_routes)
+    collection_routes, out_routes)
 from app.agents import guards, service

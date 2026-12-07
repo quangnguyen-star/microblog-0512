@@ -1,0 +1,32 @@
+<div class="card mb-3" data-testid="collection-card-{{ entry.id }}">
+    {% if entry.cover_gif_url %}
+    <img src="{{ entry.cover_gif_url }}" alt="{{ _('Cover GIF') }}" loading="lazy" class="card-img-top" style="max-height: 140px; object-fit: cover;" data-testid="collection-cover-{{ entry.id }}">
+    {% endif %}
+    <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+            <h2 class="h5 mb-1 text-break">
+                <a href="{{ url_for('main.show_collection', slug=entry.slug) }}" data-testid="collection-link-{{ entry.id }}">{{ entry.name }}</a>
+            </h2>
+            <span class="badge text-bg-secondary" data-testid="collection-visibility-{{ entry.id }}">{{ _('Public') if entry.is_public else _('Private') }}</span>
+        </div>
+        {% if entry.description %}
+        <p class="text-break mb-1">{{ entry.description }}</p>
+        {% endif %}
+        <p class="text-body-secondary small mb-2">
+            {% if entry.owner_id != current_user.id %}<span class="me-3">{{ _('By %(owner)s', owner=entry.owner) }}</span>{% endif %}
+            <span class="me-3" data-testid="collection-posts-{{ entry.id }}">{{ ngettext('%(num)d post', '%(num)d posts', entry.post_count) }}</span>
+            <span data-testid="collection-followers-{{ entry.id }}">{{ ngettext('%(num)d follower', '%(num)d followers', entry.follower_count) }}</span>
+        </p>
+        <div class="d-flex flex-wrap gap-2">
+            {% if entry.owner_id == current_user.id %}
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.edit_collection', collection_id=entry.id) }}" data-testid="collection-edit-{{ entry.id }}">{{ _('Edit') }}</a>
+            {% else %}
+            <form method="post" action="{{ url_for('main.unfollow_collection_page', collection_id=entry.id) }}" class="d-inline">
+                {{ form.csrf_token(id=False) if form.csrf_token }}
+                <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                <button type="submit" class="btn btn-outline-secondary btn-sm" data-testid="collection-unfollow-{{ entry.id }}">{{ _('Unfollow') }}</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>

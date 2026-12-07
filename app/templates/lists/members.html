@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <p class="mb-1"><a href="{{ url_for('main.show_list', slug=user_list.slug) }}" data-testid="members-back">{{ _('Back to the list') }}</a></p>
+    <h1 class="text-break">{{ _('Members of %(name)s', name=user_list.name) }}</h1>
+    <p class="text-body-secondary" data-testid="members-total">{{ _('%(num)d of %(max)d accounts', num=total, max=member_limit) }}</p>
+
+    <section class="mb-4" aria-labelledby="add-member-heading">
+        <h2 class="h5" id="add-member-heading">{{ _('Add an account') }}</h2>
+        <form method="post" action="{{ url_for('main.add_list_member', list_id=user_list.id) }}" class="row g-2 align-items-end" data-testid="add-member-form">
+            {{ add_form.hidden_tag() }}
+            <div class="col-sm-6 col-md-5">
+                {{ add_form.username.label(class='form-label') }}
+                {{ add_form.username(class='form-control', autocomplete='off', **{'data-testid': 'add-member-input'}) }}
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-primary" data-testid="add-member-submit">{{ _('Add') }}</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="mb-4" aria-labelledby="suggestions-heading" data-testid="suggestions">
+        <h2 class="h5" id="suggestions-heading">{{ _('Suggest accounts') }}</h2>
+        {% if suggestions.source == 'ai' %}
+        <p class="text-body-secondary mb-2" data-testid="suggestions-label">{{ _('Suggested for this list') }}</p>
+        {% elif suggestions.label %}
+        <p class="text-body-secondary mb-2" data-testid="suggestions-label">{{ suggestions.label }}</p>
+        {% endif %}
+        {% if suggestions.unavailable %}
+        <p class="alert alert-warning" role="status" data-testid="suggestions-unavailable">{{ unavailable_message }}</p>
+        {% endif %}
+        {% if suggestions.items %}
+        <ul class="list-group mb-3">
+            {% for account_id, username in suggestions.items %}
+            <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="suggestion-{{ account_id }}">
+                <span class="text-break">{{ username }}</span>
+                <form method="post" action="{{ url_for('main.add_list_member', list_id=user_list.id) }}" class="d-inline">
+                    {{ form.csrf_token(id=False) if form.csrf_token }}
+                    <input type="hidden" name="username" value="{{ username }}">
+                    <button type="submit" class="btn btn-outline-primary btn-sm" data-testid="suggestion-add-{{ account_id }}" aria-label="{{ _('Add %(username)s', username=username) }}">{{ _('Add') }}</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p data-testid="suggestions-empty">{{ _('No accounts to suggest right now.') }}</p>
+        {% endif %}
+        <form method="post" action="{{ url_for('main.suggest_list_accounts', list_id=user_list.id) }}" data-submit-once data-testid="suggest-form">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-primary" aria-describedby="suggest-help" data-testid="suggest-accounts">{{ _('Suggest accounts') }}</button>
+            <div class="form-text" id="suggest-help" role="status">{{ _('Asking the assistant can take up to a minute. You can ask %(num)d more times today.', num=suggestions.requests_left) }}</div>
+        </form>
+    </section>
+
+    <section class="mb-4" aria-labelledby="members-heading" data-testid="members">
+        <h2 class="h5" id="members-heading">{{ _('On the list') }}</h2>
+        {% if accounts %}
+        <ul class="list-group mb-3">
+            {% for account in accounts %}
+            <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="member-{{ account.id }}">
+                <a class="text-break" href="{{ url_for('main.user', username=account.username) }}">{{ account.username }}</a>
+                <form method="post" action="{{ url_for('main.remove_list_member', list_id=user_list.id, user_id=account.id) }}" class="d-inline">
+                    {{ form.csrf_token(id=False) if form.csrf_token }}
+                    <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="member-remove-{{ account.id }}" aria-label="{{ _('Remove %(username)s', username=account.username) }}">{{ _('Remove') }}</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p data-testid="members-empty">{{ _('No accounts are on this list yet. Add one above or import a CSV.') }}</p>
+        {% endif %}
+        {% if accounts or prev_url %}
+            {% with newer_label=_('Previous accounts'), older_label=_('Next accounts') %}
+                {% include '_pagination.html' %}
+            {% endwith %}
+        {% endif %}
+    </section>
+
+    <section class="mb-4" aria-labelledby="import-heading" data-testid="import">
+        <h2 class="h5" id="import-heading">{{ _('Import and export') }}</h2>
+        <p class="text-body-secondary">{{ _('A CSV holds one handle on each line, at most %(max)d handles. Lines that cannot be added are listed with their line number and the rest is added.', max=import_limit) }}</p>
+        {% if import_result is defined and import_result %}
+        <div class="alert alert-info" role="status" data-testid="import-summary">
+            {{ _('Added %(added)d, already on the list %(already)d, not added %(rejected)d.', added=import_result.added, already=import_result.already, rejected=import_result.rejected|length) }}
+        </div>
+        {% if import_result.rejected %}
+        <table class="table table-sm" data-testid="import-rejects">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Line') }}</th>
+                    <th scope="col">{{ _('Handle') }}</th>
+                    <th scope="col">{{ _('Why it was not added') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for reject in import_result.rejected %}
+                <tr data-testid="import-reject-{{ reject.line }}">
+                    <td data-testid="import-reject-line-{{ reject.line }}">{{ reject.line }}</td>
+                    <td class="text-break">{{ reject.handle }}</td>
+                    <td>{{ reject_labels[reject.reason] }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        {% endif %}
+        <form method="post" action="{{ url_for('main.import_list_page', list_id=user_list.id) }}" enctype="multipart/form-data" data-submit-once data-testid="import-form">
+            {{ import_form.hidden_tag() }}
+            <div class="mb-3">
+                {{ import_form.file.label(class='form-label') }}
+                {{ import_form.file(class='form-control', accept='.csv,text/csv,text/plain', **{'data-testid': 'import-file'}) }}
+            </div>
+            <div class="mb-3">
+                {{ import_form.csv.label(class='form-label') }}
+                {{ import_form.csv(class='form-control', rows=4, **{'data-testid': 'import-text'}) }}
+            </div>
+            <button type="submit" class="btn btn-primary" data-testid="import-submit">{{ _('Import') }}</button>
+            <a class="btn btn-outline-secondary" href="{{ url_for('main.export_list_csv', list_id=user_list.id) }}" data-testid="export-csv">{{ _('Export CSV') }}</a>
+        </form>
+    </section>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}
