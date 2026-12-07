@@ -11,6 +11,7 @@ from flask import current_app, render_template
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from app import db, gemini, usage
+from app.creator.gating import readable_by
 from app.email import send_email
 from app.feed import ranking
 from app.feed.visibility import feed_filter
@@ -165,24 +166,28 @@ def post_url(username, post_id):
 def stored_posts(user, now):
     """The first TOP_N posts of the stored For you list that `user` may still
     be shown: the list is built every few minutes, so a post can have been
-    hidden, muted or blocked since. A list built more than STORED_LIST_MAX_AGE
-    before `now` is not used: a user who has not been seen for weeks has
-    none that is rebuilt, and its posts are not what they missed this week."""
+    hidden, muted or blocked since, or a subscription may have ended. A list
+    built more than STORED_LIST_MAX_AGE before `now` is not used: a user who
+    has not been seen for weeks has none that is rebuilt, and its posts are
+    not what they missed this week."""
     return db.session.scalars(
         sa.select(Post)
         .join(ForYouEntry, ForYouEntry.post_id == Post.id)
         .join(ForYouRun, ForYouRun.user_id == ForYouEntry.user_id)
         .where(ForYouEntry.user_id == user.id,
                ForYouRun.computed_at >= now - STORED_LIST_MAX_AGE,
-               *feed_filter(user, blocks=True))
+               readable_by(user), *feed_filter(user, blocks=True))
         .order_by(ForYouEntry.rank).limit(TOP_N)).all()
 
 
 def shown_ids(user, post_ids):
-    """The ids among `post_ids` of the posts `user` may be shown now."""
+    """The ids among `post_ids` of the posts `user` may be shown now: a
+    subscriber-only post they cannot read is not one, so no email carries its
+    text and no summary is written from it."""
     return set(db.session.scalars(
         sa.select(Post.id)
-        .where(Post.id.in_(post_ids), *feed_filter(user, blocks=True))))
+        .where(Post.id.in_(post_ids), readable_by(user),
+               *feed_filter(user, blocks=True))))
 
 
 def shown_body(post, user):

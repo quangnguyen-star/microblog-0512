@@ -1,0 +1,50 @@
+{% if room.status == 'cancelled' %}
+<div class="alert alert-warning" role="status" data-testid="room-banner">
+    {{ _('This room was cancelled.') }}
+    {% if room.end_reason == 'not_started' %}{{ _('It was not started in time.') }}{% endif %}
+</div>
+{% else %}
+<dl class="row" data-testid="room-summary">
+    <dt class="col-sm-3">{{ _('Ended') }}</dt>
+    <dd class="col-sm-9" data-testid="ended-at">{{ ended_when }}</dd>
+    <dt class="col-sm-3">{{ _('Duration') }}</dt>
+    <dd class="col-sm-9" data-testid="ended-duration">{{ duration or _('Not recorded') }}</dd>
+    <dt class="col-sm-3">{{ _('Peak listeners') }}</dt>
+    <dd class="col-sm-9" data-testid="ended-peak-listeners">{{ peak_listeners }}</dd>
+    <dt class="col-sm-3">{{ _('Speakers') }}</dt>
+    <dd class="col-sm-9" data-testid="ended-speakers">{{ speakers }}</dd>
+</dl>
+
+<section id="room-recap" class="mb-4" aria-labelledby="recap-heading" data-testid="room-recap"{% if recap.waiting %} data-reload-after="30" data-unavailable="{{ _('Recap unavailable') }}"{% endif %}>
+    <h2 class="h4" id="recap-heading">{{ _('Recap') }}</h2>
+    {% if recap.summary %}
+    <p class="text-break" data-testid="recap-summary">{{ recap.summary }}</p>
+    {% endif %}
+    {% if recap.topics %}
+    <h3 class="h6">{{ _('Topics') }}</h3>
+    <ul data-testid="recap-topics">
+        {% for topic in recap.topics %}
+        <li class="text-break" data-testid="recap-topic">{{ topic }}</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    {% if not recap.has_text %}
+    {% if recap.waiting %}
+    <p data-testid="recap-unavailable">{{ _('Recap unavailable for now. It is still being prepared.') }}</p>
+    {% else %}
+    <p data-testid="recap-unavailable">{{ _('Recap unavailable') }}</p>
+    {% endif %}
+    {% endif %}
+    {% if recap.post_id %}
+    <p><a href="{{ url_for('main.post_permalink', post_id=recap.post_id) }}" data-testid="recap-post-link">{{ _('See the recap post') }}</a></p>
+    {% elif is_host and recap.status != 'pending' %}
+    <form method="post" action="{{ url_for('main.room_action', room_id=room.id, action='recap-post') }}" data-testid="recap-post-form">
+        {{ form.csrf_token(id=False) if form.csrf_token }}
+        <label class="form-label" for="recap-text">{{ _('Text of the post') }}</label>
+        <input class="form-control mb-2" id="recap-text" name="text" type="text" autocomplete="off" aria-describedby="recap-text-help" data-testid="recap-text">
+        <div class="form-text mb-2" id="recap-text-help">{{ _('Write your own text, or leave it empty to post the title of a public room. The post ends with the address of this page and is at most 140 characters in all.') }}</div>
+        <button type="submit" class="btn btn-primary" data-testid="recap-post">{{ _('Post recap') }}</button>
+    </form>
+    {% endif %}
+</section>
+{% endif %}

@@ -66,6 +66,10 @@ class Config:
         os.environ.get('ROOMS_TICK_JOB_SECONDS') or 60)
     ROOM_RECAPS_JOB_SECONDS = int(
         os.environ.get('ROOM_RECAPS_JOB_SECONDS') or 60)
+    ROOM_ICE_SERVERS = [
+        url.strip() for url in (
+            os.environ.get('ROOM_ICE_SERVERS') or '').split(',')
+        if url.strip()]
     CHAT_PURGE_JOB_SECONDS = int(
         os.environ.get('CHAT_PURGE_JOB_SECONDS') or 86400)
     RENEWALS_JOB_SECONDS = int(os.environ.get('RENEWALS_JOB_SECONDS') or 3600)

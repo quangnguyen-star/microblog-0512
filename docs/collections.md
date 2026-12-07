@@ -1,6 +1,6 @@
 # Collections of saved posts
 
-A user keeps posts in collections: a name, a description, a cover GIF, public or private, and the posts in an order the owner chooses. Other people follow public collections. The service is in `app/lists/collections.py` and `app/lists/order.py` and raises `ListError` (a `RetryableError`, so the API answers `{"error": ..., "message": ...}` with its status). Every function that writes commits once. Nothing in the services uses `request`, `current_user` or `url_for`, and their messages are lazy, so str() one only inside a request. The REST API is in `app/api/collections.py` and takes a bearer token. The pages of `/c/<slug>` and the report route are other cards.
+A user keeps posts in collections: a name, a description, a cover GIF, public or private, and the posts in an order the owner chooses. Other people follow public collections. The service is in `app/lists/collections.py` and `app/lists/order.py` and raises `ListError` (a `RetryableError`, so the API answers `{"error": ..., "message": ...}` with its status). Every function that writes commits once. Nothing in the services uses `request`, `current_user` or `url_for`, and their messages are lazy, so str() one only inside a request. The REST API is in `app/api/collections.py` and takes a bearer token. The pages (`/c/<slug>`, the forms, following, adding and ordering posts) are described in `docs/lists.md` under "Web pages", and the report page in `docs/list-reports.md`.
 
 ## Collections
 

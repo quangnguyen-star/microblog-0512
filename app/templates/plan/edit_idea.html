@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Edit idea') }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="idea-error">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.plan_idea_edit', plan_id=plan.id, n=n) }}" data-testid="idea-edit-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="idea-title">{{ _('Title') }}</label>
+            <input class="form-control" type="text" id="idea-title" name="title" maxlength="{{ limits.title }}" value="{{ values.title }}" data-testid="idea-field-title">
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="idea-angle">{{ _('Angle') }}</label>
+            <textarea class="form-control" id="idea-angle" name="angle" rows="3" maxlength="{{ limits.angle }}" data-testid="idea-field-angle">{{ values.angle }}</textarea>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="idea-keyword">{{ _('Target keyword') }}</label>
+            <input class="form-control" type="text" id="idea-keyword" name="target_keyword" maxlength="{{ limits.keyword }}" value="{{ values.target_keyword }}" data-testid="idea-field-keyword">
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="idea-outline">{{ _('Outline, one heading on each line') }}</label>
+            <textarea class="form-control" id="idea-outline" name="outline" rows="6" data-testid="idea-field-outline">{{ values.outline }}</textarea>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="idea-tags">{{ _('Tags, separated by commas') }}</label>
+            <input class="form-control" type="text" id="idea-tags" name="suggested_tags" value="{{ values.suggested_tags }}" data-testid="idea-field-tags">
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="idea-save">{{ _('Save idea') }}</button>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.plan_page', plan_id=plan.id) }}" data-testid="idea-cancel">{{ _('Cancel') }}</a>
+    </form>
+{% endblock %}

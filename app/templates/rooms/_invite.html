@@ -1,0 +1,19 @@
+<form class="row g-2 align-items-end mb-3" method="post" action="{{ url_for('main.room_action', room_id=room.id, action='invite') }}" data-room-form data-testid="invite-form">
+    {{ form.csrf_token(id=False) if form.csrf_token }}
+    <div class="col-auto">
+        <label class="form-label" for="invite-username">{{ _('Invite by username') }}</label>
+        <input class="form-control" id="invite-username" name="username" type="text" maxlength="64" autocomplete="off" required data-testid="invite-username">
+    </div>
+    <div class="col-auto">
+        <label class="form-label" for="invite-role">{{ _('Role') }}</label>
+        <select class="form-select" id="invite-role" name="role" data-testid="invite-role">
+            <option value="speaker">{{ _('Speaker') }}</option>
+            {% if is_host %}
+            <option value="cohost">{{ _('Co-host') }}</option>
+            {% endif %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-outline-primary" data-testid="invite-submit">{{ _('Invite') }}</button>
+    </div>
+</form>

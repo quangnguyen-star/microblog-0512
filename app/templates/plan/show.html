@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Content plan') }}</h1>
+    <p class="text-break" data-testid="plan-brief-text">{{ plan.brief }}</p>
+    <p>
+        <span class="badge text-bg-secondary" data-testid="plan-status-{{ plan.id }}">{{ _('Ready') if plan.status == 'ready' else _('Done') }}</span>
+        <a class="ms-2" href="{{ url_for('main.content_plan') }}" data-testid="plan-back">{{ _('All plans and a new plan') }}</a>
+        <a class="ms-2" href="{{ url_for('main.analytics') }}" data-testid="plan-stats-link">{{ _('Article stats') }}</a>
+    </p>
+
+    {% if refused %}
+    {% set refused_ns = refused | map(attribute='n') | list %}
+    <div class="alert alert-warning" role="alert" data-testid="plan-refused">
+        <p class="fw-semibold mb-1">{{ ngettext('This draft was not scheduled:', 'These drafts were not scheduled:', refused | length) }}</p>
+        <ul class="mb-0">
+            {% for item in refused %}
+            <li class="text-break" data-testid="plan-refused-{{ plan.id }}-{{ item.n }}"><span class="fw-semibold">{{ item.title }}</span>: {{ item.reason }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% else %}
+    {% set refused_ns = [] %}
+    {% endif %}
+
+    <ul class="list-unstyled" data-testid="idea-list">
+        {% for idea in ideas %}
+        <li class="card mb-3{% if idea.state == 'discarded' %} text-body-secondary{% endif %}{% if idea.n in refused_ns %} border-warning{% endif %}" data-testid="idea-{{ plan.id }}-{{ idea.n }}">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                    <h2 class="h5 card-title text-break" data-testid="idea-title-{{ plan.id }}-{{ idea.n }}">{{ idea.title }}</h2>
+                    <span>
+                        {% if idea.n in refused_ns %}<span class="badge text-bg-warning" data-testid="idea-refused-{{ plan.id }}-{{ idea.n }}">{{ _('Not scheduled') }}</span>{% endif %}
+                        <span class="badge text-bg-{{ 'success' if idea.state == 'kept' else 'secondary' }}" data-testid="idea-state-{{ plan.id }}-{{ idea.n }}">
+                            {%- if idea.state == 'kept' %}{{ _('Kept') }}{% elif idea.state == 'discarded' %}{{ _('Discarded') }}{% else %}{{ _('Open') }}{% endif -%}
+                        </span>
+                    </span>
+                </div>
+                <p class="text-break" data-testid="idea-angle-{{ plan.id }}-{{ idea.n }}">{{ idea.angle }}</p>
+                <p class="small mb-2"><span class="fw-semibold">{{ _('Target keyword') }}:</span> <span class="text-break" data-testid="idea-keyword-{{ plan.id }}-{{ idea.n }}">{{ idea.target_keyword }}</span></p>
+                <h3 class="h6">{{ _('Outline') }}</h3>
+                <ol class="small" data-testid="idea-outline-{{ plan.id }}-{{ idea.n }}">
+                    {% for heading in idea.outline %}
+                    <li class="text-break">{{ heading }}</li>
+                    {% endfor %}
+                </ol>
+                {% if idea.suggested_tags %}
+                <p class="small mb-3" data-testid="idea-tags-{{ plan.id }}-{{ idea.n }}">
+                    {% for tag in idea.suggested_tags %}<span class="badge text-bg-light me-1">#{{ tag }}</span>{% endfor %}
+                </p>
+                {% endif %}
+                {% if idea.state == 'open' %}
+                <div class="d-flex flex-wrap gap-2">
+                    <form method="post" action="{{ url_for('main.plan_idea_keep', plan_id=plan.id, n=idea.n) }}">
+                        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                        <button type="submit" class="btn btn-primary btn-sm" aria-label="{{ _('Keep %(title)s', title=idea.title) }}" data-testid="idea-keep-{{ plan.id }}-{{ idea.n }}">{{ _('Keep') }}</button>
+                    </form>
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('main.plan_idea_edit', plan_id=plan.id, n=idea.n) }}" aria-label="{{ _('Edit %(title)s', title=idea.title) }}" data-testid="idea-edit-{{ plan.id }}-{{ idea.n }}">{{ _('Edit') }}</a>
+                    <form method="post" action="{{ url_for('main.plan_idea_discard', plan_id=plan.id, n=idea.n) }}">
+                        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                        <button type="submit" class="btn btn-outline-secondary btn-sm" aria-label="{{ _('Discard %(title)s', title=idea.title) }}" data-testid="idea-discard-{{ plan.id }}-{{ idea.n }}">{{ _('Discard') }}</button>
+                    </form>
+                </div>
+                {% elif idea.state == 'kept' and idea.article_id %}
+                <a class="btn btn-outline-primary btn-sm" href="{{ draft_url(idea.article_id) }}" aria-label="{{ _('Open the draft of %(title)s', title=idea.title) }}" data-testid="idea-draft-{{ plan.id }}-{{ idea.n }}">{{ _('Open the draft') }}</a>
+                {% endif %}
+            </div>
+        </li>
+        {% else %}
+        <li data-testid="idea-list-empty">{{ _('This plan has no ideas.') }}</li>
+        {% endfor %}
+    </ul>
+
+    {% if kept %}
+    <section class="card card-body mb-4" aria-labelledby="schedule-heading" data-testid="plan-schedule">
+        <h2 class="h4" id="schedule-heading">{{ _('Schedule your kept drafts') }}</h2>
+        {% if waiting %}
+        <p class="text-body-secondary">{{ ngettext('%(num)d kept draft is waiting. It goes on the next free slot of your posting cadence.', '%(num)d kept drafts are waiting. They go on the next free slots of your posting cadence, one a day.', waiting) }}</p>
+        <form method="post" action="{{ url_for('main.plan_schedule', plan_id=plan.id) }}">
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-primary" data-testid="plan-schedule-submit">{{ _('Schedule my kept drafts') }}</button>
+        </form>
+        {% else %}
+        <p class="mb-0" data-testid="plan-schedule-none">{{ _('None of your kept drafts is waiting to be scheduled.') }}</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    {% include 'plan/_cadence.html' %}
+{% endblock %}

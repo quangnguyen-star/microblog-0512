@@ -12,5 +12,7 @@ from app.main import (
     plan_routes, analytics_routes, agent_routes, post_routes, practice_routes,
     permalink_routes, creator_hooks, room_routes, creator_routes,
     sponsor_routes, creator_analytics_routes, list_routes, list_report_routes,
-    out_routes)
+    collection_routes, out_routes, sponsor_hooks, sponsor_campaign_routes,
+    sponsor_offer_routes, sponsor_market_routes, analytics_export_routes,
+    insights_routes, subscription_routes, tip_routes, earnings_routes)
 from app.agents import guards, service

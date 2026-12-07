@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Sponsored post review') }}</h1>
+    <p class="text-body-secondary">{{ _('A sponsored post that looks risky, does not fit its brief or could not be checked waits here before the brand sees it. Pass it on, or send it back to the creator; sending it back does not use one of the brand\'s change rounds.') }}</p>
+    <ul class="nav nav-pills mb-3" data-testid="review-statuses">
+        {% for name in statuses %}
+        <li class="nav-item"><a class="nav-link{{ ' active' if name == status }}" href="{{ url_for('main.admin_sponsor_review', status=name) }}" data-testid="review-status-{{ name }}"{% if name == status %} aria-current="page"{% endif %}>{{ name|capitalize }}</a></li>
+        {% endfor %}
+    </ul>
+    {% if rows %}
+    <ul class="list-unstyled" data-testid="review-list">
+        {% for row in rows %}
+        {% set offer = row.info.offer %}
+        {% set verdict = row.verdict %}
+        <li class="card mb-3" data-testid="review-{{ offer.id }}">
+            <div class="card-body">
+                <h2 class="h5 text-break">{{ row.info.campaign.name }}</h2>
+                <p class="small text-body-secondary">{{ _('Brand %(brand)s, creator @%(creator)s', brand=row.info.brand.username, creator=row.info.creator.username) }}</p>
+                <p class="small text-break" style="white-space: pre-wrap" data-testid="review-brief-{{ offer.id }}">{{ row.info.campaign.brief }}</p>
+                <blockquote class="text-break" data-testid="review-post-{{ offer.id }}">{{ offer.submitted_body }}</blockquote>
+                {% if offer.submitted_gif_url %}<p class="small text-break" data-testid="review-gif-{{ offer.id }}">{{ offer.submitted_gif_url }}</p>{% endif %}
+                <p data-testid="review-check-{{ offer.id }}">
+                    {% if verdict is none %}
+                    <span class="badge text-bg-warning" data-testid="review-unavailable-{{ offer.id }}">{{ unavailable }}</span>
+                    {% else %}
+                    <span class="badge {{ 'text-bg-danger' if verdict.risky else 'text-bg-success' }}">{{ _('Risky') if verdict.risky else _('Not risky') }}</span>
+                    <span class="badge {{ 'text-bg-success' if verdict.fits_brief else 'text-bg-danger' }}">{{ _('Fits the brief') if verdict.fits_brief else _('Off brief') }}</span>
+                    <span class="text-break" data-testid="review-reason-{{ offer.id }}">{{ verdict.reason }}</span>
+                    {% endif %}
+                </p>
+                {% if row.review.status == 'pending' %}
+                <form method="post" class="mb-2">
+                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                    <label class="form-label small" for="review-note-{{ offer.id }}">{{ _('Note to @%(creator)s (optional)', creator=row.info.creator.username) }}</label>
+                    <textarea class="form-control mb-2" id="review-note-{{ offer.id }}" name="note" rows="2" maxlength="500" data-testid="review-note-{{ offer.id }}"></textarea>
+                    <button type="submit" class="btn btn-success btn-sm" formaction="{{ url_for('main.admin_sponsor_decide', offer_id=offer.id, action='pass') }}" aria-label="{{ _('Pass to the brand the post by @%(creator)s', creator=row.info.creator.username) }}" data-testid="review-pass-{{ offer.id }}">{{ _('Pass to the brand') }}</button>
+                    <button type="submit" class="btn btn-outline-danger btn-sm" formaction="{{ url_for('main.admin_sponsor_decide', offer_id=offer.id, action='reject') }}" aria-label="{{ _('Send back to the creator the post by @%(creator)s', creator=row.info.creator.username) }}" data-testid="review-reject-{{ offer.id }}">{{ _('Send back to the creator') }}</button>
+                </form>
+                {% else %}
+                <p class="small text-body-secondary mb-0" data-testid="review-decided-{{ offer.id }}">{{ _('Status: %(status)s', status=row.review.status) }}{% if row.review.note %} - {{ row.review.note }}{% endif %}</p>
+                {% endif %}
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+    {% with newer_label=_('Newer reviews'), older_label=_('Older reviews') %}{% include '_pagination.html' %}{% endwith %}
+    {% else %}
+    <p data-testid="review-empty">{{ _('No sponsored post is waiting for review.') if status == 'pending' else _('There are no reviews with this status.') }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

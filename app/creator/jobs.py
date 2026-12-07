@@ -18,8 +18,15 @@ def renewals_job(now=None, clock=time.monotonic):
     period charged and the next one begun), `past_due` (a renewal declined for
     the first time), `retried` (an overdue period tried again and declined),
     `recovered` (an overdue period paid), `ended` (cancelled at the end of its
-    period or because it was not paid in time) and `failed` (an error, logged
-    by class name; the subscription is left for the next run).
+    period or because it was not paid in time, which includes a renewal
+    declined when the grace period was already over) and `failed` (an error,
+    logged by class name; the subscription is left for the next run).
+
+    A run looks at each subscription once: processing moves a subscription's
+    due time, so one that is still due afterwards (an active one more than a
+    period late, once renewed) would otherwise be picked up again by a later
+    page of the same run. The ids handled are kept and a repeat is skipped;
+    the next run takes them.
 
     Safe to run again at any moment, and from two runners at once: each
     subscription is locked, looked at again and committed on its own, and a
@@ -38,17 +45,21 @@ def renewals_job(now=None, clock=time.monotonic):
     counts = {'renewed': 0, 'past_due': 0, 'retried': 0, 'recovered': 0,
               'ended': 0, 'failed': 0}
     after = None
+    handled = set()
     while True:
         page = subscriptions.due_page(now, after, BATCH)
         if not page:
             return counts
         for due_at, sub_id in page:
+            after = (due_at, sub_id)
+            if sub_id in handled:
+                continue
             if clock() - started >= BUDGET_SECONDS:
                 current_app.logger.info(
                     'renewals stopped at its limit, the rest wait for the '
                     'next run')
                 return counts
-            after = (due_at, sub_id)
+            handled.add(sub_id)
             try:
                 outcome = subscriptions.process_due(sub_id, now)
             except Exception as exc:

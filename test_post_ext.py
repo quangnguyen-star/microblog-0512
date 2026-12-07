@@ -14,7 +14,7 @@ from app.models import (
 from app.moderation import utcnow
 from app.posts_ext import PostExtError
 from app.posts_ext.edits import (
-    PostVersion, admin_set_warning, edit_post, post_history)
+    KEEP_WARNING, PostVersion, admin_set_warning, edit_post, post_history)
 from app.posts_ext.translation import Translation, translate_post
 from app.posts_ext.warnings import set_content_warning
 from app.services import ServiceError
@@ -136,10 +136,14 @@ class TranslationCase(PostExtCase):
                                     side_effect=self.usage.reserve)
         call = mock.patch.object(gemini, 'call', autospec=True,
                                  side_effect=self.gemini_call)
+        self.key = mock.patch.object(gemini, 'gemini_enabled',
+                                     return_value=True)
         reserve.start()
         self.call = call.start()
+        self.key.start()
         self.addCleanup(reserve.stop)
         self.addCleanup(call.stop)
+        self.addCleanup(self.key.stop)
         self.post = self.add_post(self.alice, 'hello there')
 
     def gemini_call(self, prompt, **kwargs):
@@ -201,9 +205,21 @@ class TranslationCase(PostExtCase):
                                        text='Bonjour'))
         db.session.commit()
         self.reply = gemini.GeminiUnavailable()
-        result = translate_post(self.bob, self.post, 'fr')
+        with mock.patch.object(gemini, 'gemini_enabled', return_value=False):
+            result = translate_post(self.bob, self.post, 'fr')
         self.assertEqual(result, Translation('Bonjour', True))
         self.call.assert_not_called()
+
+    def test_without_a_key_an_uncached_language_is_503_and_costs_no_quota(
+            self):
+        with mock.patch.object(gemini, 'gemini_enabled', return_value=False):
+            for _ in range(3):
+                self.assertRefused(503, UNAVAILABLE, translate_post, self.bob,
+                                   self.post, 'vi')
+        self.assertEqual(self.usage.calls, [])
+        self.call.assert_not_called()
+        self.assertIsNone(
+            db.session.get(PostTranslation, (self.post.id, 'vi')))
 
     def test_every_supported_language_is_accepted(self):
         for lang in ('en', 'vi', 'es', 'fr', 'ja'):
@@ -765,7 +781,7 @@ class EditCase(PostExtCase):
         edit_post(self.alice, stale, 'third draft', None)
         self.assertEqual(stale.body, 'third draft')
         self.assertEqual(
-            [(v.version, v.body, v.current) for v in post_history(stale)],
+            [(v.version, v.body, v.current) for v in post_history(stale, self.alice)],
             [(1, 'first draft', False), (2, 'second draft', False),
              (3, 'third draft', True)])
 
@@ -847,20 +863,53 @@ class EditCase(PostExtCase):
         self.assertIsNone(self.post.edited_at)
         self.assertEqual(self.stored_edits(self.post), [])
 
-    def test_an_explicit_blank_warning_removes_one_an_admin_set(self):
+    def test_a_blank_warning_cannot_remove_one_an_admin_set(self):
         for blank in ('', '   '):
             with self.subTest(blank=blank):
                 post = self.add_post(self.alice, 'with warning')
                 self.set_by_admin(post)
                 edit_post(self.alice, post, 'without warning', blank)
-                self.assertIsNone(post.content_warning)
+                self.assertEqual(post.body, 'without warning')
+                self.assertEqual(post.content_warning, 'spoilers')
                 [stored] = self.stored_edits(post)
                 self.assertEqual(stored.content_warning, 'spoilers')
+                self.assertEqual(self.warning_rows(post), [
+                    ('content_warning_added', self.admin.id, 'spoilers')])
 
-    def test_new_text_replaces_a_warning_an_admin_set(self):
+    def test_new_text_cannot_replace_a_warning_an_admin_set(self):
         self.set_by_admin(self.post)
+        for warning in ('mine', 'w' * 61, 'two\nlines'):
+            with self.subTest(warning=warning):
+                edit_post(self.alice, self.post, 'draft ' + warning[:3],
+                          warning)
+                self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertTrue(admin_set_warning(self.post))
+        self.assertEqual(self.warning_rows(self.post), [
+            ('content_warning_added', self.admin.id, 'spoilers')])
+
+    def test_an_edit_that_only_asks_to_change_an_admin_warning_changes_nothing(
+            self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'first draft', '')
         edit_post(self.alice, self.post, 'first draft', 'mine')
-        self.assertEqual(self.post.content_warning, 'mine')
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertIsNone(self.post.edited_at)
+        self.assertEqual(self.stored_edits(self.post), [])
+
+    def test_keep_warning_leaves_any_warning_as_it_is(self):
+        warned = self.add_post(self.alice, 'with warning',
+                               content_warning='old')
+        edit_post(self.alice, warned, 'a new body', KEEP_WARNING)
+        self.assertEqual((warned.body, warned.content_warning),
+                         ('a new body', 'old'))
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'a new body', KEEP_WARNING)
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        edit_post(self.alice, warned, 'a newer body', None)
+        self.assertIsNone(warned.content_warning)
+        self.assertEqual(self.removal_notices(), [])
+        self.assertEqual(self.warning_rows(self.post), [
+            ('content_warning_added', self.admin.id, 'spoilers')])
 
     def test_none_removes_a_warning_the_author_wrote(self):
         post = self.add_post(self.alice, 'with warning', content_warning='old')
@@ -884,7 +933,8 @@ class EditCase(PostExtCase):
     def test_a_warning_an_admin_set_again_is_kept_again(self):
         self.set_by_admin(self.post)
         edit_post(self.alice, self.post, 'second draft', '')
-        self.assertIsNone(self.post.content_warning)
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        set_content_warning(self.admin, self.post, None)
         self.set_by_admin(self.post, 'graphic')
         edit_post(self.alice, self.post, 'third draft', None)
         self.assertEqual(self.post.content_warning, 'graphic')
@@ -914,25 +964,32 @@ class EditCase(PostExtCase):
         self.assertEqual(self.warning_rows(warned), [])
         self.assertEqual(self.warning_rows(self.post), [])
 
-    def test_a_warning_set_after_clearing_the_admins_is_the_authors(self):
+    def test_a_warning_set_after_the_admin_removed_theirs_is_the_authors(self):
         self.set_by_admin(self.post)
         self.assertTrue(admin_set_warning(self.post))
-        edit_post(self.alice, self.post, 'second draft', '')
+        set_content_warning(self.admin, self.post, None)
+        self.assertFalse(admin_set_warning(self.post))
         edit_post(self.alice, self.post, 'third draft', 'mine')
         self.assertEqual(self.warning_rows(self.post), [
             ('content_warning_added', self.admin.id, 'spoilers'),
-            ('content_warning_removed', self.alice.id, 'spoilers'),
+            ('content_warning_removed', self.admin.id, 'spoilers'),
             ('content_warning_added', self.alice.id, 'mine')])
         self.assertFalse(admin_set_warning(self.post))
-        edit_post(self.alice, self.post, 'fourth draft', None)
+        edit_post(self.alice, self.post, 'fourth draft', 'again')
+        self.assertEqual(self.post.content_warning, 'again')
+        edit_post(self.alice, self.post, 'fifth draft', None)
         self.assertIsNone(self.post.content_warning)
 
-    def test_a_warning_that_replaces_the_admins_is_the_authors(self):
-        self.set_by_admin(self.post)
-        edit_post(self.alice, self.post, 'first draft', 'mine')
-        self.assertFalse(admin_set_warning(self.post))
-        edit_post(self.alice, self.post, 'second draft', None)
-        self.assertIsNone(self.post.content_warning)
+    def test_the_length_is_checked_before_the_text_is_scanned(self):
+        with mock.patch('app.posts_ext.edits.refuse_nul') as scan:
+            self.assertRefused(400, BODY_TOO_LONG, edit_post, self.alice,
+                               self.post, 'x' * 141 + '\x00', None)
+            scan.assert_not_called()
+            self.assertRefused(400, WARNING_TOO_LONG, edit_post, self.alice,
+                               self.post, 'second draft', 'w' * 61 + '\x00')
+            scan.assert_called_once_with('second draft')
+        self.assertFalse(db.session.in_transaction())
+        self.assertEqual(self.post.body, 'first draft')
 
     def test_a_warning_is_one_line(self):
         for warning in ('two\nlines', 'cr\rhere', 'tab\there', 'one\r\ntwo'):
@@ -1001,13 +1058,13 @@ class HistoryCase(PostExtCase):
         self.assertEqual(post.body, 'draft one')
         self.assertEqual(
             [(v.version, v.body, v.content_warning, v.timestamp, v.current)
-             for v in post_history(post)],
+             for v in post_history(post, self.alice)],
             [(1, 'draft one', None, written, False),
              (2, 'draft two', 'warned', edited, True)])
 
     def test_an_unedited_post_has_one_current_version(self):
         post = self.add_post(self.alice, 'only draft', content_warning='cw')
-        [version] = post_history(post)
+        [version] = post_history(post, self.alice)
         self.assertEqual(version, PostVersion(
             1, 'only draft', 'cw', post.timestamp, True))
 
@@ -1018,7 +1075,7 @@ class HistoryCase(PostExtCase):
         second = written + timedelta(minutes=10)
         edit_post(self.alice, post, 'draft two', 'warned', now=first)
         edit_post(self.alice, post, 'draft three', None, now=second)
-        history = post_history(post)
+        history = post_history(post, self.alice)
         self.assertEqual(
             [(v.version, v.body, v.content_warning, v.timestamp, v.current)
              for v in history],
@@ -1030,7 +1087,7 @@ class HistoryCase(PostExtCase):
         post = self.add_post(self.alice, 'mine')
         other = self.add_post(self.bob, 'theirs')
         edit_post(self.bob, other, 'theirs, edited', None)
-        self.assertEqual([v.body for v in post_history(post)], ['mine'])
+        self.assertEqual([v.body for v in post_history(post, self.alice)], ['mine'])
 
     def test_a_hidden_or_removed_post_has_no_history(self):
         post = self.add_post(self.alice, 'draft one')
@@ -1039,11 +1096,11 @@ class HistoryCase(PostExtCase):
             post.hidden = True
             post.moderation_status = status
             db.session.commit()
-            self.assertRefused(404, NOT_FOUND, post_history, post)
+            self.assertRefused(404, NOT_FOUND, post_history, post, self.alice)
         post.hidden = False
         post.moderation_status = 'visible'
         db.session.commit()
-        self.assertEqual([v.body for v in post_history(post)],
+        self.assertEqual([v.body for v in post_history(post, self.alice)],
                          ['draft one', 'draft two'])
 
     def test_a_post_hidden_after_it_was_loaded_has_no_history(self):
@@ -1052,23 +1109,23 @@ class HistoryCase(PostExtCase):
         db.session.execute(
             sa.update(Post).where(Post.id == post.id).values(hidden=True)
             .execution_options(synchronize_session=False))
-        self.assertRefused(404, NOT_FOUND, post_history, post)
+        self.assertRefused(404, NOT_FOUND, post_history, post, self.alice)
 
     def test_the_companion_of_an_unpublished_article_has_no_history(self):
         article = self.add_article(self.alice, 'draft-article', 'draft')
         companion = self.add_post(self.alice, 'An article',
                                   article_id=article.id)
-        self.assertRefused(404, NOT_FOUND, post_history, companion)
+        self.assertRefused(404, NOT_FOUND, post_history, companion, self.alice)
         article.status = 'published'
         db.session.commit()
-        self.assertEqual([v.body for v in post_history(companion)],
+        self.assertEqual([v.body for v in post_history(companion, self.alice)],
                          ['An article'])
 
     def test_a_version_serializes_with_an_iso_z_timestamp(self):
         post = self.add_post(self.alice, 'draft one')
         moment = utcnow()
         edit_post(self.alice, post, 'draft two', None, now=moment)
-        first, current = [v.to_dict() for v in post_history(post)]
+        first, current = [v.to_dict() for v in post_history(post, self.alice)]
         self.assertEqual(set(first), {'version', 'body', 'content_warning',
                                       'timestamp', 'current'})
         self.assertTrue(first['timestamp'].endswith('Z'))

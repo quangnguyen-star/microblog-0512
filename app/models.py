@@ -21,12 +21,17 @@ from app.moderation.rules import (
     APPEAL_NOTE_MAX, AUDIT_ACTIONS, NOTICE_KINDS, REPORT_NOTE_MAX)
 from app.search import add_to_index, remove_from_index, query_index
 
+# How many rows `flask reindex-posts` writes between two reads of the table.
+REINDEX_BATCH = 500
+
 
 class SearchableMixin:
     @classmethod
-    def search(cls, expression, page, per_page, include_hidden=False):
+    def search(cls, expression, page, per_page, include_hidden=False,
+               extra_filter=None):
         ids, total = query_index(cls.__tablename__, expression, page, per_page,
-                                 cls.__searchable__, include_hidden)
+                                 cls.__searchable__, include_hidden,
+                                 extra_filter)
         if total == 0:
             return [], 0
         when = []
@@ -60,9 +65,32 @@ class SearchableMixin:
         session._changes = None
 
     @classmethod
-    def reindex(cls):
-        for obj in db.session.scalars(sa.select(cls)):
-            add_to_index(cls.__tablename__, obj)
+    def reindex(cls, batch_size=None):
+        """Rewrite the search document of every row, `batch_size` rows (by
+        default REINDEX_BATCH) at a time in id order. Returns (indexed,
+        failures): the number of documents written, and one (first id, last
+        id, error name) for each batch that stopped on an error. A failed
+        batch is left where it stopped and the next one is done, so a run
+        that met an Elasticsearch error is repeated to write what is missing:
+        a document is written under the id of its row, so a repeat is safe."""
+        batch_size = batch_size or REINDEX_BATCH
+        indexed = 0
+        failures = []
+        last_id = 0
+        while True:
+            batch = db.session.scalars(
+                sa.select(cls).where(cls.id > last_id).order_by(cls.id)
+                .limit(batch_size)).all()
+            if not batch:
+                return indexed, failures
+            last_id = batch[-1].id
+            first_id = batch[0].id
+            try:
+                for obj in batch:
+                    add_to_index(cls.__tablename__, obj)
+                    indexed += 1
+            except Exception as error:
+                failures.append((first_id, last_id, type(error).__name__))
 
 
 db.event.listen(db.session, 'before_commit', SearchableMixin.before_commit)
@@ -246,14 +274,14 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
             self.following.add(user)
             from app.feed.signals import record_signal
             record_signal(self.id, 'follow_author', author_id=user.id)
-            from app.analytics import events
-            events.record_event('follow', user.id, actor_id=self.id)
+            from app.analytics import hooks
+            hooks.follow_changed('follow', user, self)
 
     def unfollow(self, user):
         if self.is_following(user):
             self.following.remove(user)
-            from app.analytics import events
-            events.record_event('unfollow', user.id, actor_id=self.id)
+            from app.analytics import hooks
+            hooks.follow_changed('unfollow', user, self)
 
     def is_following(self, user):
         query = self.following.select().where(User.id == user.id)
@@ -502,13 +530,22 @@ class Post(SearchableMixin, db.Model):
     def search(cls, expression, page, per_page, include_hidden=False,
                viewer=None):
         """The posts of one page of hits, without the ones `viewer` cannot
-        read (a subscriber-only post is never matched by its text). A page can
-        come back shorter than `per_page`; `total` still counts every hit."""
+        read: a subscriber-only post is never matched by its text, and an
+        anonymous `viewer` (None) reads only the posts open to everyone. The
+        index is always asked to leave those posts out (a document that does
+        not say whether its post is locked matches nothing), so `total`
+        counts only hits the viewer may read and the page links cannot
+        reveal a locked post. Hits are checked again against the database as
+        well, and a post that is locked all the same is dropped and taken off
+        `total`, which can leave a page shorter than `per_page`."""
         from app.creator import gating
-        posts, total = super().search(expression, page, per_page,
-                                      include_hidden)
-        return [post for post in posts
-                if not gating.locked_for(post, viewer)], total
+        posts, total = super().search(
+            expression, page, per_page, include_hidden,
+            gating.search_filter(viewer))
+        posts = list(posts)
+        readable = [post for post in posts
+                    if not gating.locked_for(post, viewer)]
+        return readable, max(0, total - (len(posts) - len(readable)))
 
     def __repr__(self):
         return '<Post {}>'.format(self.body)
@@ -526,13 +563,16 @@ class Bookmark(PaginatedAPIMixin, db.Model):
     post: so.Mapped[Post] = so.relationship()
 
     def to_dict(self):
+        from app.creator import gating
         from app.post_view import post_json
+        locked = gating.locked_for(self.post, self.user)
         return {
             'post_id': self.post_id,
             'bookmarked_at': self.timestamp.replace(
                 tzinfo=timezone.utc).isoformat(),
             'post': {**post_json(self.post, self.user),
-                     'content_warning': self.post.content_warning}
+                     'content_warning': (
+                         None if locked else self.post.content_warning)}
         }
 
 
@@ -1976,9 +2016,10 @@ class AudioRoomToken(db.Model):
 
 
 class AudioRoomRecap(db.Model):
-    # status is pending, ready, unavailable (no Gemini key) or failed. post_id
-    # is the recap post the host chose to publish, if any. topics_json is a
-    # list of topic texts that stays when the summary is dropped.
+    # status is pending, ready, unavailable (no Gemini key, too little chat or
+    # the day's quota spent) or failed. post_id is the recap post the host
+    # chose to publish, if any. topics_json is a list of topic texts that
+    # stays when the summary is dropped.
     __table_args__ = (
         sa.UniqueConstraint('room_id', name='uq_audio_room_recap_room_id'),
         sa.Index('ix_audio_room_recap_post_id', 'post_id'),
@@ -2212,10 +2253,13 @@ class Campaign(db.Model):
         server_default=sa.func.current_timestamp())
 
 
-# The offer statuses that count as open, as the condition of the partial
-# unique index on (campaign_id, creator_id). The migration spells it out.
-OPEN_OFFER_STATUSES = ("status IN ('sent', 'accepted', 'submitted', "
-                       "'in_review', 'changes_requested')")
+# The offer statuses that count as open, and the same as the condition of the
+# partial unique index on (campaign_id, creator_id). The migration spells it
+# out.
+OPEN_OFFER_STATES = ('sent', 'accepted', 'submitted', 'in_review',
+                     'changes_requested')
+OPEN_OFFER_STATUSES = 'status IN (%s)' % ', '.join(
+    "'%s'" % state for state in OPEN_OFFER_STATES)
 
 
 class Offer(db.Model):
@@ -2275,8 +2319,9 @@ class Offer(db.Model):
 
 class SponsorReview(db.Model):
     # One admin review of a submitted sponsored post. status is pending,
-    # passed or rejected; check_json is the safety check's verdict (risky,
-    # fits_brief, a short reason) or null when it could not run.
+    # passed, rejected or void (its offer ended before an admin decided it);
+    # check_json is the safety check's verdict (risky, fits_brief, a short
+    # reason) or null when it could not run.
     __table_args__ = (
         sa.Index('ix_sponsor_review_offer_id', 'offer_id'),
         sa.Index('ix_sponsor_review_status_id', 'status', 'id'),

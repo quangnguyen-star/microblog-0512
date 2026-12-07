@@ -10,10 +10,11 @@
     <meta {{ 'name' if name.startswith('twitter:') else 'property' }}="{{ name }}" content="{{ content }}">
     {% endfor %}
     <script type="application/ld+json">{{ seo.json_ld|safe }}</script>
+    <script src="{{ url_for('static', filename='article_read.js') }}" defer></script>
 {% endblock %}
 
 {% block content %}
-    <article data-testid="article-{{ article.id }}">
+    <article data-testid="article-{{ article.id }}" data-read-endpoint="{{ url_for('main.article_read', article_id=article.id) }}">
         {% if banner %}
         <div class="alert alert-warning" role="status" data-testid="article-banner">{{ banner }}</div>
         {% endif %}
@@ -49,7 +50,7 @@
             <p class="text-break">{{ cta.text }}</p>
             {% endif %}
             <div>
-                <a class="btn btn-primary" href="{{ cta.url }}" rel="nofollow sponsored noopener" data-testid="article-cta-link-{{ article.id }}">{{ cta.label }}</a>
+                <a class="btn btn-primary" href="{{ cta_click_url(article) or cta.url }}" rel="nofollow sponsored noopener" data-testid="article-cta-link-{{ article.id }}">{{ cta.label }}</a>
             </div>
         </aside>
         {% endif %}

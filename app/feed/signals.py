@@ -10,6 +10,7 @@ from datetime import timezone
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 from app import db
+from app.creator.gating import locked_for_id
 from app.models import Affinity, PostTag
 from app.moderation import utcnow
 
@@ -105,7 +106,9 @@ def record_signal(user_id, kind, *, post=None, author_id=None, tag_ids=(),
     `tag_ids`, else the post's tags. Following an author, liking, bookmarking
     and showing less add to the author's affinity and to each tag's by the
     weights above; following a tag adds to the tag's only. Acting on your own
-    posts says nothing about an author, so it adds to the tags alone.
+    posts says nothing about an author, so it adds to the tags alone. The tags
+    of a subscriber-only post the user cannot read are not taken from it: they
+    come from its text, and the For you feed would show them back.
 
     It joins the caller's transaction and never commits or rolls back, so the
     signal is kept or lost with the action itself. It never flushes the
@@ -126,7 +129,8 @@ def record_signal(user_id, kind, *, post=None, author_id=None, tag_ids=(),
         if author_change and author_id is not None and author_id != user_id:
             bump_affinity(user_id, 'author', author_id, author_change, now)
         if tag_change:
-            if not tag_ids and post is not None and post.id is not None:
+            if not tag_ids and post is not None and post.id is not None \
+                    and not locked_for_id(post, user_id):
                 tag_ids = db.session.scalars(
                     sa.select(PostTag.tag_id).where(
                         PostTag.post_id == post.id)).all()

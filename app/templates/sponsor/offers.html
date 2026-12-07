@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from 'sponsor/_status.html' import offer_status %}
+
+{% block content %}
+    <h1>{{ _('Offers') }}</h1>
+    <p class="text-body-secondary">{{ _('Brands make you offers at the rate on your marketplace profile. You have 72 hours to answer an offer and 7 days after you accept to send the post. A sponsored post always shows "Sponsored by" and the brand\'s name.') }}</p>
+    <p><a href="{{ url_for('main.settings_marketplace') }}" data-testid="offers-profile-link">{{ _('Your marketplace profile') }}</a></p>
+    {% if offers %}
+    <ul class="list-group" data-testid="offer-list">
+        {% for view in offers %}
+        {% set offer = view.offer %}
+        <li class="list-group-item" data-testid="offer-{{ offer.id }}">
+            <div class="d-flex justify-content-between align-items-center gap-3">
+                <span class="text-break">
+                    <a class="fw-semibold" href="{{ url_for('main.creator_offer', offer_id=offer.id) }}" data-testid="offer-open-{{ offer.id }}">{{ view.campaign.name }}</a>
+                    <span class="text-body-secondary">{{ _('from %(brand)s at %(rate)s', brand=view.brand, rate=offer.rate_cents|dollars) }}</span>
+                </span>
+                <span class="badge text-bg-secondary" data-testid="offer-status-{{ offer.id }}">{{ offer_status(offer.status) }}</span>
+            </div>
+            {% if view.can_answer %}
+            <p class="small text-body-secondary mb-2" data-testid="offer-expires-{{ offer.id }}">{{ _('Answer %(when)s.', when=moment(offer.expires_at).fromNow()) }}</p>
+            <div class="d-flex gap-2">
+                <form method="post" action="{{ url_for('main.creator_offer_answer', offer_id=offer.id, action='accept') }}" data-submit-once>
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="submit" class="btn btn-success btn-sm" aria-label="{{ _('Accept the offer from %(brand)s for %(campaign)s', brand=view.brand, campaign=view.campaign.name) }}" data-testid="offer-accept-{{ offer.id }}">{{ _('Accept') }}</button>
+                </form>
+                <form method="post" action="{{ url_for('main.creator_offer_answer', offer_id=offer.id, action='decline') }}" data-submit-once>
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <button type="submit" class="btn btn-outline-secondary btn-sm" aria-label="{{ _('Decline the offer from %(brand)s for %(campaign)s', brand=view.brand, campaign=view.campaign.name) }}" data-testid="offer-decline-{{ offer.id }}">{{ _('Decline') }}</button>
+                </form>
+            </div>
+            {% elif view.can_submit %}
+            <a class="btn btn-primary btn-sm mt-2" href="{{ url_for('main.creator_offer', offer_id=offer.id) }}" aria-label="{{ _('Write the post for %(campaign)s', campaign=view.campaign.name) }}" data-testid="offer-write-{{ offer.id }}">{{ _('Write the post') }}</a>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% with newer_label=_('Newer offers'), older_label=_('Older offers') %}{% include '_pagination.html' %}{% endwith %}
+    {% else %}
+    <p data-testid="offers-empty">{{ _('You have no offers yet. Opt in on your marketplace profile and brands can find you.') }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

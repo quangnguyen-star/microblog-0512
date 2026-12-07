@@ -164,13 +164,8 @@ NEW_AUDIT_ACTIONS = (
     'export_ready', 'export_failed')
 FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
-WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
-             ('get', '/creator/analytics'), ('get', '/lists'),
-             ('get', '/out/1/1'))
-API_STUBS = (
-    ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
-    ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
-    ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
+WEB_STUBS = ()
+API_STUBS = ()
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
@@ -201,15 +196,7 @@ STUB_MODULES = (
     'app.api.list_suggest')
 # The job entry points the platform registers (app/jobs.py), each in the
 # module that will own it.
-JOB_FUNCTIONS = (
-    ('app.rooms.recap', 'room_recaps_job'),
-    ('app.rooms.chat', 'chat_purge_job'),
-    ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
-    ('app.sponsor.pacing', 'sponsor_pacing_job'),
-    ('app.analytics.rollup', 'rollup_job'),
-    ('app.analytics.jobs', 'purge_job'),
-    ('app.analytics.exports', 'exports_job'),
-    ('app.analytics.insights', 'insights_job'))
+JOB_FUNCTIONS = ()
 JOB_KEYS = (
     ('ROOMS_TICK_JOB_SECONDS', 60), ('ROOM_RECAPS_JOB_SECONDS', 60),
     ('CHAT_PURGE_JOB_SECONDS', 86400), ('RENEWALS_JOB_SECONDS', 3600),
@@ -1004,7 +991,7 @@ class ErrorTests(ModelCase):
 
 class PostViewTests(ModelCase):
     JSON_KEYS = {'id', 'body', 'timestamp', 'language', 'gif_url', 'user_id',
-                 'username'}
+                 'username', 'sponsored_by'}
 
     def test_an_ordinary_post_shows_its_text_and_gif(self):
         post = self.add_post(self.alice, 'hello', gif_url=GIF)
@@ -1049,7 +1036,8 @@ class PostViewTests(ModelCase):
         self.assertEqual(
             keys, {'id', 'body', 'timestamp', 'language', 'gif_url',
                    'content_warning', 'user_id', 'username', 'tags',
-                   'like_count', 'edited_at', 'article_id', 'bot'})
+                   'like_count', 'edited_at', 'article_id', 'bot',
+                   'sponsored_by'})
         data, = post_dicts([post], self.bob)
         self.assertEqual((data['body'], data['gif_url']), ('secret', GIF))
         with mock.patch('app.creator.gating.locked_for',
@@ -1090,7 +1078,7 @@ class SearchTests(ModelCase):
                 mock.patch('app.creator.gating.locked_for', locked_for):
             posts, total = Post.search('post', 1, 10, viewer=self.bob)
         self.assertEqual([post.id for post in posts], [shown.id])
-        self.assertEqual(total, 2)
+        self.assertEqual(total, 1)
 
     def test_search_without_a_viewer_still_asks_the_gate(self):
         post = self.add_post(self.alice, 'a post')
@@ -1110,20 +1098,26 @@ class AnalyticsHookTests(ModelCase):
             self.alice.follow(self.bob)
             db.session.commit()
             record.assert_called_once_with('follow', self.bob.id,
+                                           post_id=None,
                                            actor_id=self.alice.id)
             record.reset_mock()
             self.alice.unfollow(self.bob)
             self.alice.unfollow(self.bob)
             db.session.commit()
             record.assert_called_once_with('unfollow', self.bob.id,
+                                           post_id=None,
                                            actor_id=self.alice.id)
 
-    def test_the_stub_records_nothing_and_raises_nothing(self):
+    def test_following_stores_the_event_with_the_follow(self):
         from app.analytics import events
-        self.assertIsNone(events.record_event('follow', self.alice.id))
         self.alice.follow(self.bob)
         db.session.commit()
         self.assertTrue(self.alice.is_following(self.bob))
+        stored = db.session.execute(sa.select(
+            AnalyticsEvent.kind, AnalyticsEvent.creator_id,
+            AnalyticsEvent.actor_id)).all()
+        self.assertEqual([tuple(row) for row in stored],
+                         [('follow', self.bob.id, self.alice.id)])
         self.assertIn('post_view', events.EVENT_KINDS)
         self.assertIn('subscriber_new', events.EVENT_KINDS)
 
@@ -1218,25 +1212,25 @@ class PermalinkTests(WebCase):
         self.assertIn(LOCKED_TEXT, html)
         self.assertNotIn('the secret body', html)
 
+    def viewed(self):
+        with self.app.app_context():
+            return [tuple(row) for row in db.session.execute(sa.select(
+                AnalyticsEvent.post_id, AnalyticsEvent.creator_id,
+                AnalyticsEvent.actor_id).where(
+                    AnalyticsEvent.kind == 'post_view')).all()]
+
     def test_the_report_page_is_not_a_view_of_the_post(self):
         post_id = self.add_post('bob says hello')
-        with mock.patch('app.analytics.events.record_event') as record:
-            self.get_html('/post/%d/report' % post_id)
-        viewed = [call for call in record.call_args_list
-                  if call.args[0] == 'post_view']
-        self.assertEqual(viewed, [])
+        self.get_html('/post/%d/report' % post_id)
+        self.assertEqual(self.viewed(), [])
 
     def test_a_post_listing_tells_the_analytics_about_each_post(self):
         first = self.add_post('first post')
         second = self.add_post('second post')
-        with mock.patch('app.analytics.events.record_event') as record:
-            self.get_html('/explore')
-        viewed = {call.kwargs['post_id'] for call in record.call_args_list
-                  if call.args[0] == 'post_view'}
-        self.assertEqual(viewed, {first, second})
-        for call in record.call_args_list:
-            self.assertEqual(call.args[1], self.bob_id)
-            self.assertEqual(call.kwargs['actor_id'], self.alice_id)
+        self.get_html('/explore')
+        self.assertEqual(sorted(self.viewed()),
+                         [(first, self.bob_id, self.alice_id),
+                          (second, self.bob_id, self.alice_id)])
 
 
 class StubRouteTests(WebCase):

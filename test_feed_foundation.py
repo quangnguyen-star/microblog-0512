@@ -51,7 +51,7 @@ POST_COLUMNS = ('content_warning', 'edited_at', 'article_id')
 POST_KEYS = {
     'id', 'body', 'timestamp', 'language', 'gif_url', 'content_warning',
     'user_id', 'username', 'tags', 'like_count', 'edited_at', 'article_id',
-    'bot'}
+    'bot', 'sponsored_by'}
 NEW_NOTICE_TEXTS = {
     'article_returned_to_draft': 'Your article was returned to draft.',
     'agent_paused': 'One of your agents was paused.',
@@ -100,14 +100,8 @@ PART_ERRORS = (
     ('app.feed', 'FeedError'), ('app.digest', 'DigestError'),
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
     ('app.posts_ext', 'PostExtError'))
-WEB_STUBS = (
-    ('get', '/for-you'),
-    ('get', '/d/token/1'), ('get', '/plan'), ('get', '/analytics'),
-    ('get', '/practice'))
-API_STUBS = (
-    ('get', '/api/feed/for-you'), ('get', '/api/digest'),
-    ('get', '/api/content-plans'), ('get', '/api/articles/1/stats'),
-    ('get', '/api/rooms'), ('get', '/api/practice/quota'))
+WEB_STUBS = ()
+API_STUBS = ()
 
 # post/actions/_like.html belongs to the likes card, post/actions/_translate.html
 # and post/body/_warning.html to the translation card: the legacy side includes
@@ -801,7 +795,7 @@ class SerializeTests(ModelCase):
             'language': 'en', 'gif_url': None, 'content_warning': None,
             'user_id': self.alice.id, 'username': 'alice', 'tags': [],
             'like_count': 0, 'edited_at': None, 'article_id': None,
-            'bot': None})
+            'bot': None, 'sponsored_by': None})
 
     def test_tags_likes_warning_and_edit_time_are_filled_in(self):
         post = self.add_post(self.alice, 'hello #python #apps',
@@ -1223,7 +1217,8 @@ class PostRenderTests(WebCase):
         self.overrides.clear()
 
     def test_the_comparison_covers_the_gif_translate_and_admin_branches(self):
-        html = self.render('alice', '/explore')
+        with mock.patch('app.gemini.gemini_enabled', return_value=True):
+            html = self.render('alice', '/explore')
         self.assertIn('data-testid="post-gif-', html)
         self.assertIn('data-testid="translate-post-', html)
         self.assertIn('data-testid="report-post-', html)
@@ -1241,17 +1236,20 @@ class SettingsTests(WebCase):
 
     def test_with_every_section_empty_the_page_says_so(self):
         self.app.jinja_loader = ChoiceLoader([
-            DictLoader({'settings/_mute.html': ''}),
+            DictLoader({'settings/_mute.html': '',
+                        'settings/_digest.html': '',
+                        'settings/_sponsored.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)
         self.assertIn('data-testid="settings-empty"', html)
-        for key in ('mute', 'digest', 'language'):
+        for key in ('mute', 'digest', 'language', 'sponsored'):
             self.assertNotIn('data-testid="settings-%s"' % key, html)
 
     def test_a_section_with_content_gets_its_own_block(self):
         self.app.jinja_loader = ChoiceLoader([
-            DictLoader({'settings/_mute.html': '<h2>Muted things</h2>'}),
+            DictLoader({'settings/_mute.html': '<h2>Muted things</h2>',
+                        'settings/_digest.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('data-testid="settings-mute"', html)

@@ -1,0 +1,15 @@
+Dear {{ user.username }},
+
+Your analytics export of your {{ kind_label }} from {{ first }} to {{ last }} ({{ export.format|upper }}) is ready.
+
+Download it with the following link while you are signed in as {{ user.username }}. The link works for 24 hours:
+
+{{ download_url }}
+
+The file is kept for {{ keep_days }} days. When the link has expired, open your analytics page to get a new one:
+
+{{ dashboard_url }}
+
+Sincerely,
+
+The Microblog Team

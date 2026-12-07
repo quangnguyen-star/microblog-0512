@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Edit campaign') if campaign else _('New campaign') }}</h1>
+    <p class="text-body-secondary">{{ _('Write the brief creators follow, set the budget and the days it runs, and pick the topics of the people it should reach. The campaign is saved as a draft; launching it takes its budget from your balance.') }}</p>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="campaign-error">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.campaign_edit', campaign_id=campaign.id) if campaign else url_for('main.campaign_create') }}" data-testid="campaign-form" data-submit-once>
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="campaign-name">{{ _('Name') }}</label>
+            <input class="form-control" type="text" id="campaign-name" name="name" maxlength="{{ name_max }}" value="{{ values.name }}" data-testid="campaign-name">
+            <div class="form-text">{{ _('At most %(max)d characters. Left blank, the campaign is called "Untitled campaign".', max=name_max) }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="campaign-brief">{{ _('Brief') }}</label>
+            <textarea class="form-control" id="campaign-brief" name="brief" rows="5" maxlength="{{ brief_max }}" required data-testid="campaign-brief">{{ values.brief }}</textarea>
+            <div class="form-text">{{ _('What creators should write about, and what they must not say. At most %(max)s characters.', max='{:,}'.format(brief_max)) }}</div>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-md-6">
+                <label class="form-label" for="campaign-budget">{{ _('Total budget in dollars') }}</label>
+                <input class="form-control" type="number" id="campaign-budget" name="budget" min="{{ budget_low }}" max="{{ budget_high }}" step="0.01" value="{{ values.budget }}" required data-testid="campaign-budget">
+                <div class="form-text">{{ _('From $%(low)s to $%(high)s.', low=budget_low, high='{:,}'.format(budget_high)) }}</div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="campaign-daily-cap">{{ _('Daily cap in dollars') }}</label>
+                <input class="form-control" type="number" id="campaign-daily-cap" name="daily_cap" min="0.01" max="{{ budget_high }}" step="0.01" value="{{ values.daily_cap }}" required data-testid="campaign-daily-cap">
+                <div class="form-text">{{ _('The most promoted views may spend in one day. It cannot be more than the total budget.') }}</div>
+            </div>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-md-6">
+                <label class="form-label" for="campaign-starts-on">{{ _('Starts on') }}</label>
+                <input class="form-control" type="date" id="campaign-starts-on" name="starts_on" value="{{ values.starts_on }}" required data-testid="campaign-starts-on">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="campaign-ends-on">{{ _('Ends on') }}</label>
+                <input class="form-control" type="date" id="campaign-ends-on" name="ends_on" value="{{ values.ends_on }}" required data-testid="campaign-ends-on">
+                <div class="form-text">{{ _('At most %(days)d days after the start.', days=days_max) }}</div>
+            </div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="campaign-words">{{ _('Required words') }}</label>
+            <input class="form-control" type="text" id="campaign-words" name="required_words" value="{{ values.required_words }}" data-testid="campaign-words">
+            <div class="form-text">{{ _('Words every sponsored post must contain, separated by commas. Up to %(count)d words of %(len)d characters each.', count=words_max, len=word_max) }}</div>
+        </div>
+        <fieldset class="mb-3" data-testid="campaign-topics">
+            <legend class="fs-6">{{ _('Topics') }}</legend>
+            <div class="form-text mb-2">{{ _('Pick up to %(count)d. The campaign is shown to people who follow any of them.', count=topics_max) }}</div>
+            {% for name in topics %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" id="campaign-topic-{{ name }}" name="topics" value="{{ name }}" data-testid="campaign-topic-{{ name }}"{{ ' checked' if name in values.topics }}>
+                <label class="form-check-label" for="campaign-topic-{{ name }}">{{ name|capitalize }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="btn btn-primary" data-testid="campaign-submit">{{ _('Save campaign') if campaign else _('Create campaign') }}</button>
+        <a class="btn btn-link" href="{{ url_for('main.campaign_page', campaign_id=campaign.id) if campaign else url_for('main.brand') }}">{{ _('Cancel') }}</a>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Brand applications') }}</h1>
+    {% if pending %}
+    <ul class="list-group" data-testid="brand-application-list">
+        {% for applicant in pending %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3" data-testid="application-{{ applicant.id }}">
+            <span>
+                <span class="fw-semibold" data-testid="application-name-{{ applicant.id }}">{{ applicant.brand_name }}</span>
+                <span class="text-body-secondary">{{ _('applied by @%(username)s', username=applicant.username) }}</span>
+            </span>
+            <span class="d-flex gap-2">
+                <form method="post" action="{{ url_for('main.admin_decide_brand', brand_id=applicant.id, action='approve') }}" data-submit-once>
+                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                    <button type="submit" class="btn btn-success btn-sm" aria-label="{{ _('Approve the application of %(name)s', name=applicant.brand_name) }}" data-testid="application-approve-{{ applicant.id }}">{{ _('Approve') }}</button>
+                </form>
+                <form method="post" action="{{ url_for('main.admin_decide_brand', brand_id=applicant.id, action='reject') }}" data-submit-once>
+                    {{ admin_form.csrf_token(id=False) if admin_form.csrf_token }}
+                    <button type="submit" class="btn btn-outline-danger btn-sm" aria-label="{{ _('Reject the application of %(name)s', name=applicant.brand_name) }}" data-testid="application-reject-{{ applicant.id }}">{{ _('Reject') }}</button>
+                </form>
+            </span>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="application-empty">{{ _('No brand application is waiting for a decision.') }}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

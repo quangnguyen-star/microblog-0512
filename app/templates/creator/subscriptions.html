@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Your subscriptions') }}</h1>
+    {% for row in rows %}
+    {% set sub = row.sub %}
+    {% set creator = row.creator %}
+    <section class="card card-body mb-3" id="subscription-{{ sub.id }}" data-testid="subscription-{{ sub.id }}" data-status="{{ row.state }}">
+        <h2 class="fs-5">
+            <a href="{{ url_for('main.user', username=creator.username) }}" data-testid="subscription-creator-{{ sub.id }}">{{ creator.username }}</a>
+            {% if row.tier %}<span class="text-muted" data-testid="subscription-tier-{{ sub.id }}">{{ row.tier.name }}</span>{% endif %}
+        </h2>
+        <p class="mb-2" data-testid="subscription-price-{{ sub.id }}">{{ _('%(price)s a month', price=sub.price_cents|money) }}{% if row.last4 %}, {{ _('card ending %(last4)s', last4=row.last4) }}{% endif %}</p>
+        {% if row.state == 'active' %}
+        <p class="mb-2" data-testid="subscription-status-{{ sub.id }}">{{ _('Active. Renews on %(day)s.', day=sub.current_period_end|day) }}</p>
+        {% elif row.state == 'cancel_at_period_end' %}
+        <p class="mb-2" data-testid="subscription-status-{{ sub.id }}">{{ _('Ending. You keep access until %(day)s.', day=sub.current_period_end|day) }}</p>
+        {% elif row.state == 'past_due' %}
+        <p class="mb-2 text-danger" data-testid="subscription-status-{{ sub.id }}">{{ _('Past due. The last payment failed.') }}{% if sub.grace_until %} {{ _('Pay with a new card by %(day)s or the subscription ends.', day=sub.grace_until|day) }}{% endif %}</p>
+        {% else %}
+        <p class="mb-2" data-testid="subscription-status-{{ sub.id }}">{{ _('Cancelled on %(day)s.', day=sub.cancelled_at|day) }}</p>
+        {% endif %}
+        {% if row.pending_tier and row.state != 'cancelled' %}
+        <p class="small text-muted mb-2" data-testid="subscription-pending-{{ sub.id }}">{{ _('You move to %(tier)s at the next renewal.', tier=row.pending_tier.name) }}</p>
+        {% endif %}
+        {% if row.state == 'active' and row.other_tiers %}
+        <form method="post" action="{{ url_for('main.change_subscription', sub_id=sub.id) }}" class="row g-2 align-items-end mb-2" data-submit-once>
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <div class="col-12 col-md-6">
+                <label class="form-label" for="change-tier-{{ sub.id }}">{{ _('Change tier') }}</label>
+                <select class="form-select" id="change-tier-{{ sub.id }}" name="tier_id" data-testid="change-tier-select-{{ sub.id }}">
+                    {% for other in row.other_tiers %}
+                    <option value="{{ other.tier.id }}">{% if other.charge_cents is none %}{{ _('%(name)s, %(price)s a month, from your next renewal', name=other.tier.name, price=other.price_cents|money) }}{% else %}{{ _('%(name)s, %(price)s a month, %(charge)s charged now', name=other.tier.name, price=other.price_cents|money, charge=other.charge_cents|money) }}{% endif %}</option>
+                    {% endfor %}
+                </select>
+                {%- for other in row.other_tiers %}
+                <input type="hidden" name="price_{{ other.tier.id }}" value="{{ other.price_cents }}">
+                {%- endfor %}
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-outline-primary" aria-label="{{ _('Change tier of your subscription to %(creator)s', creator=creator.username) }}" data-testid="change-tier-{{ sub.id }}">{{ _('Change tier') }}</button>
+            </div>
+            <div class="form-text">{{ _('A dearer tier starts now and you pay the difference for the rest of the period, which can differ by a few cents from what is shown by the time you send the form. A cheaper tier starts at the next renewal.') }}</div>
+        </form>
+        {% endif %}
+        {% if row.state == 'past_due' %}
+        <form method="post" action="{{ url_for('main.retry_subscription', sub_id=sub.id) }}" data-submit-once data-testid="retry-form-{{ sub.id }}">
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            {% with scope='retry-' ~ sub.id %}{% include 'creator/_card_fields.html' %}{% endwith %}
+            <button type="submit" class="btn btn-primary" aria-label="{{ _('Pay with this card for your subscription to %(creator)s', creator=creator.username) }}" data-testid="retry-{{ sub.id }}">{{ _('Pay with this card') }}</button>
+        </form>
+        {% endif %}
+        {% if row.state in ('active', 'past_due') %}
+        <form method="post" action="{{ url_for('main.cancel_subscription', sub_id=sub.id) }}" class="mt-2" data-submit-once>
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+            <button type="submit" class="btn btn-outline-danger btn-sm" aria-label="{{ _('Cancel subscription to %(creator)s', creator=creator.username) }}" data-testid="cancel-{{ sub.id }}">{{ _('Cancel subscription') }}</button>
+        </form>
+        {% elif row.state == 'cancelled' and creator.is_creator %}
+        <p class="mb-0"><a href="{{ url_for('main.subscribe', username=creator.username) }}" aria-label="{{ _('Subscribe again to %(creator)s', creator=creator.username) }}" data-testid="resubscribe-{{ sub.id }}">{{ _('Subscribe again') }}</a></p>
+        {% endif %}
+    </section>
+    {% else %}
+    <p data-testid="subscriptions-empty">{{ _('You have no subscriptions yet. Open the profile of a creator and choose Subscribe.') }}</p>
+    {% endfor %}
+    {% include '_pagination.html' %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

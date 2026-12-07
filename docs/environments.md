@@ -85,6 +85,7 @@ These keys have a default, so none is required in any environment. They are read
 | `PRACTICE_JOB_SECONDS` | 60 | Seconds between runs of the practice interview job. |
 | `ROOMS_TICK_JOB_SECONDS` | 60 | Seconds between runs of the `rooms_tick` job, which cancels scheduled audio rooms 30 minutes late and ends live rooms that had no host or co-host for 5 minutes. |
 | `ROOM_RECAPS_JOB_SECONDS` | 60 | Seconds between runs of the `room_recaps` job (one recap per ended room). |
+| `ROOM_ICE_SERVERS` | empty | STUN or TURN server URLs, separated by commas, that the audio room pages give to WebRTC (`app/static/webrtc.js`). With none, only browsers that can reach each other directly (the same network) hear each other, so audio over the internet needs this set: `.env.example` has a public STUN server as an example. `webrtc.js` passes the URLs and nothing else, so a TURN server that needs a username and password cannot be used yet. |
 | `CHAT_PURGE_JOB_SECONDS` | 86400 | Seconds between runs of the `chat_purge` job, which deletes room chat older than 30 days. |
 | `RENEWALS_JOB_SECONDS` | 3600 | Seconds between runs of the `renewals` job, which charges due subscription periods once each. |
 | `PAYOUTS_JOB_SECONDS` | 300 | Seconds between runs of the `payouts` job. A run pays only when the payout is due: Monday 06:00 UTC, once per ISO week. |
@@ -97,6 +98,10 @@ These keys have a default, so none is required in any environment. They are read
 | `ARTICLE_TRUST_PROXY` | off | Article analytics count a unique visitor per article and day from a hash of the client address and user agent. Behind the nginx in `deployment/nginx/microblog` every request reaches the app from `127.0.0.1`, so unique visitors would shrink to unique user agents. Set it to `1`, `true`, `yes` or `on` to use the rightmost `X-Forwarded-For` entry, the one the trusted nginx appended with `$proxy_add_x_forwarded_for`. A blank or malformed entry, or no header, falls back to the connection address. Leave it off when the app can be reached without that proxy, because a client could then write the header itself. |
 
 A job whose value is 0 or less does not run on its own, and no job runs under `TESTING`. `flask jobs list` shows the registered jobs and `flask jobs run <name>` runs one once, whatever its interval. `docs/ai-platform.md` describes the scheduler.
+
+## After a deploy
+
+**Run `flask reindex-posts` once after the deploy that brought subscriber-only posts, and after any later deploy that changes what a post's search document holds.** It MUST run: the search keeps a post only when its document says who may read it, so until the command has run, search returns nothing for every post indexed before the deploy. It needs `ELASTICSEARCH_URL` (it exits 1 without it), prints `posts_reindexed: <count>` of the documents it actually wrote, and works in batches of 500. An Elasticsearch error stops only the batch it met: the other batches are still written, each failed batch is listed on stderr and the exit code is 1. Run it again until it exits 0; a repeat rewrites the same documents under the same ids. See [subscriber-posts.md](subscriber-posts.md).
 
 ## Seeding
 

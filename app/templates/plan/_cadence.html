@@ -1,0 +1,38 @@
+<section class="card card-body mb-4" aria-labelledby="cadence-heading" data-testid="cadence">
+    <h2 class="h4" id="cadence-heading">{{ _('Posting cadence') }}</h2>
+    <p class="text-body-secondary">{{ _('Choose how many articles you publish a week and on which days. Drafts you schedule go out at 09:00 in your time zone (%(zone)s) on those days.', zone=cadence.zone) }}</p>
+    <form method="post" action="{{ url_for('main.plan_cadence') }}" data-testid="cadence-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <div class="mb-3">
+            <label class="form-label" for="cadence-per-week">{{ _('Articles a week') }}</label>
+            <select class="form-select w-auto" id="cadence-per-week" name="per_week" data-testid="cadence-per-week">
+                {% for count in cadence.per_week_choices %}
+                <option value="{{ count }}"{% if count == cadence.per_week %} selected{% endif %}>{{ count }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <fieldset class="mb-3">
+            <legend class="form-label fs-6">{{ _('Days of the week') }}</legend>
+            {% for number, name in cadence.choices %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="weekdays" value="{{ number }}" id="cadence-day-{{ number }}" data-testid="cadence-day-{{ number }}"{% if number in cadence.weekdays %} checked{% endif %}>
+                <label class="form-check-label" for="cadence-day-{{ number }}">{{ name }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="btn btn-outline-primary" data-testid="cadence-save">{{ _('Save cadence') }}</button>
+    </form>
+    {% if cadence.slots %}
+    <div class="mt-3" data-testid="cadence-slots">
+        <h3 class="h6">{{ _('Your next slots') }}</h3>
+        <ul class="mb-0">
+            {% for slot in cadence.slots %}
+            <li>{{ slot }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% else %}
+    <p class="mt-3 mb-0 text-body-secondary" data-testid="cadence-unset">{{ _('No cadence is set yet, so there are no slots to schedule drafts on.') }}</p>
+    {% endif %}
+</section>

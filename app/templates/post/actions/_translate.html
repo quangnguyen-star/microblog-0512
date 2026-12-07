@@ -1,3 +1,4 @@
+{%- if not post_locked(post, current_user) %}
 {%- set translate_lang = translate_target(post, current_user) -%}
 {%- set can_edit = post_editable(post, current_user) -%}
 {%- if translate_lang or can_edit or post.edited_at %}
@@ -29,5 +30,6 @@
 {%- if post.edited_at %}
                 <a class="small ms-2 text-muted" href="{{ url_for('main.post_history_page', post_id=post.id) }}"
                    data-testid="post-edited-{{ post.id }}">{{ _('edited') }}</a>
+{%- endif %}
 {%- endif %}
 {%- endif %}

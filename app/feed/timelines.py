@@ -2,6 +2,7 @@
 viewer. A route pages the query with db.paginate or app.feed.serialize
 .post_page."""
 import sqlalchemy as sa
+from app.creator.gating import readable_by
 from app.feed.tags import tag_name_of
 from app.feed.visibility import feed_filter, viewer_id_of
 from app.models import Post, PostTag, Tag, TagFollow, followers
@@ -13,9 +14,10 @@ def newest_first(query):
 
 def home_query(viewer):
     """The posts the home timeline lists for `viewer`: their own, those of
-    the people they follow and those that carry a tag they follow, newest
-    first. As on the other existing listings an admin also sees the hidden
-    posts (Post.visible_to), and the viewer's mutes leave posts out."""
+    the people they follow and those that carry a tag they follow (not the
+    subscriber-only ones they cannot read), newest first. As on the other
+    existing listings an admin also sees the hidden posts (Post.visible_to),
+    and the viewer's mutes leave posts out."""
     viewer_id = viewer_id_of(viewer)
     if viewer_id is None:
         return sa.select(Post).where(sa.false())
@@ -27,7 +29,7 @@ def home_query(viewer):
     return newest_first(sa.select(Post).where(
         sa.or_(Post.user_id == viewer_id,
                Post.user_id.in_(followed_people),
-               Post.id.in_(followed_tags)),
+               sa.and_(Post.id.in_(followed_tags), readable_by(viewer))),
         *feed_filter(viewer, strict=False)))
 
 
@@ -41,7 +43,9 @@ def explore_query(viewer):
 def tag_posts_query(viewer, tag):
     """The posts that carry `tag`, a Tag or its name, newest first. A hidden
     post is left out for everyone, an admin included, and so are the
-    viewer's mutes. An unknown name selects nothing."""
+    viewer's mutes. A subscriber-only post the viewer cannot read is left out,
+    so a tag page does not tell what such a post says. An unknown name
+    selects nothing."""
     if isinstance(tag, Tag):
         tag_id = tag.id
     else:
@@ -49,4 +53,5 @@ def tag_posts_query(viewer, tag):
             Tag.name == (tag_name_of(tag) or '')).scalar_subquery()
     tagged = sa.select(PostTag.post_id).where(PostTag.tag_id == tag_id)
     return newest_first(sa.select(Post).where(
-        Post.id.in_(tagged), *feed_filter(viewer, strict=True)))
+        Post.id.in_(tagged), readable_by(viewer),
+        *feed_filter(viewer, strict=True)))

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Weekly digest') }}</h1>
+    {% if subscribed %}
+    <p data-testid="unsubscribe-prompt">{{ _('Stop sending the weekly digest to your email address?') }}</p>
+    <form method="post" action="{{ url_for('main.digest_unsubscribe', token=token) }}" data-testid="unsubscribe-form">
+        <button type="submit" class="btn btn-primary" data-testid="unsubscribe-confirm">{{ _('Unsubscribe') }}</button>
+    </form>
+    {% elif just_now %}
+    <p class="alert alert-success" role="status" data-testid="unsubscribe-done">{{ _('You are unsubscribed. We will not send you the weekly digest any more.') }}</p>
+    {% else %}
+    <p data-testid="unsubscribe-already">{{ _('The weekly digest is already off for this account.') }}</p>
+    {% endif %}
+    <p class="text-body-secondary">{{ _('You can turn the digest back on in your settings.') }}
+        <a href="{{ url_for('main.settings') }}" data-testid="unsubscribe-settings">{{ _('Digest settings') }}</a></p>
+{% endblock %}

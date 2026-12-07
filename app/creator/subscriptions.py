@@ -38,12 +38,16 @@ idempotency key, made of the subscription, the period, the card and the
 attempt number, so an attempt repeated after a crash returns its first result
 and a new card or a later attempt is never a replay. A declined first
 attempt makes the subscription `past_due` with `grace_until` three days after
-the end of the paid period; the job tries again about once an hour (an attempt
-less than RETRY_AFTER old is not repeated) and ends the subscription once
-`grace_until` has passed. A paid period moves the subscription back to
-`active`, applies the pending tier and makes a pending price the tier's price.
-`retry` is the same payment with a card the subscriber names. The job takes
-the subscription that has waited longest first (`due_page`), so what a cut off
+the end of the paid period, unless that day is already past (the job got to
+it more than three days late): then it is ended at once, told only
+`sub_ended`, and never `past_due`. The job tries again about once an hour (an
+attempt less than RETRY_AFTER old is not repeated) and ends the subscription
+once `grace_until` has passed. A run looks at each subscription once, so one
+that is still due after it moved (more than a period late) waits for the next
+run. A paid period moves the subscription back to `active`, applies the
+pending tier and makes a pending price the tier's price. `retry` is the same
+payment with a card the subscriber names. The job takes the subscription that
+has waited longest first (`due_page`), so what a cut off
 run left is first in the next.
 
 Messages use lazy_gettext, because service code runs without a request, so
@@ -102,6 +106,12 @@ def no_creator():
 
 def already_subscribed():
     return CreatorError(409, _l('You already subscribe to this creator.'))
+
+
+def price_changed(tier, cents):
+    return CreatorError(409, _l(
+        'The price of %(tier)s is now %(price)s a month. Check it and try '
+        'again.', tier=tier.name, price='$%d.%02d' % divmod(cents, 100)))
 
 
 def not_changeable(sub):
@@ -166,6 +176,20 @@ def get_own(user, sub_id, lock=False):
     if sub is None or sub.subscriber_id != user.id:
         raise no_subscription()
     return sub
+
+
+def check_shown_price(tier, now, expected_price):
+    """Refuse (409) a price other than the `expected_price` in cents that the
+    caller showed for `tier`, so nobody is charged a price they did not see.
+    None asks for no check. Call it right after get_tier(lock=True): the tier
+    is read again here, because one the caller loaded before the lock can be
+    stale, and a price edit that committed in the gap must be seen."""
+    if expected_price is None:
+        return
+    db.session.refresh(tier)
+    price = price_for_new_subscriber(tier, now)
+    if price != expected_price:
+        raise price_changed(tier, price)
 
 
 def lock_tier(tier_id):
@@ -242,9 +266,12 @@ def initial_key(subscriber_id, creator_id):
     return 'initial:%d:%d:%d' % (subscriber_id, creator_id, earlier)
 
 
-def subscribe(subscriber, creator_id, tier_id, card_token, now=None):
+def subscribe(subscriber, creator_id, tier_id, card_token, now=None,
+              expected_price=None):
     """Subscribe `subscriber` to the tier `tier_id` of `creator_id`, paying
-    with the card `card_token`. A creator or tier that does not exist, a
+    with the card `card_token`. `expected_price` is the price in cents the
+    caller showed; a tier that costs another price now is a 409 and nothing
+    is charged. A creator or tier that does not exist, a
     card that is not the subscriber's and a creator who blocks the subscriber
     (or is blocked) are a 404; the subscriber's own account is a 400; a live
     subscription to the creator already is a 409; a declined card is a 402 and
@@ -262,6 +289,7 @@ def subscribe(subscriber, creator_id, tier_id, card_token, now=None):
     # subscription, a payment or ledger rows in the caller's session.
     with db.session.begin_nested():
         tier = get_tier(creator, tier_id, lock=True)
+        check_shown_price(tier, now, expected_price)
         price = price_for_new_subscriber(tier, now)
         key = initial_key(subscriber.id, creator.id)
         sub = Subscription(
@@ -330,7 +358,7 @@ def refuse_card(card):
 
 
 def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
-                idem_key=None):
+                idem_key=None, expected_price=None):
     """Move the subscription to another tier of the same creator.
 
     A tier that costs at least what the subscriber pays now applies at once;
@@ -343,7 +371,14 @@ def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
 
     `idem_key` is the client's Idempotency-Key, which makes the key of the
     charge: the same key for the same change in the same period is the same
-    charge, so a request repeated after a crash is not charged twice."""
+    charge, so a request repeated after a crash is not charged twice. It
+    replays only when the first try did not commit: once a change is
+    committed the subscription is on the new tier, and a repeat is a 409
+    'You are already on this tier.' that charges nothing.
+
+    `expected_price` is the price in cents the caller showed for the new
+    tier: a tier that costs another price now is a 409 and nothing is
+    changed or charged."""
     now = now or utcnow()
     idem_key = clean_idem_key(idem_key)
     card = None if card_token is None else cards.card_for(
@@ -361,6 +396,7 @@ def change_tier(subscriber, sub_id, tier_id, card_token=None, now=None,
             refuse_card(card)
             sub.pending_tier_id = None
         else:
+            check_shown_price(tier, now, expected_price)
             move_to(sub, tier, card, now, idem_key)
     db.session.commit()
     return sub
@@ -394,12 +430,12 @@ def charge_change(sub, tier, card, cents, idem_key):
     """Charge the prorated difference of a change to `tier`. The key is made
     of the subscription, the two tiers, the start of the period and the
     client's Idempotency-Key (`auto` when it sent none), so the same request
-    repeated is one charge and a different change in the period, or a second
-    one the client keys differently, is another. The prorated amount depends
-    on the clock: a repeat that computes another amount under the same key is
-    a 409 `key_in_use`, never a second charge. The whole change is one
-    transaction, so a failed request leaves no payment behind to collide
-    with."""
+    repeated before the first one committed is one charge and a different
+    change in the period, or a second one the client keys differently, is
+    another. The prorated amount depends on the clock: a repeat that computes
+    another amount under the same key is a 409 `key_in_use`, never a second
+    charge. The whole change is one transaction, so a failed request leaves no
+    payment behind to collide with."""
     if card is None:
         raise CreatorError(409, _l(
             'There is no card on file for this subscription. Send a card.'))
@@ -564,7 +600,9 @@ def renew(sub, now):
     one in force when the period fell due (`start`), not when the job got to
     it, so a price edit made after that is not applied back in time. A period
     row that is already paid is the once-only guard: it is not charged
-    again."""
+    again. A declined attempt makes the subscription past due, unless its
+    grace period is already over: then there is nothing to wait for and it
+    ends at once (`sub_ended` only, no past due notice)."""
     tier = next_tier(sub)
     start = sub.current_period_end
     period = db.session.scalar(sa.select(SubscriptionPeriod).where(
@@ -583,6 +621,9 @@ def renew(sub, now):
         return 'renewed'
     if attempt(sub, period, tier, card_on_file(sub), now):
         return 'renewed'
+    if sub.current_period_end + GRACE <= now:
+        end(sub, now, 'unpaid')
+        return 'ended'
     fail_first(sub)
     return 'past_due'
 
@@ -693,9 +734,11 @@ def retry(subscriber, sub_id, card_token, now=None):
     """Pay the overdue period of a past due subscription with the card
     `card_token`, which becomes the card on file. In time (before
     `grace_until`) the subscription is active again; a declined card is a 402
-    and leaves it past due, with the attempt counted. A repeat of a retry that
-    worked (the subscription is active and its latest paid period was paid
-    with this card) is a replay: the subscription, nothing charged."""
+    and leaves it past due, with the attempt counted. An active subscription
+    whose latest paid period was paid with this card is a replay: the
+    subscription, nothing charged. That is a repeat of a retry that worked,
+    and also the same call on a healthy subscription with the card it already
+    pays with."""
     now = now or utcnow()
     card = cards.card_for(subscriber, card_token)
     sub = get_own(subscriber, sub_id, lock=True)

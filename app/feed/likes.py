@@ -3,6 +3,8 @@ import sqlalchemy as sa
 from flask_babel import lazy_gettext as _l
 from sqlalchemy.exc import IntegrityError
 from app import db
+from app.analytics import hooks as analytics_hooks
+from app.creator import gating
 from app.feed import FeedError
 from app.feed.serialize import like_counts_by_post
 from app.feed.signals import record_signal
@@ -47,12 +49,14 @@ def like_post(user, post):
     """Like `post` as `user` and return its like count.
 
     Liking twice is the same as liking once, and only the first like records
-    a signal. A hidden post is a 404 and your own post a 403. The like and
-    its signal are saved by one commit: record_signal only stages its rows in
-    this transaction.
+    a signal and an analytics event. A hidden post is a 404, and so is a
+    subscriber-only post the user cannot read (a like would weigh the post's
+    tags in their For you feed), and your own post a 403. The like, its signal
+    and its event are saved by one commit: record_signal and the analytics hook
+    only stage their rows in this transaction.
     """
     user_id, post_id = user.id, post.id
-    if not is_likeable(post_id):
+    if not is_likeable(post_id) or gating.locked_for(post, user):
         raise FeedError(404, _l('That post does not exist.'))
     if post.user_id == user_id:
         raise FeedError(403, _l('You cannot like your own post.'))
@@ -70,6 +74,7 @@ def like_post(user, post):
                 raise FeedError(404, _l('That post does not exist.'))
         else:
             record_signal(user_id, 'like', post=post)
+            analytics_hooks.post_liked(post, user)
             db.session.commit()
     return like_counts([post_id])[post_id]
 

@@ -1,0 +1,6 @@
+{% set promoted = promoted_after(post, posts) %}{% if promoted %}
+    <div class="border-start border-3 border-warning ps-3 mb-3" data-testid="promoted-item-{{ promoted.post.id }}">
+        <div class="small text-body-secondary" data-testid="promoted-caption-{{ promoted.post.id }}">{{ _('Promoted') }}</div>
+        {% with post = promoted.post %}{% include '_post.html' %}{% endwith %}
+    </div>
+    {% endif %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Practice interview report') }}</h1>
+    <p class="fs-5 text-break mb-1" data-testid="shared-role">{{ report.role }}</p>
+    <p class="text-body-secondary" data-testid="shared-level">{{ level_label }}</p>
+    {% if report.overall is not none %}
+    <p class="fs-4">{{ _('Overall:') }} <strong data-testid="shared-overall">{{ '%.1f'|format(report.overall) }}/5</strong></p>
+    {% endif %}
+
+    <h2 class="h4">{{ _('Skills') }}</h2>
+    <ul class="list-group mb-4" data-testid="shared-skills">
+        {% for skill in report.skills %}
+        <li class="list-group-item d-flex justify-content-between" data-testid="shared-skill-{{ skill.skill }}">
+            <span>{{ skill.label }}</span>
+            {% if skill.score is not none %}
+            <span class="fw-bold" data-testid="shared-score-{{ skill.skill }}">{{ skill.score }}/5</span>
+            {% else %}
+            <span class="text-body-secondary" data-testid="shared-note-{{ skill.skill }}">{{ skill.note }}</span>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+
+    <h2 class="h4">{{ _('Strengths') }}</h2>
+    {% if report.strengths %}
+    <ul data-testid="shared-strengths">
+        {% for text in report.strengths %}
+        <li class="text-break">{{ text }}</li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-body-secondary" data-testid="shared-strengths-empty">{{ _('No strengths were singled out.') }}</p>
+    {% endif %}
+
+    <p class="text-body-secondary small mt-4">{{ _('The owner of this report shared its scores and strengths. The questions and answers stay private.') }}</p>
+    <p><a href="{{ url_for('main.practice') }}" data-testid="shared-practice-link">{{ _('Practise your own interview') }}</a></p>
+{% endblock %}

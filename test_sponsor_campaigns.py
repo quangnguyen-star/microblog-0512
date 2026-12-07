@@ -1327,10 +1327,12 @@ class ReturnTests(SponsorCase):
         self.assertEqual(self.campaign_balance(campaign_id), 3000)
         self.assertEqual(self.stored(campaign_id).returned_cents, 7000)
 
-    def test_only_approved_and_posted_offers_not_settled_are_committed(self):
+    def test_open_offers_and_unsettled_approved_or_posted_ones_are_committed(
+            self):
         campaign_id = self.launched()
         other_id = self.new_campaign()
         self.assertEqual(budget.committed_cents(self.stored(campaign_id)), 0)
+        offers = {}
         for status, rate, settled in (
                 ('sent', 100, False), ('accepted', 200, False),
                 ('submitted', 300, False), ('in_review', 400, False),
@@ -1338,11 +1340,16 @@ class ReturnTests(SponsorCase):
                 ('expired', 700, False), ('cancelled', 800, False),
                 ('approved', 1000, False), ('posted', 2000, False),
                 ('approved', 4000, True), ('posted', 8000, True)):
-            self.offer(campaign_id, status, rate, settled)
+            offers[status, settled] = self.offer(
+                campaign_id, status, rate, settled)
         self.offer(other_id, 'approved', 16000)
         self.assertEqual(budget.committed_cents(self.stored(campaign_id)),
-                         3000)
+                         100 + 200 + 300 + 400 + 500 + 1000 + 2000)
         self.assertEqual(budget.committed_cents(self.stored(other_id)), 16000)
+        self.assertEqual(
+            budget.committed_cents(self.stored(campaign_id),
+                                   excluding=offers['submitted', False].id),
+            100 + 200 + 400 + 500 + 1000 + 2000)
 
     def test_the_brand_is_told_and_the_audit_log_keeps_the_events(self):
         campaign_id = self.launched()

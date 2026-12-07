@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+    <body>
+        <p>Dear {{ user.username }},</p>
+        <p>Here is how last week went on Microblog.</p>
+        <ul>
+            {% for text in insights %}
+            <li>{{ text }}</li>
+            {% endfor %}
+        </ul>
+        <p><a href="{{ dashboard_url }}">See all your numbers on your dashboard</a></p>
+        <p>You get this email because you turned on the weekly insights email. You can turn it off on your dashboard.</p>
+    </body>
+</html>

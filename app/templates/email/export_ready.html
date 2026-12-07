@@ -1,0 +1,6 @@
+<p>Dear {{ user.username }},</p>
+<p>Your analytics export of your {{ kind_label }} from {{ first }} to {{ last }} ({{ export.format|upper }}) is ready.</p>
+<p>Download it with <a href="{{ download_url }}">this link</a> while you are signed in as {{ user.username }}. The link works for 24 hours.</p>
+<p>The file is kept for {{ keep_days }} days. When the link has expired, open <a href="{{ dashboard_url }}">your analytics page</a> to get a new one.</p>
+<p>Sincerely,</p>
+<p>The Microblog Team</p>

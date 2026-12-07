@@ -15,6 +15,7 @@ from app.gifs import is_giphy_url
 from app.messaging.rules import BODY_MAX, PRIVACY_CHOICES
 from app.models import Tier, User
 from app.moderation.rules import REASON_LABELS, REPORT_REASONS
+from app.roles import is_creator
 
 
 def strip_whitespace(value):
@@ -124,8 +125,7 @@ class PostForm(FlaskForm):
             if current_user.is_authenticated else []
         self.event_id.choices = event_choices(events)
         self.linkable_event_ids = {event.id for event in events}
-        tiers = own_tiers(current_user) \
-            if current_user.is_authenticated else []
+        tiers = own_tiers(current_user) if is_creator(current_user) else []
         self.required_tier_id.choices = tier_choices(tiers)
         self.own_tier_ids = {tier.id for tier in tiers}
 

@@ -54,9 +54,11 @@ MOVES = {
     'complete': (('running', 'paused'), 'completed'),
 }
 
-# The offers whose rate is owed to a creator: approved or posted and not yet
-# settled (settled_at is null). That money stays in the campaign's account
-# when the campaign ends, for the settlement card to pay.
+# The offers a campaign has promised money to: every open offer
+# (models.OPEN_OFFER_STATES, since a creator's rate is a commitment from the
+# moment it is sent) and the approved or posted ones that are not settled yet
+# (settled_at is null). Approval settles in the same transaction, so the
+# second kind is never seen at rest.
 COMMITTED_OFFER_STATUSES = ('approved', 'posted')
 MOVE_PAST = {
     'launch': 'launched', 'pause': 'paused', 'resume': 'resumed',

@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+
+{% macro cite(number, scope, answers) %}
+    {% set answer = answers.get(number) %}
+    {% if answer %}
+    <details class="mb-1" data-testid="cite-{{ scope }}-{{ number }}">
+        <summary>{{ _('Answer %(n)d', n=number) }}</summary>
+        <div class="border-start ps-3 my-2">
+            {% if answer.question %}<p class="text-body-secondary small mb-1 text-break">{{ answer.question }}</p>{% endif %}
+            <p class="mb-0 text-break" data-testid="cited-answer-{{ scope }}-{{ number }}">{{ answer.text }}</p>
+        </div>
+    </details>
+    {% endif %}
+{% endmacro %}
+
+{% macro points_list(points, scope, answers) %}
+    {% set shown = namespace(turns=[]) %}
+    <ul class="list-unstyled">
+        {% for point in points %}
+        <li class="mb-3">
+            <p class="mb-1 text-break">{{ point.text }}</p>
+            {% for number in point.turns if answers.get(number) %}
+            {% if number in shown.turns %}
+            <p class="text-body-secondary small mb-1">{{ _('Answer %(n)d, opened above', n=number) }}</p>
+            {% else %}
+            {% set shown.turns = shown.turns + [number] %}
+            {{ cite(number, scope, answers) }}
+            {% endif %}
+            {% endfor %}
+        </li>
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.practice') }}">&larr; {{ _('Practice') }}</a></p>
+    <h1 class="text-break" data-testid="report-title">{{ report.role }}</h1>
+    <p class="text-body-secondary" data-testid="report-meta">{{ level_label }} &middot; {{ language_name }}</p>
+
+    {% if report.message %}
+    <div class="alert {{ 'alert-warning' if report.status in ('failed', 'unavailable') else 'alert-info' }}" role="status"{% if waiting %} data-reload-after="{{ reload_seconds }}" data-reload-cap="{{ reload_cap }}" data-stalled-text="{{ _('Still working. Reload this page later to see your report.') }}"{% endif %} data-testid="report-message">{{ report.message }}</div>
+    {% endif %}
+    {% if waiting %}
+    <p><a href="{{ url_for('main.practice_report', room_id=room_id) }}" data-testid="report-check-again">{{ _('Check now') }}</a></p>
+    {% endif %}
+    {% if can_retry %}
+    <form method="post" action="{{ url_for('main.practice_retry', room_id=room_id) }}" class="mb-3" data-submit-once data-testid="report-retry-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <button type="submit" class="btn btn-outline-primary" data-testid="report-retry">{{ _('Try scoring again') }}</button>
+    </form>
+    {% endif %}
+
+    {% if report.status == 'ok' %}
+    <p class="fs-4" data-testid="report-overall-block">{{ _('Overall:') }} <strong data-testid="report-overall">{% if report.overall is not none %}{{ '%.1f'|format(report.overall) }}/5{% else %}{{ _('Not scored') }}{% endif %}</strong></p>
+
+    <h2 class="h4">{{ _('Skills') }}</h2>
+    <ul class="list-group mb-4" data-testid="report-skills">
+        {% for skill in report.skills %}
+        <li class="list-group-item" data-testid="skill-{{ skill.skill }}">
+            <div class="d-flex justify-content-between">
+                <h3 class="h6 mb-1">{{ skill.label }}</h3>
+                {% if skill.score is not none %}
+                <span class="fw-bold" data-testid="skill-score-{{ skill.skill }}">{{ skill.score }}/5</span>
+                {% else %}
+                <span class="text-body-secondary" data-testid="skill-note-{{ skill.skill }}">{{ skill.note }}</span>
+                {% endif %}
+            </div>
+            {% if skill.rationale %}<p class="mb-2 text-break" data-testid="skill-rationale-{{ skill.skill }}">{{ skill.rationale }}</p>{% endif %}
+            {% for number in skill.evidence %}{{ cite(number, 'skill-' ~ skill.skill, answers) }}{% endfor %}
+        </li>
+        {% endfor %}
+    </ul>
+
+    <div class="row">
+        <section class="col-md-6" data-testid="report-strengths">
+            <h2 class="h4">{{ _('Strengths') }}</h2>
+            {% if report.strengths %}
+            {{ points_list(report.strengths, 'strengths', answers) }}
+            {% else %}
+            <p class="text-body-secondary" data-testid="strengths-empty">{{ _('No strengths were singled out.') }}</p>
+            {% endif %}
+        </section>
+        <section class="col-md-6" data-testid="report-improvements">
+            <h2 class="h4">{{ _('To improve') }}</h2>
+            {% if report.improvements %}
+            {{ points_list(report.improvements, 'improvements', answers) }}
+            {% else %}
+            <p class="text-body-secondary" data-testid="improvements-empty">{{ _('Nothing to improve was singled out.') }}</p>
+            {% endif %}
+        </section>
+    </div>
+
+    <section class="card card-body my-4" data-testid="report-share">
+        <h2 class="h4">{{ _('Share this report') }}</h2>
+        {% if link %}
+        <p class="mb-2">{{ _('Anyone with this link sees your role, level, scores and strengths. They never see your answers.') }}</p>
+        <p class="mb-3 text-break"><a href="{{ url_for('main.practice_shared', token=link.token) }}" data-testid="share-url">{{ link.url }}</a></p>
+        {% else %}
+        <p class="mb-3">{{ _('Make a link that shows your role, level, scores and strengths to anyone you send it to. Your answers are never on it, and you can revoke it at any time.') }}</p>
+        {% endif %}
+        <p class="text-body-secondary small mb-3" data-testid="share-warning">{{ _('The strengths are written by an AI from your answers, so they can repeat things you said. Read them above before you share.') }}</p>
+        <div class="d-flex flex-wrap gap-2">
+            {% if not link %}
+            <form method="post" action="{{ url_for('main.practice_share', room_id=room_id) }}" data-submit-once data-testid="share-form">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <button type="submit" class="btn btn-primary" data-testid="share-create">{{ _('Share') }}</button>
+            </form>
+            {% endif %}
+            <form method="post" action="{{ url_for('main.practice_share_post', room_id=room_id) }}" data-submit-once data-testid="share-post-form">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <button type="submit" class="btn btn-outline-primary" data-testid="share-post">{{ _('Share as post') }}</button>
+            </form>
+            {% if link %}
+            <form method="post" action="{{ url_for('main.practice_share_revoke', room_id=room_id) }}" data-submit-once data-testid="share-revoke-form">
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <button type="submit" class="btn btn-outline-danger" data-testid="share-revoke">{{ _('Revoke link') }}</button>
+            </form>
+            {% endif %}
+        </div>
+    </section>
+    {% endif %}
+
+    <details class="mb-4"{% if report.status != 'ok' %} open{% endif %} data-testid="report-answers">
+        <summary class="h4">{{ _('Your answers') }}</summary>
+        {% for group in report.answers %}
+        <section class="mt-3" data-testid="answers-{{ group.skill }}">
+            <h3 class="h5">{{ group.label }}</h3>
+            {% if group.answers %}
+            <ul class="list-group">
+                {% for answer in group.answers %}
+                <li class="list-group-item" data-testid="answer-{{ answer.number }}">
+                    {% if answer.question %}<p class="text-body-secondary small mb-1 text-break">{{ answer.question }}</p>{% endif %}
+                    <p class="mb-0 text-break" data-testid="answer-text-{{ answer.number }}">{{ answer.text }}</p>
+                </li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p class="text-body-secondary" data-testid="answers-empty-{{ group.skill }}">{{ _('No answers for this skill.') }}</p>
+            {% endif %}
+        </section>
+        {% endfor %}
+    </details>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='practice.js') }}" defer></script>
+{% endblock %}

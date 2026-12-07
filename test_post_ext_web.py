@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-from datetime import timedelta
+from datetime import date, timedelta
 from html import unescape
 import os
 import re
@@ -8,8 +8,8 @@ from unittest import mock
 import sqlalchemy as sa
 from app import create_app, db, gemini
 from app.models import (
-    Article, AuditLog, Bookmark, Event, Notice, Post, PostEdit, PostTranslation,
-    User)
+    Article, AuditLog, Bookmark, Campaign, Event, Notice, Offer, Post,
+    PostEdit, PostTranslation, Subscription, Tier, UsageCounter, User)
 from app.main.post_routes import translate_target
 from app.moderation import utcnow
 from config import Config
@@ -46,6 +46,9 @@ class PostExtCase(unittest.TestCase):
     config = TestConfig
 
     def setUp(self):
+        enabled = mock.patch('app.gemini.gemini_enabled', return_value=True)
+        enabled.start()
+        self.addCleanup(enabled.stop)
         self.app = create_app(self.config)
         with self.app.app_context():
             db.create_all()
@@ -84,6 +87,48 @@ class PostExtCase(unittest.TestCase):
         fields.setdefault('language', 'en')
         with self.app.app_context():
             post = Post(body=body, user_id=user_id, **fields)
+            db.session.add(post)
+            db.session.commit()
+            return post.id
+
+    def make_tier(self, creator_id, price_cents=500):
+        with self.app.app_context():
+            tier = Tier(creator_id=creator_id, name='Silver',
+                        price_cents=price_cents, position=0)
+            db.session.add(tier)
+            db.session.commit()
+            return tier.id
+
+    def subscribe(self, subscriber_id, creator_id, tier_id):
+        """A live subscription of `subscriber_id` to the tier."""
+        with self.app.app_context():
+            now = utcnow()
+            tier = db.session.get(Tier, tier_id)
+            db.session.add(Subscription(
+                subscriber_id=subscriber_id, creator_id=creator_id,
+                tier_id=tier_id, price_cents=tier.price_cents,
+                status='active', cancel_at_period_end=False,
+                current_period_start=now - timedelta(days=10),
+                current_period_end=now + timedelta(days=20)))
+            db.session.commit()
+
+    def make_sponsored_post(self, creator_id, body='sponsored words'):
+        """A post of `creator_id` that a brand's offer paid for."""
+        brand = self.make_user('brand-of-%d' % creator_id)
+        with self.app.app_context():
+            campaign = Campaign(
+                brand_id=brand, name='Spring', brief='Say hello',
+                budget_cents=10000, daily_cap_cents=1000,
+                starts_on=date(2026, 12, 7), ends_on=date(2027, 1, 7))
+            db.session.add(campaign)
+            db.session.flush()
+            offer = Offer(campaign_id=campaign.id, brand_id=brand,
+                          creator_id=creator_id, rate_cents=500,
+                          expires_at=utcnow() + timedelta(hours=72))
+            db.session.add(offer)
+            db.session.flush()
+            post = Post(body=body, user_id=creator_id, language='en',
+                        sponsor_offer_id=offer.id)
             db.session.add(post)
             db.session.commit()
             return post.id
@@ -266,6 +311,19 @@ class ContentWarningGateTests(PostExtCase):
         self.assertEqual(
             self.root_client.get('/posts/%d/reveal' % hidden).status_code,
             200)
+
+    def test_a_subscriber_only_post_card_has_no_event_card(self):
+        event, starts = self.make_event(self.bob)
+        locked = self.make_post(self.bob, 'for subscribers only',
+                                event_id=event)
+        html = self.get_html(self.alice_client, '/post/%d' % locked)
+        self.assertIn('event-card-post-%d' % locked, html)
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            html = self.get_html(self.alice_client, '/post/%d' % locked)
+        self.assertIn('Subscribe to see this post', html)
+        self.assertNotIn('event-card-post-%d' % locked, html)
+        self.assertNotIn('Rooftop meetup', html)
+        self.assertNotIn(starts, html)
 
     def test_reveal_of_a_missing_or_oversize_id_is_404(self):
         for post_id in (999999, 2 ** 63, 0):
@@ -527,6 +585,18 @@ class TranslateWebTests(PostExtCase):
         self.assertIn('Show original', container)
         self.assertIn(UNAVAILABLE, container)
 
+    def test_without_a_key_there_is_no_translate_button(self):
+        with mock.patch('app.gemini.gemini_enabled', return_value=False):
+            html = self.get_html(self.alice_client, '/explore')
+            self.assertNotIn('translate-post-%d' % self.foreign, html)
+            self.assertNotIn('data-post-translate=', html)
+            with self.app.app_context():
+                post = db.session.get(Post, self.foreign)
+                alice = db.session.get(User, self.alice)
+                self.assertIsNone(translate_target(post, alice))
+        html = self.get_html(self.alice_client, '/explore')
+        self.assertIn('translate-post-%d' % self.foreign, html)
+
     def test_the_old_microsoft_link_is_gone(self):
         self.app.config['MS_TRANSLATOR_KEY'] = 'test-token'
         html = self.get_html(self.alice_client, '/explore')
@@ -569,10 +639,12 @@ class TranslateWebTests(PostExtCase):
 
     def test_without_a_key_the_answer_is_unavailable_and_the_original_stays(
             self):
-        response = self.translate(self.alice_client, self.foreign)
+        with mock.patch('app.gemini.gemini_enabled', return_value=False):
+            response = self.translate(self.alice_client, self.foreign)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json(), {'error': UNAVAILABLE})
         self.assertEqual(self.count(PostTranslation), 0)
+        self.assertEqual(self.count(UsageCounter), 0)
         self.assertEqual(self.get_post(self.foreign)['body'], 'hola mundo')
         html = self.get_html(self.alice_client, '/explore')
         self.assertIn('<span id="post%d">hola mundo</span>' % self.foreign,
@@ -702,6 +774,16 @@ class TranslateWebTests(PostExtCase):
                 fake_gemini() as call:
             response = self.translate(self.alice_client, self.foreign)
         self.assertEqual(response.status_code, 403)
+        self.assertEqual(call.call_count, 0)
+
+    def test_a_hidden_subscriber_only_post_is_404_not_403(self):
+        hidden = self.make_post(self.bob, 'taken down', language='es',
+                                hidden=True)
+        with mock.patch('app.creator.gating.locked_for', return_value=True), \
+                fake_gemini() as call:
+            for client in (self.alice_client, self.root_client):
+                self.assertEqual(
+                    self.translate(client, hidden).status_code, 404)
         self.assertEqual(call.call_count, 0)
 
     def test_a_signed_out_visitor_is_sent_to_login(self):
@@ -1172,11 +1254,6 @@ class HistoryWebTests(PostExtCase):
         self.assertIn(SECRET, html)
         self.assertIn('a calmer second version', html)
 
-    def test_a_subscriber_only_post_has_no_history_for_a_non_subscriber(self):
-        with mock.patch('app.creator.gating.locked_for', return_value=True):
-            response = self.bob_client.get('/post/%d/history' % self.post)
-        self.assertEqual(response.status_code, 403)
-
 
 class LanguageSettingsTests(PostExtCase):
     def save(self, client=None, **data):
@@ -1432,10 +1509,12 @@ class TranslationApiTests(ApiCase):
         self.assertEqual(call.call_count, 1)
 
     def test_with_no_key_it_is_a_503_with_the_message(self):
-        response = self.client.get(self.url(), headers=self.auth('alice'))
+        with mock.patch('app.gemini.gemini_enabled', return_value=False):
+            response = self.client.get(self.url(), headers=self.auth('alice'))
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json(), {'error': UNAVAILABLE})
         self.assertEqual(self.count(PostTranslation), 0)
+        self.assertEqual(self.count(UsageCounter), 0)
 
     def test_the_thirty_first_request_in_an_hour_is_429(self):
         with fake_gemini('hello world'):
@@ -1479,6 +1558,16 @@ class TranslationApiTests(ApiCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(call.call_count, 0)
 
+    def test_a_hidden_subscriber_only_post_is_404_not_403(self):
+        hidden = self.make_post(self.bob, 'gone', language='es', hidden=True)
+        with mock.patch('app.creator.gating.locked_for', return_value=True), \
+                fake_gemini() as call:
+            for name in ('alice', 'root'):
+                response = self.client.get(
+                    self.url(hidden), headers=self.auth(name))
+                self.assertEqual(response.status_code, 404, name)
+        self.assertEqual(call.call_count, 0)
+
 
 class EditApiTests(ApiCase):
     def setUp(self):
@@ -1506,9 +1595,23 @@ class EditApiTests(ApiCase):
         self.assertEqual(self.get_post(self.post)['body'], 'second draft')
         self.assertEqual(self.count(PostEdit), 1)
 
-    def test_leaving_the_warning_out_removes_one_the_author_wrote(self):
+    def test_leaving_the_warning_out_keeps_one_the_author_wrote(self):
         warned = self.make_post(self.alice, 'a body', content_warning='mild')
-        data = self.put('alice', warned, body='a new body').get_json()
+        for json in ({'body': 'a new body'},
+                     {'body': 'another body', 'content_warning': None}):
+            response = self.put('alice', warned, **json)
+            self.assertEqual(response.status_code, 200, json)
+            self.assertEqual(response.get_json()['content_warning'], 'mild')
+        self.assertEqual(self.get_post(warned)['body'], 'another body')
+        self.assertEqual(self.count(
+            AuditLog, AuditLog.post_id == warned,
+            AuditLog.action.in_(('content_warning_added',
+                                 'content_warning_removed'))), 0)
+
+    def test_a_blank_warning_removes_one_the_author_wrote(self):
+        warned = self.make_post(self.alice, 'a body', content_warning='mild')
+        data = self.put('alice', warned, body='a body',
+                        content_warning='').get_json()
         self.assertIsNone(data['content_warning'])
 
     def admin_warned(self):
@@ -1530,35 +1633,68 @@ class EditApiTests(ApiCase):
         self.assertEqual(self.count(
             AuditLog, AuditLog.action == 'content_warning_removed'), 0)
 
-    def test_an_explicit_blank_warning_removes_one_an_admin_set(self):
-        post = self.admin_warned()
-        data = self.put('alice', post, body='a body',
-                        content_warning='').get_json()
-        self.assertIsNone(data['content_warning'])
-
-    def test_an_explicit_warning_replaces_one_an_admin_set(self):
-        post = self.admin_warned()
-        data = self.put('alice', post, body='a body',
-                        content_warning='mine').get_json()
-        self.assertEqual(data['content_warning'], 'mine')
-
-    def test_a_warning_set_after_clearing_the_admins_is_the_authors(self):
-        post = self.admin_warned()
-        for warning in ('', 'mine'):
-            response = self.put('alice', post, body='a body',
-                                content_warning=warning)
-            self.assertEqual(response.status_code, 200, warning)
-        self.assertEqual(self.count(
+    def audit_of_the_author(self, post):
+        return self.count(
             AuditLog, AuditLog.post_id == post,
             AuditLog.actor_id == self.alice,
             AuditLog.action.in_(('content_warning_added',
-                                 'content_warning_removed'))), 2)
+                                 'content_warning_removed')))
+
+    def test_a_blank_warning_cannot_remove_one_an_admin_set(self):
+        post = self.admin_warned()
+        for blank in ('', '   '):
+            response = self.put('alice', post, body='a body %s' % len(blank),
+                                content_warning=blank)
+            self.assertEqual(response.status_code, 200, blank)
+            self.assertEqual(response.get_json()['content_warning'],
+                             'spoilers')
+        saved = self.get_post(post)
+        self.assertEqual(saved['content_warning'], 'spoilers')
+        self.assertEqual(saved['body'], 'a body 3')
+        self.assertEqual(self.audit_of_the_author(post), 0)
+
+    def test_a_new_warning_cannot_replace_one_an_admin_set(self):
+        post = self.admin_warned()
+        for warning in ('mine', 'w' * 61):
+            response = self.put('alice', post, body='a new body',
+                                content_warning=warning)
+            self.assertEqual(response.status_code, 200, warning)
+            self.assertEqual(response.get_json()['content_warning'],
+                             'spoilers')
+        self.assertEqual(self.get_post(post)['content_warning'], 'spoilers')
+        self.assertEqual(self.audit_of_the_author(post), 0)
+
+    def test_the_web_page_and_the_api_answer_the_same_for_an_admin_warning(
+            self):
+        post = self.admin_warned()
+        page = self.alice_client.post('/post/%d/edit' % post, data={
+            'body': 'from the page', 'content_warning': ''})
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(self.get_post(post)['content_warning'], 'spoilers')
+        response = self.put('alice', post, body='from the api',
+                            content_warning='')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.get_post(post)['content_warning'], 'spoilers')
+        self.assertEqual(self.get_post(post)['body'], 'from the api')
+
+    def test_a_warning_set_after_the_admin_removed_theirs_is_the_authors(self):
+        post = self.admin_warned()
+        self.root_client.post('/post/%d/warning/remove' % post)
+        self.assertIsNone(self.get_post(post)['content_warning'])
+        response = self.put('alice', post, body='a body',
+                            content_warning='mine')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['content_warning'], 'mine')
+        self.assertEqual(self.audit_of_the_author(post), 1)
         html = self.get_html(self.alice_client, '/post/%d/edit' % post)
         field, value = self.input_of(html, 'content_warning')
         self.assertEqual(value, 'mine')
         self.assertNotIn('readonly', field)
         self.assertIsNone(self.tag_of(html, 'edit-content-warning-locked'))
         data = self.put('alice', post, body='another body').get_json()
+        self.assertEqual(data['content_warning'], 'mine')
+        data = self.put('alice', post, body='another body',
+                        content_warning='').get_json()
         self.assertIsNone(data['content_warning'])
 
     def test_a_lone_surrogate_is_400_not_a_server_error(self):
@@ -1693,10 +1829,6 @@ class HistoryApiTests(ApiCase):
             self.assertEqual(self.history(post_id=post_id).status_code, 404,
                              post_id)
 
-    def test_a_subscriber_only_post_is_403(self):
-        with mock.patch('app.creator.gating.locked_for', return_value=True):
-            self.assertEqual(self.history().status_code, 403)
-
 
 class PostObjectTests(ApiCase):
     def test_the_bookmarks_embedded_post_carries_the_content_warning(self):
@@ -1712,6 +1844,216 @@ class PostObjectTests(ApiCase):
         warnings = {item['post_id']: item['post']['content_warning']
                     for item in response.get_json()['items']}
         self.assertEqual(warnings, {warned: 'mild', plain: None})
+
+
+class SubscriberOnlyPostTests(PostExtCase):
+    """The page, the reveal, the history and the API of a post limited to a
+    tier, through the real gating: bob wrote it, carol subscribes to its tier,
+    and alice and the admin do not. Whoever may not read it gets the
+    placeholder or a 404 and nothing the post holds, its content warning
+    included."""
+
+    TEXT = 'for subscribers only'
+    WARNING = 'quokka-warning'
+
+    def setUp(self):
+        super().setUp()
+        self.carol = self.make_user('carol')
+        self.carol_client = self.sign_in('carol')
+        self.client = self.app.test_client()
+        event, self.starts = self.make_event(self.bob)
+        self.tier = self.make_tier(self.bob)
+        self.locked = self.make_post(
+            self.bob, self.TEXT, content_warning=self.WARNING, event_id=event,
+            required_tier_id=self.tier)
+        self.subscribe(self.carol, self.bob, self.tier)
+        self.secrets = (self.TEXT, self.WARNING, 'Rooftop meetup', 'The roof',
+                        self.starts)
+
+    def auth(self, user_id):
+        with self.app.app_context():
+            token = db.session.get(User, user_id).get_token()
+            db.session.commit()
+        return {'Authorization': 'Bearer ' + token}
+
+    def assert_holds_no_secret(self, text, where):
+        for secret in self.secrets:
+            self.assertNotIn(secret, text, where)
+
+    def test_a_stranger_gets_the_placeholder_and_nothing_of_the_post(self):
+        for client in (self.alice_client, self.root_client):
+            for url in ('/post/%d' % self.locked, '/user/bob', '/explore'):
+                html = self.get_html(client, url)
+                self.assertIn('Subscribe to see this post', html, url)
+                self.assert_holds_no_secret(html, url)
+                for testid in ('show-post', 'content-warning',
+                               'remove-warning', 'warning-controls',
+                               'translate-post'):
+                    self.assertNotIn(
+                        'data-testid="%s-%d"' % (testid, self.locked), html,
+                        url)
+
+    def test_a_stranger_who_turned_the_warnings_off_still_sees_nothing(self):
+        self.set_user(self.alice, show_cw_always=True)
+        for url in ('/post/%d' % self.locked, '/user/bob', '/explore'):
+            html = self.get_html(self.alice_client, url)
+            self.assertIn('Subscribe to see this post', html, url)
+            self.assert_holds_no_secret(html, url)
+            self.assertNotIn('data-testid="content-warning-%d"' % self.locked,
+                             html, url)
+        response = self.alice_client.get('/posts/%d/reveal' % self.locked)
+        self.assertEqual(response.status_code, 404)
+        self.assert_holds_no_secret(response.get_data(as_text=True), 'reveal')
+
+    def test_a_subscriber_who_turned_the_warnings_off_gets_the_text(self):
+        self.set_user(self.carol, show_cw_always=True)
+        html = self.get_html(self.carol_client, '/post/%d' % self.locked)
+        self.assertNotIn('Subscribe to see this post', html)
+        self.assertIn(self.TEXT, html)
+        self.assertIn(self.WARNING, html)
+
+    def test_a_subscriber_gets_the_content_warning_gate_not_the_placeholder(
+            self):
+        html = self.get_html(self.carol_client, '/post/%d' % self.locked)
+        self.assertNotIn('Subscribe to see this post', html)
+        self.assertIn(self.WARNING, html)
+        self.assertIn('data-testid="show-post-%d"' % self.locked, html)
+        self.assertNotIn(self.TEXT, html)
+
+    def test_reveal_is_a_404_for_a_stranger_with_nothing_of_the_post(self):
+        for client in (self.alice_client, self.root_client):
+            response = client.get('/posts/%d/reveal' % self.locked)
+            self.assertEqual(response.status_code, 404)
+            self.assert_holds_no_secret(response.get_data(as_text=True),
+                                        'reveal')
+
+    def test_reveal_answers_the_author_and_a_subscriber(self):
+        for client in (self.bob_client, self.carol_client):
+            response = client.get('/posts/%d/reveal' % self.locked)
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertEqual(data['body'], self.TEXT)
+            self.assertIn('Rooftop meetup', data['event_html'])
+
+    def test_a_subscription_opens_the_reveal_for_that_viewer_only(self):
+        self.assertEqual(
+            self.alice_client.get(
+                '/posts/%d/reveal' % self.locked).status_code, 404)
+        self.subscribe(self.alice, self.bob, self.tier)
+        self.assertEqual(
+            self.alice_client.get(
+                '/posts/%d/reveal' % self.locked).status_code, 200)
+        self.assertEqual(
+            self.root_client.get(
+                '/posts/%d/reveal' % self.locked).status_code, 404)
+
+    def test_the_history_page_is_a_404_for_a_stranger_never_the_text(self):
+        for client in (self.alice_client, self.root_client):
+            for query in ('', '?show=1'):
+                response = client.get(
+                    '/post/%d/history%s' % (self.locked, query))
+                self.assertEqual(response.status_code, 404, query)
+                self.assert_holds_no_secret(response.get_data(as_text=True),
+                                            'history' + query)
+
+    def test_the_history_page_is_open_to_the_author_and_a_subscriber(self):
+        for client in (self.bob_client, self.carol_client):
+            html = self.get_html(
+                client, '/post/%d/history?show=1' % self.locked)
+            self.assertIn(self.TEXT, html)
+            self.assertIn(self.WARNING, html)
+
+    def test_the_history_api_is_a_404_for_a_stranger_never_the_text(self):
+        for user in (self.alice, self.root):
+            response = self.client.get(
+                '/api/posts/%d/history' % self.locked,
+                headers=self.auth(user))
+            self.assertEqual(response.status_code, 404)
+            self.assert_holds_no_secret(response.get_data(as_text=True),
+                                        'history api')
+
+    def test_the_history_api_is_open_to_the_author_and_a_subscriber(self):
+        for user in (self.bob, self.carol):
+            response = self.client.get(
+                '/api/posts/%d/history' % self.locked,
+                headers=self.auth(user))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                [item['body'] for item in response.get_json()['items']],
+                [self.TEXT])
+
+    def test_the_translate_route_still_refuses_a_stranger(self):
+        with fake_gemini() as call:
+            response = self.alice_client.post(
+                '/post/%d/translate' % self.locked, json={'lang': 'es'})
+        self.assertEqual(response.status_code, 403)
+        self.assert_holds_no_secret(response.get_data(as_text=True),
+                                    'translate')
+        self.assertEqual(call.call_count, 0)
+
+    def test_a_bookmark_of_a_locked_post_carries_no_content_warning(self):
+        with self.app.app_context():
+            db.session.add_all([
+                Bookmark(user_id=self.alice, post_id=self.locked),
+                Bookmark(user_id=self.carol, post_id=self.locked)])
+            db.session.commit()
+        stranger = self.client.get('/api/users/%d/bookmarks' % self.alice,
+                                   headers=self.auth(self.alice))
+        self.assertEqual(stranger.status_code, 200)
+        self.assert_holds_no_secret(stranger.get_data(as_text=True),
+                                    'bookmarks')
+        self.assertIsNone(
+            stranger.get_json()['items'][0]['post']['content_warning'])
+        reader = self.client.get('/api/users/%d/bookmarks' % self.carol,
+                                 headers=self.auth(self.carol))
+        self.assertEqual(
+            reader.get_json()['items'][0]['post']['content_warning'],
+            self.WARNING)
+
+
+class SponsoredPostEditTests(ApiCase):
+    """A sponsored post is the text the brand approved and paid for, so
+    edit_post refuses it with a 409: the page and the API go through it, and
+    the card offers no Edit link."""
+
+    MESSAGE = 'A sponsored post cannot be edited.'
+
+    def setUp(self):
+        super().setUp()
+        self.sponsored = self.make_sponsored_post(self.alice)
+        self.own = self.make_post(self.alice, 'my own words')
+
+    def test_the_card_offers_edit_on_a_normal_post_only(self):
+        html = self.get_html(self.alice_client, '/user/alice')
+        self.assertIn('id="post%d"' % self.sponsored, html)
+        self.assertIn('data-testid="edit-post-%d"' % self.own, html)
+        self.assertNotIn('data-testid="edit-post-%d"' % self.sponsored, html)
+
+    def test_the_edit_page_says_so_and_shows_no_form(self):
+        response = self.alice_client.get('/post/%d/edit' % self.sponsored)
+        self.assertEqual(response.status_code, 409)
+        html = response.get_data(as_text=True)
+        self.assertIn(self.MESSAGE, html)
+        self.assertNotIn('data-testid="edit-body"', html)
+
+    def test_saving_the_edit_page_is_a_409_and_changes_nothing(self):
+        response = self.alice_client.post(
+            '/post/%d/edit' % self.sponsored,
+            data={'body': 'rewritten', 'content_warning': ''})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn(self.MESSAGE, response.get_data(as_text=True))
+        stored = self.get_post(self.sponsored)
+        self.assertEqual(stored['body'], 'sponsored words')
+        self.assertIsNone(stored['edited_at'])
+
+    def test_the_api_is_a_409_and_changes_nothing(self):
+        response = self.client.put(
+            '/api/posts/%d' % self.sponsored, json={'body': 'rewritten'},
+            headers=self.auth('alice'))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json(), {'error': self.MESSAGE})
+        self.assertEqual(self.get_post(self.sponsored)['body'],
+                         'sponsored words')
 
 
 if __name__ == '__main__':

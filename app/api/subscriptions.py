@@ -137,8 +137,10 @@ def change_subscription_tier(id):
     """Change tier: {tier_id} and optionally {card_token} to pay the prorated
     difference of an upgrade with (a 400 with a downgrade, which is paid with
     the card on file at the renewal). The optional Idempotency-Key header
-    makes the charge a replay when the request is repeated. A downgrade shows
-    as `pending_tier` until the next renewal."""
+    makes the charge a replay only when the first try did not commit (a crash
+    between the charge and the commit): after a change that went through, a
+    repeat is a 409 'You are already on this tier.' and charges nothing. A
+    downgrade shows as `pending_tier` until the next renewal."""
     subscriptions.check_id(id)
     data = json_object()
     sub = subscriptions.change_tier(
@@ -161,8 +163,10 @@ def cancel_subscription(id):
 @token_auth.login_required
 def retry_subscription(id):
     """Pay an overdue period with the card {card_token}; the subscription is
-    active again, or a 402 leaves it past due. A repeat of a retry that
-    worked answers 200 with the subscription and charges nothing."""
+    active again, or a 402 leaves it past due. An active subscription whose
+    latest paid period was paid with that card answers 200 with the
+    subscription and charges nothing: a repeat of a retry that worked, or the
+    same call on a healthy subscription with the card it already pays with."""
     subscriptions.check_id(id)
     data = json_object()
     sub = subscriptions.retry(token_auth.current_user(), id,

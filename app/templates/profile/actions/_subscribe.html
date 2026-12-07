@@ -1,0 +1,3 @@
+{%- if user.is_creator and user != current_user %}
+                <p><a class="btn btn-outline-primary" href="{{ url_for('main.subscribe', username=user.username) }}" data-testid="subscribe-link">{{ _('Subscribe') }}</a></p>
+{%- endif -%}

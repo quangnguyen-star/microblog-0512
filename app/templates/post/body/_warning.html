@@ -1,3 +1,4 @@
+{%- if not post_locked(post, current_user) %}
 {%- set card_hides = warning_hides(post, current_user) -%}
 {%- if post.content_warning %}
                 <div class="mb-1" data-testid="content-warning-{{ post.id }}">
@@ -33,4 +34,5 @@
                         <button type="submit" class="btn btn-sm btn-outline-secondary text-nowrap" data-testid="add-warning-{{ post.id }}">{{ _('Add warning') }}</button>
                     </form>
                 </details>
+{%- endif %}
 {%- endif %}

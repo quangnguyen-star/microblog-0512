@@ -53,11 +53,17 @@
               <a class="nav-link" href="{{ url_for('main.creator') }}" data-testid="nav-creator">{{ _('Creator') }}</a>
             </li>
             <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.my_subscriptions') }}" data-testid="nav-subscriptions">{{ _('Subscriptions') }}</a>
+            </li>
+            <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.brand') }}" data-testid="nav-brand">{{ _('Brand') }}</a>
             </li>
             {% if current_user.is_creator %}
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.creator_analytics') }}" data-testid="nav-analytics">{{ _('Analytics') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.creator_offers') }}" data-testid="nav-offers">{{ _('Offers') }}</a>
             </li>
             {% endif %}
             <li class="nav-item">
@@ -84,6 +90,15 @@
             </li>
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.admin_tags') }}" data-testid="nav-admin-tags">{{ _('Blocked tags') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.admin_digest') }}" data-testid="nav-admin-digest">{{ _('Digest') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.admin_brands') }}" data-testid="nav-admin-brands">{{ _('Brands') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.admin_sponsor_review') }}" data-testid="nav-sponsor-review">{{ _('Sponsor review') }}</a>
             </li>
             {% endif %}
             {% if current_user.is_authenticated and can_handle_message_reports(current_user) %}

@@ -75,9 +75,11 @@ def translate_post(user, post, lang):
     Own posts and unsupported languages are 400, and a post hidden for
     everyone or announcing an unpublished article is 404, all before anything
     is counted. A post already in `lang` comes back as it is, cached and free.
+    Without a Gemini key only a translation already cached is served: any
+    other request is 503 before the quota is touched, so it costs nothing.
     Otherwise the request counts toward the hour's cap of 30 cached or not
-    (the 31st is 429), and a Gemini failure, a missing key or an answer that
-    is blank or over 1000 characters is 503 with nothing cached.
+    (the 31st is 429), and a Gemini failure or an answer that is blank or over
+    1000 characters is 503 with nothing cached.
 
     Before Gemini is called the session is rolled back (the quota commit has
     already taken everything staged), so no transaction or pooled connection
@@ -88,9 +90,12 @@ def translate_post(user, post, lang):
     if post.user_id == user.id:
         raise PostExtError(400, _l('You cannot translate your own post.'))
     post_id, user_id = post.id, user.id
-    shown = require_visible(post_id)
+    shown = require_visible(post_id, user)
     if shown.language == lang:
         return Translation(shown.body, True)
+    if not gemini.gemini_enabled() \
+            and db.session.get(PostTranslation, (post_id, lang)) is None:
+        raise unavailable()
     if not usage.reserve('translate', user_id, TRANSLATE_CAP,
                          TRANSLATE_WINDOW):
         raise PostExtError(429, _l('Slow down'))

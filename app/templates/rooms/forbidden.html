@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Not allowed') }}</h1>
+    <p data-testid="forbidden-message">{{ message }}</p>
+    <p><a href="{{ url_for('main.live') }}">{{ _('Back to the rooms') }}</a></p>
+{% endblock %}

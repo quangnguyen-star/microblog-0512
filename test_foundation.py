@@ -17,6 +17,8 @@ MIGRATIONS = os.path.join(ROOT, 'migrations')
 PREVIOUS_HEAD = 'a7c3e91d4b06'
 FOUNDATION_HEAD = 'd3f1a8b25c70'
 GUNICORN_FLAGS = '--workers 1 --threads 16 --timeout 120'
+# boot.sh waits longer than the others: see docs/article-planner.md.
+BOOT_GUNICORN_FLAGS = '--workers 1 --threads 16 --timeout 135'
 LIVE = 'Your post is now live!'
 
 
@@ -345,7 +347,7 @@ class StartCommandCase(unittest.TestCase):
 
     def test_boot_script_carries_the_gunicorn_flags(self):
         line = self.start_line('boot.sh', 'exec gunicorn')
-        self.assertIn(GUNICORN_FLAGS, line)
+        self.assertIn(BOOT_GUNICORN_FLAGS, line)
         self.assertIn('--access-logfile -', line)
         self.assertTrue(line.endswith('microblog:app'))
 

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Practice rooms') }}</h1>
+    <p class="text-body-secondary">{{ _('Counts only. This page never shows what anyone answered, asked or was scored on. A user opens %(n)d practice rooms a month unless you set another quota here.', n=default_quota) }}</p>
+
+    <h2 class="h4">{{ _('Rooms') }}</h2>
+    <table class="table table-sm w-auto" data-testid="practice-room-counts">
+        <tbody>
+            {% for status, number in counts.rooms.items() %}
+            <tr><th scope="row">{{ room_labels.get(status, status) }}</th><td data-testid="count-rooms-{{ status }}">{{ number }}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h2 class="h4">{{ _('Reports') }}</h2>
+    <table class="table table-sm w-auto" data-testid="practice-report-counts">
+        <tbody>
+            {% for status, number in counts.reports.items() %}
+            <tr><th scope="row">{{ report_labels.get(status, status) }}</th><td data-testid="count-reports-{{ status }}">{{ number }}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <p>{{ _('Live share links:') }} <strong data-testid="count-shares">{{ counts.shares }}</strong></p>
+
+    <h2 class="h4">{{ _('Rooms used in %(month)s', month=counts.month) }}</h2>
+    {% if counts.users %}
+    <table class="table table-sm w-auto" data-testid="practice-users">
+        <thead>
+            <tr>
+                <th scope="col">{{ _('User') }}</th>
+                <th scope="col">{{ _('Used') }}</th>
+                <th scope="col">{{ _('Quota') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for entry in counts.users %}
+            <tr data-testid="practice-user-{{ entry.user_id }}">
+                <th scope="row">{{ entry.username }}</th>
+                <td data-testid="practice-user-used-{{ entry.user_id }}">{{ entry.used }}</td>
+                <td data-testid="practice-user-limit-{{ entry.user_id }}">{{ entry.limit }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <p class="text-body-secondary small">{{ _('Quotas start again on %(date)s (UTC).', date=resets_on) }}</p>
+    {% else %}
+    <p data-testid="practice-users-empty">{{ _('Nobody has used a practice room this month.') }}</p>
+    {% endif %}
+
+    <h2 class="h4">{{ _('Set a quota') }}</h2>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="quota-error">{{ error }}</div>
+    {% endif %}
+    <form class="row g-2 align-items-end mb-3" method="post" action="{{ url_for('main.admin_practice_quota') }}" data-submit-once data-testid="quota-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="col-auto">
+            <label class="form-label" for="quota-username">{{ _('Username') }}</label>
+            <input class="form-control" type="text" id="quota-username" name="username" value="{{ values.username }}" data-testid="quota-username">
+        </div>
+        <div class="col-auto">
+            <label class="form-label" for="quota-limit">{{ _('Rooms a month') }}</label>
+            <input class="form-control" type="text" inputmode="numeric" id="quota-limit" name="limit" value="{{ values.limit }}" data-testid="quota-limit-input">
+            <div class="form-text">{{ _('A whole number from 0 to %(max)d, or leave it empty for the default. 0 closes the door.', max=quota_max) }}</div>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="quota-save">{{ _('Save quota') }}</button>
+        </div>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

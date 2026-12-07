@@ -1,9 +1,10 @@
 """The audio rooms job: cancel the rooms nobody started, end the ones nobody
-runs."""
+runs, and clear the signalling messages of the rooms that are over."""
 import time
 from flask import current_app
+from app import db
 from app.moderation import utcnow
-from app.rooms import service
+from app.rooms import service, signal
 from app.rooms.rules import TICK_BATCH, TICK_BUDGET_SECONDS
 
 
@@ -21,6 +22,17 @@ def end_unattended(room_id, now, counts):
         return False
     counts['ended'] += 1
     return True
+
+
+def purge_over_signals(room_id, now, counts):
+    """Delete the signalling messages of a room that is over, which nobody can
+    use any more. They are not counted: this step only tidies."""
+    try:
+        signal.purge_room(room_id)
+    except Exception:
+        db.session.rollback()
+        raise
+    return 1
 
 
 def sweep(find, act, now, counts, expired):
@@ -48,10 +60,11 @@ def sweep(find, act, now, counts, expired):
 
 
 def rooms_tick(now=None, clock=time.monotonic):
-    """Cancel scheduled rooms that are 30 minutes late and end live rooms
-    whose host and co-hosts were last seen 5 minutes ago. Returns a dict of
-    counts: the rooms cancelled, the users told about them, the rooms ended
-    and the rooms that failed.
+    """Cancel scheduled rooms that are 30 minutes late, end live rooms whose
+    host and co-hosts were last seen 5 minutes ago, and delete the signalling
+    messages of the rooms that are over (this third step has no count of its
+    own). Returns a dict of counts: the rooms cancelled, the users told about
+    them, the rooms ended and the rooms that failed.
 
     Safe to run again at any moment: each room is locked, checked again and
     moved by a conditional UPDATE, so a room already cancelled or ended is
@@ -62,7 +75,8 @@ def rooms_tick(now=None, clock=time.monotonic):
     starts no room once it has run for TICK_BUDGET_SECONDS on `clock` (a
     function that returns seconds). The first step stops at half of that, so a
     slow first step leaves the second at least half. What is left waits for
-    the next run."""
+    the next run; the third step runs last, within the same budget as the
+    second, so a run that was busy ending rooms leaves it to the next."""
     now = now or utcnow()
     started = clock()
 
@@ -73,6 +87,8 @@ def rooms_tick(now=None, clock=time.monotonic):
     left = sweep(service.late_room_ids, cancel_late, now, counts,
                  expires_after(TICK_BUDGET_SECONDS / 2))
     left = sweep(service.unattended_room_ids, end_unattended, now, counts,
+                 expires_after(TICK_BUDGET_SECONDS)) or left
+    left = sweep(signal.over_room_ids, purge_over_signals, now, counts,
                  expires_after(TICK_BUDGET_SECONDS)) or left
     if left:
         current_app.logger.info(

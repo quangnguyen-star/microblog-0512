@@ -240,7 +240,8 @@ class UserModelCase(unittest.TestCase):
                 'language': 'en',
                 'gif_url': None,
                 'user_id': u.id,
-                'username': 'john'
+                'username': 'john',
+                'sponsored_by': None
             }
         })
 

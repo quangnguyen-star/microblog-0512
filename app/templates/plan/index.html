@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Content plan') }}</h1>
+    <p class="text-body-secondary">{{ _('Describe your audience and your goal and get %(min)d to %(max)d article ideas. Keep the ones you like as drafts, edit them, or discard them. You can ask for %(per_day)d plans a day.', min=ideas_min, max=ideas_max, per_day=per_day) }}</p>
+    <p>
+        <a href="{{ url_for('main.analytics') }}" data-testid="plan-stats-link">{{ _('Article stats') }}</a>
+    </p>
+    {% if planner_off %}
+    <div class="alert alert-warning" role="status" data-testid="plan-unavailable">{{ off_message }}</div>
+    {% endif %}
+    <form id="plan-form" class="mb-4" method="post" action="{{ url_for('main.content_plan') }}" data-testid="plan-form"
+          data-failed="{{ failed_message }}" data-timeout-ms="{{ timeout_ms }}">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <label class="form-label" for="plan-brief">{{ _('Describe your audience and your goal') }}</label>
+        <textarea class="form-control mb-2" id="plan-brief" name="brief" rows="4" maxlength="{{ brief_max }}" data-testid="plan-brief">{{ brief }}</textarea>
+        <div class="form-text mb-2">{{ _('At most %(max)d characters.', max=brief_max) }}</div>
+        <button type="submit" class="btn btn-primary" id="plan-submit" data-testid="plan-submit">{{ _('Make a plan') }}</button>
+        <span id="plan-working" class="ms-2 text-body-secondary" role="status" data-testid="plan-working" hidden>
+            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+            {{ _('Making your plan. This can take up to a minute.') }}
+        </span>
+        <div id="plan-error" class="alert alert-danger mt-3" role="alert" data-testid="plan-error"{% if not error %} hidden{% endif %}>{{ error or '' }}</div>
+    </form>
+
+    <section class="mb-4" data-testid="plan-list-section">
+        <h2 class="h4">{{ _('Your plans') }}</h2>
+        {% if plans %}
+        <ul class="list-group" data-testid="plan-list">
+            {% for plan in plans %}
+            <li class="list-group-item d-flex justify-content-between align-items-center gap-3" data-testid="plan-{{ plan.id }}">
+                <a class="text-truncate" style="min-width: 0" href="{{ url_for('main.plan_page', plan_id=plan.id) }}" title="{{ plan.brief }}" data-testid="plan-link-{{ plan.id }}">{{ plan.brief }}</a>
+                <span class="text-nowrap">
+                    <span class="badge text-bg-secondary" data-testid="plan-status-{{ plan.id }}">{{ _('Ready') if plan.status == 'ready' else _('Done') }}</span>
+                    <span class="small text-body-secondary">{{ moment(plan.created_at).fromNow() }}</span>
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p data-testid="plan-empty">{{ _('You have no plans yet. Describe your audience and your goal above to get your first ideas.') }}</p>
+        {% endif %}
+    </section>
+
+    {% include 'plan/_cadence.html' %}
+    <script src="{{ url_for('static', filename='content_plan.js') }}" defer></script>
+{% endblock %}

@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% import 'rooms/_node.html' as n %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.live') }}">{{ _('All rooms') }}</a></p>
+    <div id="room-root" data-room-id="{{ room.id }}" data-status="{{ room.status }}" data-my-role="{{ my_role or '' }}" data-me="{{ current_user.id }}" data-state-url="{{ url_for('main.room_state', room_id=room.id) }}" data-signal-url="{{ url_for('main.room_signal', room_id=room.id) }}" data-live-url="{{ url_for('main.live') }}" data-leave-url="{{ url_for('main.room_action', room_id=room.id, action='leave') }}" data-login-url="{{ url_for('auth.login') }}" data-poll-ms="{{ poll_ms }}" data-csrf="{{ csrf }}" data-ice-servers='{{ ice_servers|tojson }}' data-failed="{{ _('The request could not be sent. Please try again.') }}" data-testid="room-root">
+        <h1 class="text-break" data-testid="room-title">{{ room.title }}</h1>
+        <p>
+            <span class="badge {{ 'text-bg-danger' if room.status == 'live' else 'text-bg-secondary' }} fs-6" data-testid="room-status">{{ status_label }}</span>
+            <span class="badge text-bg-info fs-6" data-testid="room-audience">{{ _('Followers only') if room.audience == 'followers' else _('Public') }}</span>
+        </p>
+        <dl class="row">
+            <dt class="col-sm-3">{{ _('Host') }}</dt>
+            <dd class="col-sm-9"><a href="{{ url_for('main.user', username=host.username) }}" data-testid="room-host">{{ host.username }}</a></dd>
+            {% if room.status == 'scheduled' %}
+            <dt class="col-sm-3">{{ _('Starts') }}</dt>
+            <dd class="col-sm-9" data-testid="room-when">{{ starts }}</dd>
+            {% elif started %}
+            <dt class="col-sm-3">{{ _('Started') }}</dt>
+            <dd class="col-sm-9" data-testid="room-when">{{ started }}</dd>
+            {% endif %}
+            {% if tags %}
+            <dt class="col-sm-3">{{ _('Tags') }}</dt>
+            <dd class="col-sm-9" data-testid="room-tags">
+                {% for tag in tags %}
+                <span class="badge text-bg-light border">#{{ tag }}</span>
+                {% endfor %}
+            </dd>
+            {% endif %}
+        </dl>
+
+        <form id="room-actions" method="post" action="{{ url_for('main.room_page', room_id=room.id) }}" data-room-form hidden>
+            {{ form.csrf_token(id=False) if form.csrf_token }}
+        </form>
+        <div id="room-notice" class="alert" role="status" hidden data-testid="room-notice"></div>
+        <p id="room-offline" class="alert alert-warning" role="status" hidden data-testid="room-offline">{{ _('Connection lost. Trying again.') }}</p>
+
+        {% if room.status in ('scheduled', 'live') %}
+        {% if room.status == 'scheduled' %}
+        <section class="mb-3" data-testid="room-scheduled">
+            <p>{{ _('This room has not started yet.') }}</p>
+            {{ n.nodes(scheduled_controls) }}
+        </section>
+        {% endif %}
+
+        {% if staff %}
+        {% include 'rooms/_invite.html' %}
+        {% endif %}
+
+        {% if room.status == 'live' and my_role is not none %}
+        <section class="mb-3" aria-label="{{ _('Audio') }}" data-no-mic="{{ _('Your microphone is not available, so you can listen but not speak.') }}" data-unsupported="{{ _('This browser cannot play room audio.') }}" data-testid="room-audio">
+            <p id="room-audio-status" class="text-body-secondary mb-1" role="status" data-testid="audio-status"></p>
+            <button type="button" id="room-audio-start" class="btn btn-outline-primary btn-sm" hidden data-testid="audio-start">{{ _('Turn on sound') }}</button>
+            <div id="room-audio" hidden></div>
+        </section>
+        {% endif %}
+
+        <div id="room-panel" data-version="{{ panel_version }}" data-testid="room-panel-slot">{{ n.nodes(panel_nodes) }}</div>
+        {% else %}
+        {% include 'rooms/_ended.html' %}
+        {% endif %}
+
+        {% if room.status in ('live', 'ended') %}
+        <section class="mt-4" aria-labelledby="chat-heading">
+            <h2 class="h5" id="chat-heading">{{ _('Chat') }}</h2>
+            <div id="room-chat-log" class="border rounded p-2" style="max-height: 20rem; overflow-y: auto;" role="log" aria-live="polite" tabindex="0" data-version="{{ chat_version }}" data-testid="room-chat">{{ n.nodes(chat_nodes) }}</div>
+            {% if room.status == 'live' and my_role is not none %}
+            <form class="mt-2" method="post" action="{{ url_for('main.room_action', room_id=room.id, action='chat') }}" data-room-form data-quiet data-testid="chat-form">
+                {{ form.csrf_token(id=False) if form.csrf_token }}
+                <label class="form-label" for="chat-body">{{ _('Message') }}</label>
+                <div class="input-group">
+                    <input class="form-control" id="chat-body" name="body" type="text" autocomplete="off" required aria-describedby="chat-remaining" data-testid="chat-input">
+                    <button type="submit" class="btn btn-primary" data-testid="chat-send">{{ _('Send') }}</button>
+                </div>
+                <div class="form-text" id="chat-remaining" data-testid="chat-remaining">{{ _('At most %(max)d characters, one message every %(seconds)d seconds.', max=line_max, seconds=line_gap) }} <span id="chat-count" data-limit="{{ line_max }}" data-testid="chat-count">0 / {{ line_max }}</span></div>
+            </form>
+            {% endif %}
+        </section>
+        {% endif %}
+    </div>
+    <script src="{{ url_for('static', filename='webrtc.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='room.js') }}" defer></script>
+{% endblock %}

@@ -1,0 +1,33 @@
+{#- The card a payment form pays with: a saved card to pick, and the fields of a new one. `cards` is the user's saved cards and `scope` makes the ids unique when a page holds several forms. A number typed here is read once by the server and never put back into a page. -#}
+<fieldset class="mb-3" data-testid="card-fields-{{ scope }}">
+    <legend class="fs-6">{{ _('Pay with') }}</legend>
+    {%- if cards %}
+    <div class="mb-2">
+        <label class="form-label" for="card-token-{{ scope }}">{{ _('Saved card') }}</label>
+        <select class="form-select" id="card-token-{{ scope }}" name="card_token" data-testid="card-token-{{ scope }}">
+            {%- for card in cards %}
+            <option value="{{ card.token }}">{{ _('Card ending %(last4)s', last4=card.last4) }}</option>
+            {%- endfor %}
+        </select>
+    </div>
+    <p class="small text-muted mb-2">{{ _('Or enter a new card below. A card you enter is used instead of the saved one.') }}</p>
+    {%- endif %}
+    <div class="row g-2">
+        <div class="col-12 col-md-6">
+            <label class="form-label" for="card-number-{{ scope }}">{{ _('Card number') }}</label>
+            <input type="text" class="form-control" id="card-number-{{ scope }}" name="card_number" inputmode="numeric" autocomplete="cc-number" maxlength="23" data-testid="card-number-{{ scope }}">
+        </div>
+        <div class="col-4 col-md-2">
+            <label class="form-label" for="card-month-{{ scope }}">{{ _('Month') }}</label>
+            <input type="text" class="form-control" id="card-month-{{ scope }}" name="exp_month" inputmode="numeric" autocomplete="cc-exp-month" maxlength="2" data-testid="card-month-{{ scope }}">
+        </div>
+        <div class="col-4 col-md-2">
+            <label class="form-label" for="card-year-{{ scope }}">{{ _('Year') }}</label>
+            <input type="text" class="form-control" id="card-year-{{ scope }}" name="exp_year" inputmode="numeric" autocomplete="cc-exp-year" maxlength="4" data-testid="card-year-{{ scope }}">
+        </div>
+        <div class="col-4 col-md-2">
+            <label class="form-label" for="card-cvc-{{ scope }}">{{ _('Security code') }}</label>
+            <input type="text" class="form-control" id="card-cvc-{{ scope }}" name="cvc" inputmode="numeric" autocomplete="cc-csc" maxlength="4" data-testid="card-cvc-{{ scope }}">
+        </div>
+    </div>
+</fieldset>

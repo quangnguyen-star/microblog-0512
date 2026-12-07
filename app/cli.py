@@ -6,6 +6,7 @@ from app import jobs as job_registry
 from app.events.jobs import run_events_job
 from app.legacy_import import ImportFileError, run_import
 from app.messaging.retention import purge_messages
+from app.models import Post
 from app.moderation.scoring import run_scoring_tick
 from app.moderation.sweep import run_sweep
 
@@ -107,6 +108,30 @@ def purge_messages_command():
     conversations they leave."""
     for name, count in purge_messages().items():
         click.echo(f'{name}: {count}')
+
+
+@bp.cli.command('reindex-posts')
+def reindex_posts():
+    """Rewrite the search document of every post. It MUST run once after a
+    deploy that changes what a post's document holds: the search leaves out
+    every post whose document does not say whether it is subscriber-only, so
+    until it has run, search returns nothing for the posts indexed before
+    that deploy. It works through the posts in batches of REINDEX_BATCH, and
+    an Elasticsearch error stops only the batch it met: the other batches are
+    still written, each failed batch is listed at the end and the exit code is
+    1. Run it again to write what is missing."""
+    if not current_app.elasticsearch:
+        click.echo('Error: Elasticsearch is not configured', err=True)
+        raise click.exceptions.Exit(1)
+    indexed, failures = Post.reindex()
+    echo_result({'posts_reindexed': indexed})
+    for first_id, last_id, error in failures:
+        click.echo(f'Error: posts {first_id} to {last_id} were not fully '
+                   f'indexed ({error})', err=True)
+    if failures:
+        click.echo(f'Error: {len(failures)} batch(es) failed; run '
+                   'flask reindex-posts again', err=True)
+        raise click.exceptions.Exit(1)
 
 
 @bp.cli.command('moderation-score')

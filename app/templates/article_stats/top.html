@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Top articles') }}</h1>
+    <p class="text-body-secondary">{{ _('The last %(days)d days, today included, across all published articles.', days=top.days) }}</p>
+
+    <h2 class="h4">{{ _('Most viewed articles') }}</h2>
+    {% if top.articles %}
+    <div class="table-responsive mb-4">
+        <table class="table align-middle" data-testid="top-articles">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Article') }}</th>
+                    <th scope="col">{{ _('Author') }}</th>
+                    <th scope="col" class="text-end">{{ _('Views') }}</th>
+                    <th scope="col" class="text-end">{{ _('Reads') }}</th>
+                    <th scope="col" class="text-end">{{ _('Read rate') }}</th>
+                    <th scope="col" class="text-end">{{ _('Call-to-action clicks') }}</th>
+                    <th scope="col" class="text-end">{{ _('Click rate') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in top.articles %}
+                <tr data-testid="top-article-{{ row.article_id }}">
+                    <th scope="row" class="text-break"><a href="{{ url_for('main.article_page', slug=row.slug) }}" data-testid="top-title-{{ row.article_id }}">{{ row.title }}</a></th>
+                    <td><a href="{{ url_for('main.user', username=row.author) }}" data-testid="top-author-{{ row.article_id }}">{{ row.author }}</a></td>
+                    <td class="text-end" data-testid="top-views-{{ row.article_id }}">{{ row.views }}</td>
+                    <td class="text-end" data-testid="top-reads-{{ row.article_id }}">{{ row.reads }}</td>
+                    <td class="text-end" data-testid="top-read-rate-{{ row.article_id }}">{{ row.read_rate|rate_percent }}</td>
+                    <td class="text-end" data-testid="top-clicks-{{ row.article_id }}">{{ row.cta_clicks }}</td>
+                    <td class="text-end" data-testid="top-click-rate-{{ row.article_id }}">{{ row.cta_click_rate|rate_percent }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p data-testid="top-articles-empty">{{ _('No published article was read in the last %(days)d days.', days=top.days) }}</p>
+    {% endif %}
+
+    <h2 class="h4">{{ _('Call-to-action domains with the most clicks') }}</h2>
+    {% if top.cta_domains %}
+    <div class="table-responsive">
+        <table class="table align-middle" data-testid="top-domains">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Domain') }}</th>
+                    <th scope="col" class="text-end">{{ _('Clicks') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in top.cta_domains %}
+                <tr data-testid="top-domain-{{ row.domain }}">
+                    <th scope="row" class="text-break">{{ row.domain }}</th>
+                    <td class="text-end" data-testid="top-domain-clicks-{{ row.domain }}">{{ row.clicks }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p data-testid="top-domains-empty">{{ _('No call to action was clicked in the last %(days)d days.', days=top.days) }}</p>
+    {% endif %}
+{% endblock %}

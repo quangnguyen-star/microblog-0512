@@ -5,16 +5,19 @@ from flask_babel import lazy_gettext as _l
 from app.api import bp
 from app.api.auth import token_auth
 from app.api.bookmarks import get_post_or_404
-from app.post_view import post_view
-from app.posts_ext import PostExtError
+from app.creator import gating
+from app.posts_ext import PostExtError, require_public
 from app.posts_ext.translation import translate_post
 
 
 def ensure_readable(user, post):
-    """Refuse (403) the text of a post `user` may not read, such as a
-    subscriber-only one: translating it or listing its versions would show
+    """Refuse the text of a post `user` may not read. A post hidden for
+    everyone, or the companion of an unpublished article, is 404 first, so
+    that being locked does not tell anyone that a hidden post exists; then a
+    subscriber-only post `user` cannot read is 403: translating it would show
     what the card keeps back."""
-    if post_view(post, user).locked:
+    require_public(post.id)
+    if gating.locked_for(post, user):
         raise PostExtError(403, _l('Subscribe to see this post'))
 
 

@@ -1,0 +1,8 @@
+<h2 class="h4">{{ _('Sponsored posts') }}</h2>
+<p class="text-body-secondary">{{ _('Choose the topics of the sponsored posts your home timeline may show.') }}</p>
+<ul class="list-unstyled mb-0">
+    <li><a href="{{ url_for('main.settings_topics') }}" data-testid="settings-topics-link">{{ _('Topics you follow') }}</a></li>
+    {% if current_user.is_creator %}
+    <li><a href="{{ url_for('main.settings_marketplace') }}" data-testid="settings-marketplace-link">{{ _('Creator marketplace profile') }}</a></li>
+    {% endif %}
+</ul>

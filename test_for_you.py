@@ -990,7 +990,7 @@ class ReaderTests(ForYouCase):
             set(item) - {'why'},
             {'id', 'body', 'timestamp', 'language', 'gif_url',
              'content_warning', 'user_id', 'username', 'tags', 'like_count',
-             'edited_at', 'article_id', 'bot'})
+             'edited_at', 'article_id', 'bot', 'sponsored_by'})
         self.assertEqual(item['id'], post.id)
         self.assertEqual(item['tags'], ['python'])
         self.assertEqual(item['like_count'], 2)

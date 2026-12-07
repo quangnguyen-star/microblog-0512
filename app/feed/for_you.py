@@ -26,6 +26,7 @@ from flask_babel import gettext as _, lazy_gettext as _l
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from app import db
+from app.creator.gating import readable_by
 from app.feed import FeedError
 from app.feed.ranking import TOP_N, WINDOW_DAYS, WeekLikes, rank_for_user
 from app.feed.serialize import post_dicts
@@ -220,7 +221,7 @@ def read_page(user, cursor=None, per_page=None):
     ensure_list(user)
     query = (sa.select(ForYouEntry, Post)
              .join(Post, Post.id == ForYouEntry.post_id)
-             .where(ForYouEntry.user_id == user.id,
+             .where(ForYouEntry.user_id == user.id, readable_by(user),
                     *feed_filter(user, blocks=True)))
     if after is not None:
         score, post_id = after

@@ -662,7 +662,9 @@ class PublicPageTests(ArticlesWebCase):
         article_id, slug = self.make('published', cta=CTA)
         page = self.page(None, '/a/' + slug)
         link = tag_of(page, 'article-cta-link-%d' % article_id)
-        self.assertEqual(attribute_of(link, 'href'), CTA['url'])
+        self.assertRegex(attribute_of(link, 'href'),
+                         r'^/c/%d/[\w-]+$' % article_id)
+        self.assertNotIn(CTA['url'], page)
         self.assertIn('nofollow', link)
         self.assertIn('Try it', page)
         with self.app.app_context():

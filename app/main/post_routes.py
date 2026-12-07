@@ -17,9 +17,9 @@ from markupsafe import Markup
 from wtforms import BooleanField, HiddenField, SelectField, StringField, \
     SubmitField, TextAreaField
 from wtforms.validators import Optional
-from app import db
+from app import db, gemini
 from app.api.bookmarks import MAX_POST_ID
-from app.api.translation import ensure_readable, translate_for
+from app.api.translation import translate_for
 from app.creator import gating
 from app.feed.visibility import feed_filter
 from app.main import bp
@@ -29,8 +29,8 @@ from app.models import Post
 from app.moderation import utcnow
 from app.post_view import post_view
 from app.posts_ext import PostExtError
-from app.posts_ext.edits import EDIT_WINDOW, admin_set_warning, edit_post, \
-    naive_utc, post_history
+from app.posts_ext.edits import EDIT_WINDOW, KEEP_WARNING, admin_set_warning, \
+    edit_post, naive_utc, post_history
 from app.posts_ext.translation import SUPPORTED_LANGUAGES
 from app.posts_ext.warnings import set_content_warning
 
@@ -122,10 +122,11 @@ def translate_target(post, viewer):
     """The language to offer to translate `post` into for `viewer`, or None
     when there is nothing to offer: a visitor, the viewer's own post, a hidden
     one, a subscriber-only one the viewer cannot read, a post whose language
-    is not known or is already the target."""
+    is not known or is already the target, or no Gemini key to translate
+    with (every click would be spent on a 503)."""
     if not getattr(viewer, 'is_authenticated', False) \
             or post.user_id == viewer.id or post.hidden or not post.language \
-            or gating.locked_for(post, viewer):
+            or gating.locked_for(post, viewer) or not gemini.gemini_enabled():
         return None
     target = target_language(viewer)
     return None if post.language == target else target
@@ -138,6 +139,8 @@ def edit_refusal(post):
         return _('This post can no longer be edited.')
     if post.article_id is not None:
         return _('Edit the article instead.')
+    if post.sponsor_offer_id is not None:
+        return _('A sponsored post cannot be edited.')
     if utcnow() > naive_utc(post.timestamp) + EDIT_WINDOW:
         return _('A post can only be edited within 30 minutes.')
     return None
@@ -203,8 +206,12 @@ def translate_post_text(post_id):
 @login_required
 def reveal_post(post_id):
     """The text and GIF of a post a card left out because of its content
-    warning, and the event card and tag links that go under them."""
+    warning, and the event card and tag links that go under them. A
+    subscriber-only post the viewer cannot read is a 404 here: the card shows
+    nothing of it, so there is nothing to reveal."""
     post = visible_post_or_404(post_id)
+    if gating.locked_for(post, current_user._get_current_object()):
+        abort(404)
     shown = post_view(post, current_user)
     event = render_template('events/_event_card.html', post=post)
     tags = render_template('post/body/_tags.html', post=post, shown=shown)
@@ -259,16 +266,16 @@ def warning_locked(post):
 def warning_to_save(post, form):
     """The content warning to hand edit_post, decided here from the post as it
     stands now, not from what the form claims. A warning an admin put there is
-    never the author's to change from this page: None, which edit_post leaves
-    alone, whatever the form holds (a forged request included, and a blank
-    field on a form opened before the admin added it). For a warning the
+    never the author's to change from this page: KEEP_WARNING, which edit_post
+    leaves alone, whatever the form holds (a forged request included, and a
+    blank field on a form opened before the admin added it). For a warning the
     author wrote, or none, a field that still holds the warning the form was
     rendered with (`shown_warning`) is not an edit: the warning as it stands,
     which edit_post does not check again, or None when there is none. A
     changed field is an explicit edit, a blank one removing the warning, and
     so is a form with no `shown_warning` to compare with."""
     if warning_locked(post):
-        return None
+        return KEEP_WARNING
     submitted = form.content_warning.data
     if 'shown_warning' not in request.form \
             or form.shown_warning.data != submitted:
@@ -323,11 +330,12 @@ def post_history_page(post_id):
     warning, or had one in any version, no version shows its text until the
     viewer turned the warnings off or followed the link to show them: the
     page is not a way around the card's gate, and a version stored before a
-    warning was added is the text the warning hides."""
+    warning was added is the text the warning hides. A subscriber-only post
+    the viewer cannot read has no history to show: a 404, as post_history
+    answers."""
     post = visible_post_or_404(post_id)
     try:
-        ensure_readable(current_user._get_current_object(), post)
-        versions = post_history(post)
+        versions = post_history(post, current_user._get_current_object())
     except PostExtError as error:
         abort(error.status)
     show_all = request.args.get('show') == '1' \
