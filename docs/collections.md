@@ -43,7 +43,7 @@ The list pages (`GET /api/collections`, `GET /api/collections/following`) run a 
 
 ## Reports
 
-`content_report` rows (`target_type` `'collection'`) are the reports card's (L3, M0N-141). `delete_collection` does not touch them: the table has no foreign key to the collection, and what a report of a deleted collection becomes (closed as moot, kept as a record, dropped from the moderation queue) is the card's decision, as is the `status` it gets. So after a delete the queue can hold an open report whose target no longer exists. The reports card has to answer for a missing collection when it lists or decides a report, and may close such reports itself; the test `test_deleting_leaves_the_reports_for_the_reports_card` pins the current behaviour. `docs/lists.md` is the lists card's file and is not on main yet, so this section is the note for L3.
+`content_report` rows (`target_type` `'collection'`) are the reports card's (L3, M0N-141), described in `docs/list-reports.md`. `delete_collection` does not touch them: the table has no foreign key to the collection. A report of a deleted collection is moot, and the reports card closes it as `dismissed` with no moderator the next time a moderator opens the queue, a collection under review or a decision (`app.lists.reports.close_orphans`); the queue never lists one. The test `test_deleting_leaves_the_reports_for_the_reports_card` pins that deleting itself leaves the row alone.
 
 ## API
 
@@ -60,4 +60,4 @@ The list pages (`GET /api/collections`, `GET /api/collections/following`) run a 
 | `POST`, `DELETE /api/collections/<id>/follow` | follow and unfollow, answering `{following, follower_count}` |
 | `GET /api/collections/<id>/export` | the CSV, as an attachment (owner only) |
 
-`/api/collections/<id>/report` belongs to the reports card.
+`POST /api/collections/<id>/report` is described in `docs/list-reports.md`.

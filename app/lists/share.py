@@ -4,6 +4,7 @@ Every function that writes commits once and raises ListError. A list is
 followed only while it is public: made private it is a 404 to its followers
 at once, and they keep their follow, so it comes back when it is public again.
 The same goes for the lists of an owner who is in a block with the follower.
+Dropping a follow never needs the list to be shown, see get_list_to_unfollow.
 """
 from dataclasses import dataclass
 from flask_babel import lazy_gettext as _l
@@ -12,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from app import db
 from app.lists import ListError
 from app.lists.lists import (
-    blocked_with, follower_count, get_list_by_slug, is_followed_by,
-    member_count, owner_not_blocked, stage_list)
+    blocked_with, find_list, follower_count, get_list, get_list_by_slug,
+    is_followed_by, member_count, owner_not_blocked, stage_list)
 from app.models import ListFollow, ListMember, User, UserList
 from app.moderation import utcnow
 
@@ -64,8 +65,19 @@ def follow_list(user, user_list):
     return True
 
 
+def get_list_to_unfollow(list_id, user):
+    """The list with this id as `user` may see it, else a 404; a list that
+    `user` follows comes back however it is shown (private now, removed or in
+    a block with its owner), so a follow can always be dropped. Without a
+    follow the answer is the same 404 as for any list `user` may not see."""
+    user_list = find_list(list_id)
+    if user_list is not None and is_followed_by(user_list, user):
+        return user_list
+    return get_list(list_id, user)
+
+
 def unfollow_list(user, user_list):
-    """Stop following a list `user` can see. True when a follow was removed."""
+    """Stop following a list. True when a follow was removed."""
     removed = db.session.execute(sa.delete(ListFollow).where(
         ListFollow.user_id == user.id,
         ListFollow.list_id == user_list.id)).rowcount

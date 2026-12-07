@@ -295,8 +295,9 @@ def apply_price(tier, cents):
 
 
 def delete_tier(creator, tier_id):
-    """Delete a tier. One that has had a subscriber, or that a post is
-    limited to, is a 409: the rows that point at it must not go with it."""
+    """Delete a tier. One that has had a subscriber, that a subscriber is
+    moving down to at their next renewal, or that a post is limited to, is a
+    409: the rows that point at it must not go with it."""
     require_creator(creator)
     tier = get_tier(creator, tier_id, lock=True)
     subscribed = db.session.scalar(sa.select(Subscription.id).where(
@@ -305,6 +306,12 @@ def delete_tier(creator, tier_id):
         Post.required_tier_id == tier.id).limit(1))
     if subscribed is not None or limited is not None:
         raise tier_in_use()
+    pending = db.session.scalar(sa.select(Subscription.id).where(
+        Subscription.pending_tier_id == tier.id).limit(1))
+    if pending is not None:
+        raise CreatorError(409, _l(
+            'A tier that a subscriber is moving to at their next renewal '
+            'cannot be deleted.'))
     try:
         db.session.delete(tier)
         db.session.commit()
