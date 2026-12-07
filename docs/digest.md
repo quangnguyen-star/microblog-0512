@@ -54,15 +54,40 @@ Gemini can take a minute, and the session is committed around the call, so the d
 
 ## Links and tracking
 
-Links in the email go through `/d/<token>/<n>` (n from 1 to 5 for the posts, 6 for the For you page); the pixel is `/d/<token>/open.gif` and unsubscribing `/d/<token>/unsubscribe`. Tokens come from `secrets.token_urlsafe`, absolute links from `PUBLIC_BASE_URL`. The first open is recorded once, every click is recorded and counts for the figures only in the first 30 days, an expired link still redirects and unsubscribing always works. An unknown token or link is a 404. The services are `record_open`, `record_click` and `unsubscribe` in `app/digest/tracking.py`, and `week_metrics` in `app/digest/metrics.py`.
+Links in the email go through `/d/<token>/<n>` (n from 1 to 5 for the posts, then one more for the For you page: `len(posts) + 1`, so 4 in a digest of 3 posts and 6 in one of 5); the pixel is `/d/<token>/open.gif` and unsubscribing `/d/<token>/unsubscribe`. Tokens come from `secrets.token_urlsafe`, absolute links from `PUBLIC_BASE_URL`. The first open is recorded once, every click is recorded and counts for the figures only in the first 30 days, an expired link still redirects and unsubscribing always works. An unknown token or link is a 404. The services are `record_open`, `record_click` and `unsubscribe` in `app/digest/tracking.py`, and `week_metrics` in `app/digest/metrics.py`.
 
-## For the web routes (T17)
+## Pages and API (T17)
 
-Mail scanners and link previews fetch every link of a message with a GET, so a GET `/d/<token>/unsubscribe` that unsubscribes would unsubscribe readers who never clicked it. The route must either:
+The routes are in `app/main/digest_routes.py` and `app/api/digest.py`; the settings they save and the figures they show come from `app/digest/preferences.py` and `app/digest/report.py`.
 
-- show a page that confirms by `POST` and call `unsubscribe(token)` only on the POST, or
-- if it keeps a one-click GET, have the mail carry `List-Unsubscribe` (and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`) headers that point at a POST endpoint, and still not unsubscribe on a prefetch.
+| Page | Who | What |
+| --- | --- | --- |
+| `GET /d/<token>/<n>` | anyone with the token | Counts a click on link `n` (1 to 6, see `tracking.record_click`) and redirects to its URL, also after the 30 days that count. An unknown token or `n` is 404, and so is a stored URL that `werkzeug.urls.iri_to_uri` cannot convert (it would fail when the response is sent): nothing is recorded for it. The click is recorded after the response is built. A HEAD, or a GET with `Purpose` or `Sec-Purpose` naming a prefetch, does the same lookup and answers the same status and headers, and writes nothing: mail security scanners send HEADs, and a probe must not count as the reader. |
+| `GET /d/<token>/open.gif` | anyone with the token | A 1x1 GIF, `Cache-Control: no-store`; the first fetch is the open. An unknown token is 404. A HEAD or a prefetch gets the same answer and does not use up the open. |
+| `GET /d/<token>/unsubscribe` | anyone with the token | A page that asks, with an Unsubscribe button. It changes nothing, because mail scanners and link previews prefetch every GET link of a message and a GET that unsubscribed would unsubscribe readers who never clicked. When the reader's digest is already off it says so instead. |
+| `POST /d/<token>/unsubscribe` | anyone with the token | The unsubscribe: the button of the page above sends it. It works whatever the age of the digest, and says so. It has no CSRF token and needs no session: the token is the credential, and a mail client's one-click `List-Unsubscribe-Post` request has neither. |
+| `POST /settings/digest` | signed in | Saves the form of the settings section (below). |
+| `GET /admin/digest?week=2026-W49` | admin (403 for anyone else) | The figures of the week; this week when `week` is left out. A week that is not one is a 400 with this week's figures under the message. |
 
-`List-Unsubscribe` headers are not only a matter of the routes: `send_email` in `app/email.py` has no `headers` parameter, so the digest cannot put them on the message today. The T17 card must either add that parameter (and pass the headers from `send_digest`) or keep the confirmation by `POST` and send no such headers.
+A token that `secrets.token_urlsafe` could not have made (other characters, more than 64) is a 404 without a query. All three `/d/` responses answer the unsubscribe page with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 
-The click and open routes are safe to prefetch: an extra click or an open is only a count.
+Unsubscribing is therefore a confirmation page: the reader opens the link and presses the button, which is a POST. `send_email` has no `headers` parameter, so the mail carries no `List-Unsubscribe` or `List-Unsubscribe-Post` headers and a mail client shows no unsubscribe button of its own (see Known limits). A follow-up that adds the parameter can point them at `POST /d/<token>/unsubscribe`, which already answers a one-click request.
+
+### Settings
+
+`/settings` has a Weekly digest section: a box to turn the digest on, the day of the week (1 Monday to 7 Sunday, ISO) and the time zone, a list of the names pytz calls common and the user's own when it is outside them. A user whose stored time zone is empty or not a name pytz knows sees UTC preselected, the clock the digest job reads it as, so saving only the day does not replace it with the first name of the list. Saving checks all three before it changes any: the day is a whole number from 1 to 7, the time zone a name in `pytz.all_timezones_set` spelled exactly, and nothing is saved when one is wrong. The API takes the same values:
+
+| Request | Answer |
+| --- | --- |
+| `GET /api/me/digest` | `{enabled, day, timezone}`. |
+| `PUT /api/me/digest` | The same object after the change. The body is a JSON object with any of `enabled` (true or false), `day` (an integer 1 to 7) and `timezone`; a key left out stays as it is. A value of another type, or a bad one, is a 400 `{"error": message}` and nothing is saved. A key that is not one of the three is a 400 that names it (a misspelt `timezoen` is not dropped without a word), and so is a body with no key at all. |
+| `GET /api/admin/digest?week=2026-W49` | Admins only (403): the figures below. A malformed week is a 400; a blank one (`week=` or spaces) is this week, as on the page. |
+
+### The admin figures
+
+`week_report(week_key)` is `week_metrics` plus `click_through`, the percentage of sent digests with a counted click, and `positions`: for each post link position 1 to 5, `clicked` (digests with a counted click on it), `clicks` (those clicks) and `click_through` (`clicked` as a percentage of the digests sent, one decimal; null when none were sent), in the order the email listed the posts; and `for_you`, the same three figures for the link to the For you page. That link is found by having no post (`DigestLink.post_id` is NULL) and being the last of its digest, not by its number, which is `len(posts) + 1` and so differs from digest to digest. A post link whose post was deleted also has a NULL `post_id`, and is told apart by not being last. Everything is read from the stored rows: `sent`, `failed` and `skipped` by how each digest ended, `opened` and `clicked` once per digest, `unsubscribes` the digests the reader unsubscribed from, and the `summaries_` figures from `summary_status`.
+
+## Known limits
+
+- Unsubscribing takes two steps. The link in the mail opens a page and the reader presses a button (a POST): a GET never changes anything, because mail scanners and link previews prefetch GET links. A reader who only clicks the link, and does not press the button, stays subscribed.
+- The mail has no `List-Unsubscribe` or `List-Unsubscribe-Post` header, because `send_email` has no `headers` parameter, so a mail client offers no unsubscribe button of its own. Adding the parameter and the headers, pointed at `POST /d/<token>/unsubscribe`, is a follow-up.
