@@ -26,6 +26,7 @@ from app.analytics import AnalyticsError
 from app.creator import CreatorError
 from app.lists import ListError
 from app.payments import PaymentError
+from app.practice import PracticeError
 from app.feed.serialize import post_dicts
 from app.post_view import post_json, post_view
 from app.rooms import RoomError
@@ -982,7 +983,7 @@ class RoleTests(ModelCase):
 class ErrorTests(ModelCase):
     def test_each_part_has_its_own_error_with_a_retry_after(self):
         for error in (RoomError, PaymentError, CreatorError, SponsorError,
-                      AnalyticsError, ListError):
+                      AnalyticsError, ListError, PracticeError):
             self.assertTrue(issubclass(error, RetryableError), error)
             raised = error(429, 'Slow down', retry_after=5)
             self.assertEqual((raised.status, raised.message,

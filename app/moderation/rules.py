@@ -51,6 +51,7 @@ NOTICE_KINDS = (
     'content_warning_added',
     'content_warning_removed',
     'practice_report_ready',
+    'practice_report_failed',
     'room_started',
     'room_cancelled',
     'room_invite',
