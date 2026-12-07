@@ -20,6 +20,7 @@ from wtforms.validators import Optional
 from app import db
 from app.api.bookmarks import MAX_POST_ID
 from app.api.translation import ensure_readable, translate_for
+from app.creator import gating
 from app.feed.visibility import feed_filter
 from app.main import bp
 from app.main.forms import EmptyForm, normalize_newlines, strip_whitespace
@@ -124,7 +125,7 @@ def translate_target(post, viewer):
     is not known or is already the target."""
     if not getattr(viewer, 'is_authenticated', False) \
             or post.user_id == viewer.id or post.hidden or not post.language \
-            or post_view(post, viewer).locked:
+            or gating.locked_for(post, viewer):
         return None
     target = target_language(viewer)
     return None if post.language == target else target
@@ -256,21 +257,22 @@ def warning_locked(post):
 
 
 def warning_to_save(post, form):
-    """The content warning to hand edit_post. A field the author did not
-    touch (it still holds the warning the form was rendered with) is not an
-    edit: None when the post has no warning or an admin put it there, which
-    edit_post then leaves alone, and the warning as it stands for one the
-    author wrote, since None would remove that. This holds when the warning
-    changed after the form was rendered, so a blank field cannot remove a
-    warning an admin added meanwhile. A changed field is an explicit edit, a
-    blank one removing the warning, and so is a form with no
-    `shown_warning` to compare with."""
+    """The content warning to hand edit_post, decided here from the post as it
+    stands now, not from what the form claims. A warning an admin put there is
+    never the author's to change from this page: None, which edit_post leaves
+    alone, whatever the form holds (a forged request included, and a blank
+    field on a form opened before the admin added it). For a warning the
+    author wrote, or none, a field that still holds the warning the form was
+    rendered with (`shown_warning`) is not an edit: the warning as it stands,
+    which edit_post does not check again, or None when there is none. A
+    changed field is an explicit edit, a blank one removing the warning, and
+    so is a form with no `shown_warning` to compare with."""
+    if warning_locked(post):
+        return None
     submitted = form.content_warning.data
     if 'shown_warning' not in request.form \
             or form.shown_warning.data != submitted:
         return submitted
-    if post.content_warning is None or admin_set_warning(post):
-        return None
     return post.content_warning
 
 
@@ -343,7 +345,8 @@ def save_language_settings():
     form = LanguageSettingsForm()
     if form.validate_on_submit():
         if 'language' in request.form:
-            current_user.preferred_language = form.language.data or None
+            current_user.preferred_language = \
+                (form.language.data or '').strip() or None
         current_user.show_cw_always = form.show_cw_always.data
         db.session.commit()
         flash(_('Your settings are saved.'))

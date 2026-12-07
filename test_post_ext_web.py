@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from datetime import timedelta
 from html import unescape
+import os
 import re
 import unittest
 from unittest import mock
@@ -166,8 +167,8 @@ class ContentWarningGateTests(PostExtCase):
             self.assertNotIn(SECRET, html, url)
             self.assertNotIn(GIF, html, url)
             self.assertNotIn('data-testid="post-gif-%d"' % self.warned, html)
-            self.assertIn('<span id="post%d" tabindex="-1" aria-live="polite">'
-                          '</span>' % self.warned, html)
+            self.assertIn('<span id="post%d" tabindex="-1"></span>'
+                          % self.warned, html)
             self.assertIn('data-testid="content-warning-%d"' % self.warned,
                           html, url)
             self.assertIn('spoilers', html, url)
@@ -183,9 +184,8 @@ class ContentWarningGateTests(PostExtCase):
         html = self.get_html(self.alice_client, '/explore')
         button = self.tag_of(html, 'show-post-%d' % self.warned)
         self.assertIn('aria-controls="post%d"' % self.warned, button)
-        self.assertIn('aria-describedby="content-warning-text-%d"'
-                      % self.warned, button)
         self.assertIn('aria-label="Show post: spoilers"', button)
+        self.assertNotIn('aria-describedby', button)
         self.assertIn('<span id="content-warning-text-%d" '
                       'data-testid="content-warning-text-%d">spoilers</span>'
                       % (self.warned, self.warned), html)
@@ -198,9 +198,11 @@ class ContentWarningGateTests(PostExtCase):
             'aria-label="Show post: &lt;i&gt;&#34;hi&#34;&lt;/i&gt;"', button)
         self.assertNotIn('<i>"hi"</i>', html)
 
-    def test_the_text_span_is_only_a_live_region_while_it_is_gated(self):
+    def test_the_text_span_is_only_focusable_while_it_is_gated(self):
         html = self.get_html(self.alice_client, '/explore')
-        self.assertIn('<span id="post%d" tabindex="-1"' % self.warned, html)
+        self.assertIn('<span id="post%d" tabindex="-1">' % self.warned, html)
+        span = re.search(r'<span id="post%d"[^>]*>' % self.warned, html)
+        self.assertNotIn('aria-live', span.group(0))
         self.assertIn('<span id="post%d">nothing to hide here</span>'
                       % self.plain, html)
         self.set_user(self.alice, show_cw_always=True)
@@ -463,6 +465,44 @@ class AdminWarningTests(PostExtCase):
                          '/index#post%d' % self.post)
 
 
+class PostExtScriptTests(unittest.TestCase):
+    """static/post_ext.js has no JavaScript runner here, so what it does with
+    the server's answers is read from its source, whitespace folded."""
+
+    def setUp(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            'app', 'static', 'post_ext.js')
+        with open(path, encoding='utf-8') as source:
+            self.source = ' '.join(source.read().split())
+
+    def test_the_servers_own_words_are_shown_for_403_404_and_429_only(self):
+        listed = re.search(r'POST_EXT_SHOWN_STATUSES = \[([^\]]*)\];',
+                           self.source)
+        self.assertEqual(
+            sorted(int(code) for code in listed.group(1).split(',')),
+            [403, 404, 429])
+
+    def test_a_message_is_shown_for_the_reload_flag_or_a_listed_status(self):
+        self.assertIn(
+            "if (data && typeof data.error === 'string' "
+            "&& (data.reload === true "
+            "|| POST_EXT_SHOWN_STATUSES.includes(response.status))) "
+            "{ fail(data.error); return; }", self.source)
+
+    def test_the_message_is_read_from_a_failed_answer_before_it_is_refused(
+            self):
+        self.assertIn('const data = await response.json().catch(() => null);',
+                      self.source)
+        self.assertLess(
+            self.source.index('fail(data.error)'),
+            self.source.index("throw new Error('Translation request failed"))
+
+    def test_any_other_failure_shows_the_generic_label(self):
+        self.assertIn("} catch (failure) { "
+                      "fail(container.dataset.labelUnavailable); }",
+                      self.source)
+
+
 class TranslateWebTests(PostExtCase):
     def setUp(self):
         super().setUp()
@@ -620,6 +660,27 @@ class TranslateWebTests(PostExtCase):
             with mock.patch('app.creator.gating.locked_for',
                             return_value=True):
                 self.assertIsNone(translate_target(post, alice))
+
+    def test_a_locked_post_renders_a_card_with_no_translate_button(self):
+        html = self.get_html(self.alice_client, '/post/%d' % self.foreign)
+        self.assertIn('translate-post-%d' % self.foreign, html)
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            html = self.get_html(self.alice_client,
+                                 '/post/%d' % self.foreign)
+        self.assertIn('Subscribe to see this post', html)
+        self.assertNotIn('hola mundo', html)
+        self.assertNotIn('translate-post-%d' % self.foreign, html)
+        self.assertNotIn('data-post-translate=', html)
+
+    def test_the_button_check_asks_the_gate_without_building_the_card_view(
+            self):
+        with self.app.app_context():
+            post = db.session.get(Post, self.foreign)
+            alice = db.session.get(User, self.alice)
+            with mock.patch('app.main.post_routes.post_view',
+                            side_effect=AssertionError('post_view')) as view:
+                self.assertEqual(translate_target(post, alice), 'en')
+            view.assert_not_called()
 
     def test_a_hidden_post_is_404_even_for_an_admin(self):
         hidden = self.make_post(self.bob, 'taken down', language='es',
@@ -863,6 +924,39 @@ class EditWebTests(PostExtCase):
                                 '/post/%d/history?show=1' % post)
         self.assertIn('a body', history)
 
+    def test_a_forged_form_cannot_change_or_remove_an_admin_set_warning(self):
+        post = self.admin_warned()
+        forged = (
+            ('no shown_warning', {'content_warning': ''}),
+            ('no warning fields', {}),
+            ('shown the admin text, blank field',
+             {'content_warning': '', 'shown_warning': 'spoilers'}),
+            ('shown the admin text, other field',
+             {'content_warning': 'x', 'shown_warning': 'spoilers'}),
+            ('blank, blank', {'content_warning': '', 'shown_warning': ''}),
+            ('other, other', {'content_warning': 'x', 'shown_warning': 'x'}))
+        for name, fields in forged:
+            with self.subTest(name):
+                response = self.submit(self.alice_client, post, fields,
+                                       'a body: ' + name)
+                self.assertEqual(response.status_code, 302)
+                saved = self.get_post(post)
+                self.assertEqual(saved['body'], 'a body: ' + name)
+                self.assertEqual(saved['content_warning'], 'spoilers')
+        self.assertEqual(self.count_audit('content_warning_removed', post), 0)
+        self.assertEqual(self.count_audit('content_warning_added', post), 1)
+
+    def test_a_form_opened_before_the_admin_replaced_the_warning_keeps_theirs(
+            self):
+        post = self.make_post(self.alice, 'a body', content_warning='mild')
+        fields = self.rendered_form(self.alice_client, post)
+        self.root_client.post('/post/%d/warning' % post,
+                              data={'warning': 'graphic'})
+        self.submit(self.alice_client, post,
+                    dict(fields, content_warning='tamed'), 'a new body')
+        self.assertEqual(self.get_post(post)['content_warning'], 'graphic')
+        self.assertEqual(self.count_audit('content_warning_removed', post), 0)
+
     def test_an_untouched_field_keeps_a_warning_an_admin_replaced_meanwhile(
             self):
         post = self.make_post(self.alice, 'a body', content_warning='mild')
@@ -899,6 +993,38 @@ class EditWebTests(PostExtCase):
         self.submit(self.alice_client, mine,
                     dict(fields, content_warning=''), 'a body')
         self.assertIsNone(self.get_post(mine)['content_warning'])
+
+    def test_a_body_only_edit_keeps_a_stored_warning_that_would_not_pass_now(
+            self):
+        for warning in ('two\nlines', 'bell\x07'):
+            with self.subTest(warning=warning):
+                mine = self.make_post(self.alice, 'a body',
+                                      content_warning=warning)
+                fields = self.rendered_form(self.alice_client, mine)
+                response = self.submit(self.alice_client, mine, fields,
+                                       'a new body')
+                self.assertEqual(response.status_code, 302)
+                saved = self.get_post(mine)
+                self.assertEqual(saved['body'], 'a new body')
+                self.assertEqual(saved['content_warning'], warning)
+                self.assertEqual(
+                    self.count_audit('content_warning_removed', mine), 0)
+                self.assertEqual(
+                    self.count_audit('content_warning_added', mine), 0)
+
+    def test_a_warning_with_a_line_break_or_tab_is_400_and_the_form_is_kept(
+            self):
+        for warning in ('two\nlines', 'tab\there'):
+            with self.subTest(warning=warning):
+                response = self.edit(self.alice_client, self.post, 'fine',
+                                     warning)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(
+                    'A content warning cannot contain line breaks or tabs.',
+                    response.get_data(as_text=True))
+                saved = self.get_post(self.post)
+                self.assertEqual(saved['body'], 'first draft')
+                self.assertIsNone(saved['content_warning'])
 
     def test_an_untouched_blank_field_adds_no_warning(self):
         fields = self.rendered_form(self.alice_client, self.post)
@@ -1119,6 +1245,14 @@ class LanguageSettingsTests(PostExtCase):
         self.save(show_cw_always='y')
         self.assertEqual(self.get_user(self.alice), {
             'preferred_language': 'fr', 'show_cw_always': True})
+
+    def test_a_blank_language_is_cleared_not_stored(self):
+        for blank in (' ', '   '):
+            with self.subTest(blank=repr(blank)):
+                self.set_user(self.alice, preferred_language='fr')
+                self.assertEqual(self.save(language=blank).status_code, 302)
+                self.assertIsNone(
+                    self.get_user(self.alice)['preferred_language'])
 
     def test_choosing_the_empty_option_clears_the_language(self):
         self.set_user(self.alice, preferred_language='fr')
@@ -1407,6 +1541,25 @@ class EditApiTests(ApiCase):
         data = self.put('alice', post, body='a body',
                         content_warning='mine').get_json()
         self.assertEqual(data['content_warning'], 'mine')
+
+    def test_a_warning_set_after_clearing_the_admins_is_the_authors(self):
+        post = self.admin_warned()
+        for warning in ('', 'mine'):
+            response = self.put('alice', post, body='a body',
+                                content_warning=warning)
+            self.assertEqual(response.status_code, 200, warning)
+        self.assertEqual(self.count(
+            AuditLog, AuditLog.post_id == post,
+            AuditLog.actor_id == self.alice,
+            AuditLog.action.in_(('content_warning_added',
+                                 'content_warning_removed'))), 2)
+        html = self.get_html(self.alice_client, '/post/%d/edit' % post)
+        field, value = self.input_of(html, 'content_warning')
+        self.assertEqual(value, 'mine')
+        self.assertNotIn('readonly', field)
+        self.assertIsNone(self.tag_of(html, 'edit-content-warning-locked'))
+        data = self.put('alice', post, body='another body').get_json()
+        self.assertIsNone(data['content_warning'])
 
     def test_a_lone_surrogate_is_400_not_a_server_error(self):
         warned = self.make_post(self.alice, 'a body', content_warning='mild')

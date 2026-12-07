@@ -1,4 +1,4 @@
-{% set shown = post_view(post, current_user) %}{% set hidden_by_warning = warning_hides(post, current_user) %}{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}"{% if hidden_by_warning %} tabindex="-1" aria-live="polite"{% endif %}>{% if not hidden_by_warning %}{{ shown.body }}{% endif %}</span>
+{% set shown = post_view(post, current_user) %}{% set hidden_by_warning = warning_hides(post, current_user) %}{% include 'post/body/_warning.html' %}<span id="post{{ post.id }}"{% if hidden_by_warning %} tabindex="-1"{% endif %}>{% if not hidden_by_warning %}{{ shown.body }}{% endif %}</span>
                 {% if shown.gif_url and not hidden_by_warning %}
                 <div class="mt-2">
                     <img src="{{ shown.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">

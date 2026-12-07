@@ -5,7 +5,7 @@
                     <span id="content-warning-text-{{ post.id }}" data-testid="content-warning-text-{{ post.id }}">{{ post.content_warning }}</span>
 {%- if card_hides %}
                     {{ post_ext_script() }}<button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-post-ext="reveal"
-                            aria-controls="post{{ post.id }}" aria-describedby="content-warning-text-{{ post.id }}"
+                            aria-controls="post{{ post.id }}"
                             aria-label="{{ _('Show post: %(warning)s', warning=post.content_warning) }}"
                             data-post="{{ post.id }}" data-url="{{ url_for('main.reveal_post', post_id=post.id) }}"
                             data-label-failed="{{ _('The post could not be shown. Try again.') }}"
