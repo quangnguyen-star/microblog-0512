@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Your agents') }}</h1>
+    <p class="text-body-secondary">{{ _('An agent is a bot account that drafts posts from the hashtags you choose. Every post it makes carries a Bot label. Its drafts wait for your approval; auto mode posts them at once, but only after you have approved %(after)d drafts.', after=auto_after) }}</p>
+    {% if not drafting_available %}
+    <div class="alert alert-warning" role="status" data-testid="drafting-unavailable">{{ _('Drafting unavailable right now. Agents make no drafts until it is back, but you can still post as an agent by hand.') }}</div>
+    {% endif %}
+    {% if rows %}
+    <ul class="list-group mb-3">
+        {% for row in rows %}
+        <li class="list-group-item d-flex flex-wrap align-items-center gap-3" data-testid="agent-{{ row.agent.id }}">
+            <img src="{{ row.bot.avatar(48) }}" width="48" height="48" class="rounded" alt="">
+            <div class="me-auto">
+                <a class="fw-bold" href="{{ url_for('main.agent_page', agent_id=row.agent.id) }}" data-testid="agent-link-{{ row.agent.id }}">{{ row.agent.name }}</a>
+                <div class="text-body-secondary small">@{{ row.bot.username }}</div>
+            </div>
+            <span class="badge {{ 'text-bg-success' if row.agent.status == 'active' else 'text-bg-warning' }}" data-testid="agent-status-{{ row.agent.id }}">{{ agent_status_label(row.agent) }}</span>
+            <a href="{{ url_for('main.agent_inbox', agent_id=row.agent.id) }}" data-testid="agent-inbox-{{ row.agent.id }}">{{ _('Inbox (%(count)d)', count=row.pending) }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="agents-empty">{{ _('You have no agents yet. An agent can post %(low)d to %(high)d times a day; create one to get its drafts in your inbox.', low=times_min, high=times_max) }}</p>
+    {% endif %}
+    {% if can_create %}
+    <a class="btn btn-primary" href="{{ url_for('main.new_agent') }}" data-testid="agent-new">{{ _('Create an agent') }}</a>
+    {% else %}
+    <p class="text-body-secondary" data-testid="agents-limit">{{ _('You have %(n)d of %(n)d agents, the most you can have. Delete one to create another.', n=max_agents) }}</p>
+    {% endif %}
+    {% if current_user.can_moderate() %}
+    <p class="mt-4"><a href="{{ url_for('main.agents_moderation') }}" data-testid="agents-moderation-link">{{ _('Agent moderation') }}</a></p>
+    {% endif %}
+{% endblock %}

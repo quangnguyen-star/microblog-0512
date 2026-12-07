@@ -13,6 +13,16 @@ PracticeError and logs nothing of what a user wrote. Messages use
 lazy_gettext, because service code runs outside a request. The check order
 is 404, 409, then 400.
 
+A room takes its slot of the monthly quota before anything is asked of
+Gemini: `create_room` locks the user, checks the quota and stores a
+placeholder room (status `creating`, which nobody can open and the user's
+pages do not list) in one transaction, and only then makes the plan and the
+first question, which can take over a minute. Two starts of the same person
+at the same moment take turns at that lock, so they cannot both fit. A start
+that fails before the room is usable deletes its placeholder, and the sweep
+deletes one a dead request left behind, so a creation that did not give a
+room never costs one.
+
 A room that was left with an answer nobody replied to (the request that saved
 the answer died before the interviewer asked the next question) is picked up
 by the next `get_room` or `submit_answer` once it has been still for two
@@ -20,15 +30,16 @@ minutes: the next question comes from the bank.
 """
 from datetime import timedelta
 import json
+from flask import current_app
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
-from app import db, gemini
+from app import db, gemini, usage
 from app.models import PracticeReport, PracticeRoom
 from app.moderation import utcnow
 from app.practice import (
-    ABANDONED, COMPLETED, CREATED, IDLE_MINUTES, IN_PROGRESS, LENGTHS,
-    LEVELS, MAX_SKILLS, MIN_SKILLS, OPEN_STATUSES, SKILLS, PracticeError,
-    bank, interview, plan, storable)
+    ABANDONED, COMPLETED, CREATED, CREATING, IDLE_MINUTES, IN_PROGRESS,
+    LENGTHS, LEVELS, MAX_SKILLS, MIN_SKILLS, OPEN_STATUSES, SKILLS,
+    PracticeError, bank, interview, plan, quota, storable)
 from app.practice.budget import Budget
 
 # practice_room.role is a String(64) in the migration that has landed, and a
@@ -37,6 +48,12 @@ from app.practice.budget import Budget
 # the tests, and a change of the column must not move it without notice.
 ROLE_MAX = 64
 MAX_ROOM_ID = 2 ** 63 - 1
+# The rooms a user may open in a day with Gemini (checked only when there is a
+# key, and counted when the start is made, whether or not it ends in a room).
+# A start makes up to three calls, so this is at most 30 calls a user a day,
+# whatever the monthly quota or the idle rooms that do not count.
+USAGE_SCOPE = 'practice_open'
+OPENINGS_PER_DAY = 10
 
 
 def country_languages(user):
@@ -127,7 +144,7 @@ def find_room(user, room_id):
             or not 0 < room_id <= MAX_ROOM_ID):
         raise not_found()
     room = db.session.get(PracticeRoom, room_id)
-    if room is None or room.user_id != user.id:
+    if room is None or room.user_id != user.id or room.status == CREATING:
         raise not_found()
     return room
 
@@ -194,6 +211,71 @@ def complete(room_id, now):
     return True
 
 
+def hold_slot(user_id, role, level, skills, language, length, now):
+    """Take a room of the month for `user_id`: lock the user, check the quota
+    and store a placeholder room (status `creating`) in one transaction, and
+    return the placeholder's id. The placeholder counts toward the quota from
+    here on, so no other start can take the same slot. Raises PracticeError
+    429 when the month has no room left."""
+    try:
+        quota.lock_quota(user_id, now)
+        room = PracticeRoom(
+            user_id=user_id, role=role, level=level,
+            skills_json=json.dumps(skills), language=language,
+            length=str(length), status=CREATING, source='bank',
+            created_at=now, last_activity_at=now)
+        db.session.add(room)
+        db.session.flush()
+        room_id = room.id
+        db.session.commit()
+    except BaseException:
+        db.session.rollback()
+        raise
+    return room_id
+
+
+def release_slot(room_id):
+    """Give back the slot of a room whose creation failed by deleting its
+    placeholder. When even that fails, the placeholder stops counting after
+    30 minutes without activity and the sweep deletes it."""
+    try:
+        db.session.rollback()
+        db.session.execute(
+            sa.delete(PracticeRoom)
+            .where(PracticeRoom.id == room_id,
+                   PracticeRoom.status == CREATING)
+            .execution_options(synchronize_session=False))
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.warning(
+            'Practice room %d did not give its slot back: %s',
+            room_id, type(exc).__name__)
+
+
+def open_held_room(room_id, items, plan_version, first, ai):
+    """Make the placeholder `room_id` the room it was held for: its plan and
+    its first turn `first`, status created. One conditional UPDATE moves it,
+    so a placeholder that is gone (the sweep took it) is a 409 and nothing
+    is stored. Returns the room."""
+    moved = db.session.execute(
+        sa.update(PracticeRoom)
+        .where(PracticeRoom.id == room_id, PracticeRoom.status == CREATING)
+        .values(status=CREATED, plan_json=json.dumps(items),
+                plan_version=plan_version, prompt_version=plan.PROMPT_VERSION,
+                source='ai' if ai else 'bank',
+                last_activity_at=first.asked_at)
+        .execution_options(synchronize_session=False)).rowcount
+    if moved != 1:
+        db.session.rollback()
+        raise PracticeError(409, _l(
+            'This room could not be opened. Start a new one.'))
+    first.room_id = room_id
+    db.session.add(first)
+    db.session.commit()
+    return db.session.get(PracticeRoom, room_id)
+
+
 def create_room(user, role, level, skills, language, length, budget=None):
     """Open a room for `user` and ask its first question. Returns the room,
     in the state created.
@@ -206,19 +288,24 @@ def create_room(user, role, level, skills, language, length, budget=None):
     plan is made by Gemini when the key is set, else from the built-in plan,
     and the question is phrased by Gemini or comes from the bank.
 
+    The slot of the monthly quota is taken first, atomically (see the module
+    note), and given back when the room cannot be made. With a key, a start
+    also takes one of OPENINGS_PER_DAY a day, and is refused with a 429 when
+    they are spent: no key, no count.
+
     Gemini is called up to three times (the plan, the one repair of it, the
-    first question) and each call can take a minute, so a page that calls
-    this shows a working state. `budget`, a Budget, is the time they have
+    first question) and each call can take a minute, so a page that calls this
+    shows a working state. `budget`, a Budget, is the time they have
     together (75 seconds when it is not given): a repair or a question that
     has no time left is not asked for, and the built-in plan or the bank
     takes its place. No database connection is held while Gemini is called.
-    Nothing is saved until all of it is done. The source of the room is `ai`
-    unless it has no key or no Gemini call gave it anything (the built-in
-    plan and a bank question), in which case it is `bank` and never calls
-    Gemini again.
+    The source of the room is `ai` unless it has no key or no Gemini call
+    gave it anything (the built-in plan and a bank question), in which case
+    it is `bank` and never calls Gemini again.
 
-    Raises PracticeError 400 for any field that is not valid. The monthly
-    quota is checked by the caller, before this."""
+    Raises PracticeError 400 for any field that is not valid, 429 when the
+    month or the day has no room left (retry_after is the seconds until it
+    starts again)."""
     budget = Budget() if budget is None else budget
     role = clean_role(role)
     level = clean_level(level)
@@ -232,25 +319,24 @@ def create_room(user, role, level, skills, language, length, budget=None):
     user_id = user.id
     use_ai = gemini.gemini_enabled()
     now = utcnow()
-    items, plan_version = plan.make_plan(
-        user_id, role, level, skills, length, use_ai, budget)
-    first, phrased = interview.first_question(
-        interview.Facts(None, user_id, role, level, language, use_ai),
-        items, budget)
-    ai = use_ai and (plan_version == plan.PLAN_VERSION or phrased)
-    room = PracticeRoom(
-        user_id=user_id, role=role, level=level,
-        skills_json=json.dumps(skills), language=language,
-        length=str(length), status=CREATED, plan_json=json.dumps(items),
-        plan_version=plan_version, prompt_version=plan.PROMPT_VERSION,
-        source='ai' if ai else 'bank', created_at=now,
-        last_activity_at=first.asked_at)
-    db.session.add(room)
-    db.session.flush()
-    first.room_id = room.id
-    db.session.add(first)
-    db.session.commit()
-    return room
+    room_id = hold_slot(user_id, role, level, skills, language, length, now)
+    try:
+        if use_ai and not usage.reserve(
+                USAGE_SCOPE, user_id, OPENINGS_PER_DAY, 'day'):
+            raise PracticeError(429, _l(
+                'You have started %(max)d practice rooms with AI today. '
+                'Try again tomorrow.', max=OPENINGS_PER_DAY),
+                retry_after=quota.day_retry_after(now))
+        items, plan_version = plan.make_plan(
+            user_id, role, level, skills, length, use_ai, budget)
+        first, phrased = interview.first_question(
+            interview.Facts(None, user_id, role, level, language, use_ai),
+            items, budget)
+        ai = use_ai and (plan_version == plan.PLAN_VERSION or phrased)
+        return open_held_room(room_id, items, plan_version, first, ai)
+    except BaseException:
+        release_slot(room_id)
+        raise
 
 
 def recover_stranded(room, now):
@@ -361,8 +447,9 @@ def finish_room(user, room_id):
 
 
 def sweep_idle(now=None):
-    """Abandon every open room with no activity for 30 minutes: the idle
-    half of the practice job. Returns {'abandoned': how many}."""
+    """Abandon every open room with no activity for 30 minutes, and delete
+    the placeholder of a start that died without giving its slot back: the
+    idle half of the practice job. Returns {'abandoned': how many}."""
     cutoff = (now or utcnow()) - timedelta(minutes=IDLE_MINUTES)
     abandoned = db.session.execute(
         sa.update(PracticeRoom)
@@ -370,5 +457,10 @@ def sweep_idle(now=None):
                PracticeRoom.last_activity_at <= cutoff)
         .values(status=ABANDONED)
         .execution_options(synchronize_session=False)).rowcount
+    db.session.execute(
+        sa.delete(PracticeRoom)
+        .where(PracticeRoom.status == CREATING,
+               PracticeRoom.last_activity_at <= cutoff)
+        .execution_options(synchronize_session=False))
     db.session.commit()
     return {'abandoned': abandoned}
