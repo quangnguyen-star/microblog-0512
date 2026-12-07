@@ -2012,9 +2012,10 @@ class AudioRoomToken(db.Model):
 
 
 class AudioRoomRecap(db.Model):
-    # status is pending, ready, unavailable (no Gemini key) or failed. post_id
-    # is the recap post the host chose to publish, if any. topics_json is a
-    # list of topic texts that stays when the summary is dropped.
+    # status is pending, ready, unavailable (no Gemini key, too little chat or
+    # the day's quota spent) or failed. post_id is the recap post the host
+    # chose to publish, if any. topics_json is a list of topic texts that
+    # stays when the summary is dropped.
     __table_args__ = (
         sa.UniqueConstraint('room_id', name='uq_audio_room_recap_room_id'),
         sa.Index('ix_audio_room_recap_post_id', 'post_id'),
