@@ -64,7 +64,7 @@
     <ul class="list-group">
         {% for term in mutes.words %}
         <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-word-{{ term.id }}">
-            <span class="text-break">{{ _('Word') }}: {{ term.value }}</span>
+            <span class="text-break">{{ _('Word: %(word)s', word=term.value) }}</span>
             <form method="post" action="{{ url_for('main.settings_unmute') }}">
                 {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
                 <input type="hidden" name="kind" value="word">
@@ -75,7 +75,7 @@
         {% endfor %}
         {% for term in mutes.tags %}
         <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-tag-{{ term.id }}">
-            <span class="text-break">{{ _('Tag') }}: #{{ term.value }}</span>
+            <span class="text-break">{{ _('Tag: #%(name)s', name=term.value) }}</span>
             <form method="post" action="{{ url_for('main.settings_unmute') }}">
                 {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
                 <input type="hidden" name="kind" value="tag">
@@ -86,7 +86,8 @@
         {% endfor %}
         {% for person in mutes.users %}
         <li class="list-group-item d-flex justify-content-between align-items-center gap-2" data-testid="muted-user-{{ person.id }}">
-            <span class="text-break">{{ _('Person') }}: <a href="{{ url_for('main.user', username=person.username) }}">{{ person.username }}</a></span>
+            {% set person_link %}<a href="{{ url_for('main.user', username=person.username) }}">{{ person.username }}</a>{% endset %}
+            <span class="text-break">{{ _('Person: %(person)s', person=person_link) }}</span>
             <form method="post" action="{{ url_for('main.settings_unmute') }}">
                 {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
                 <input type="hidden" name="kind" value="user">

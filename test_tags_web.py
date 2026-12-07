@@ -1,12 +1,18 @@
 #!/usr/bin/env python
 from datetime import datetime
+import json
+import os
 import re
+import shutil
+import subprocess
 import unittest
 from unittest import mock
 import sqlalchemy as sa
 from app import create_app, db
 from app.feed.linkify import linkify_tags, tag_mentions
+from app.feed import summary as feed_summary
 from app.feed.mutes import add_mute, mute_user
+from app.feed.serialize import post_dicts
 from app.feed.summary import Summary
 from app.feed.tags import follow_tag
 from app.feed.timelines import home_query
@@ -28,6 +34,67 @@ class TestConfig(Config):
 
 class CsrfConfig(TestConfig):
     WTF_CSRF_ENABLED = True
+
+
+HOSTILE = '<b>x</b>'
+ESCAPED_HOSTILE = '&lt;b&gt;x&lt;/b&gt;'
+
+# Runs static/tag_summary.js against a stand-in page and a stand-in fetch, and
+# prints what the box looked like before the answer and after it.
+SUMMARY_SCRIPT_HARNESS = r'''
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const element = (fields) => Object.assign(
+  {hidden: false, textContent: '', dataset: {}}, fields);
+const root = element({hidden: true, dataset: {
+  endpoint: '/tag/python/summary', unavailable: 'Summary unavailable right now'
+}});
+const text = element({textContent: 'Thinking...'});
+const time = element({hidden: true});
+const elements = {
+  'tag-summary': root, 'tag-summary-text': text, 'tag-summary-time': time,
+  'tag-summary-stamp': element()
+};
+let ready;
+const page = {
+  getElementById: (id) => elements[id] || null,
+  addEventListener: (name, callback) => { ready = callback; }
+};
+const timers = [];
+const fakeSetTimeout = (callback, delay) => {
+  timers.push({callback, delay, cleared: false});
+  return timers.length;
+};
+const fakeClearTimeout = (id) => { timers[id - 1].cleared = true; };
+const fakeFetch = (url, options) => new Promise((resolve, reject) => {
+  if (input.fetch === 'never') {
+    options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  } else if (input.fetch === 'network') {
+    reject(new TypeError('network down'));
+  } else {
+    resolve({ok: input.status === 200, status: input.status,
+             json: async () => input.body});
+  }
+});
+const snapshot = () => ({hidden: root.hidden, text: text.textContent});
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+(async () => {
+  const run = new Function('document', 'fetch', 'setTimeout', 'clearTimeout',
+                           'AbortController', fs.readFileSync(input.path, 'utf8'));
+  run(page, fakeFetch, fakeSetTimeout, fakeClearTimeout, AbortController);
+  ready();
+  const waiting = snapshot();
+  await flush();
+  if (input.fetch === 'never') {
+    timers[0].callback();
+    await flush();
+  }
+  console.log(JSON.stringify({
+    waiting, after: snapshot(), delay: timers[0].delay,
+    cleared: timers[0].cleared
+  }));
+})();
+'''
 
 
 class TagCase(unittest.TestCase):
@@ -273,6 +340,65 @@ class TagPageTests(WebCase):
         self.assertIn('data-testid="tag-unmute"', html)
         self.assertNotIn('learning', html)
 
+    def test_a_tag_nobody_used_says_so_when_the_viewer_muted_nothing(self):
+        html = self.get_html('/tag/nobody')
+        self.assertIn('No posts use #nobody yet.', html)
+        self.assertNotIn('data-testid="tag-mute-settings"', html)
+
+    def test_a_muted_word_that_hides_every_post_does_not_say_nobody_used_it(
+            self):
+        self.mute_word(self.alice, 'learning')
+        html = self.get_html('/tag/python')
+        self.assertIn('data-testid="tag-empty"', html)
+        self.assertIn('No posts to show', html)
+        self.assertNotIn('No posts use', html)
+        self.assertNotIn('data-testid="tag-muted-note"', html)
+        self.assertIn('href="/settings" data-testid="tag-mute-settings"',
+                      html)
+        html = self.get_html('/tag/python', self.root_client)
+        self.assertNotIn('data-testid="tag-empty"', html)
+        self.assertIn('learning', html)
+
+    def test_a_muted_author_that_hides_every_post_links_to_the_settings(self):
+        self.mute_person(self.alice, self.bob)
+        html = self.get_html('/tag/python')
+        self.assertIn('No posts to show', html)
+        self.assertIn('data-testid="tag-mute-settings"', html)
+
+    def test_a_viewer_with_mutes_still_reads_the_posts_that_remain(self):
+        self.mute_word(self.alice, 'nothing')
+        html = self.get_html('/tag/python')
+        self.assertIn('learning', html)
+        self.assertNotIn('data-testid="tag-empty"', html)
+
+    def test_a_subscriber_only_post_is_left_out_of_the_listing(self):
+        open_post = self.make_post(self.bob, 'open post #python')
+        locked_post = self.make_post(self.bob, 'locked post #python')
+        with mock.patch('app.creator.gating.locked_for',
+                        side_effect=lambda post, viewer:
+                        post.id == locked_post):
+            html = self.get_html('/tag/python')
+        self.assertIn('id="post%d"' % open_post, html)
+        self.assertNotIn('id="post%d"' % locked_post, html)
+        self.assertNotIn('locked post', html)
+        self.assertNotIn('Subscribe to see this post', html)
+
+    def test_a_page_of_locked_posts_is_neutral_and_not_about_mutes(self):
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            html = self.get_html('/tag/python')
+        self.assertNotIn('learning', html)
+        self.assertNotIn('Subscribe to see this post', html)
+        self.assertIn('No posts to show', html)
+        self.assertNotIn('No posts use', html)
+        self.assertNotIn('data-testid="tag-mute-settings"', html)
+
+    def test_an_unlocked_post_is_listed_as_before(self):
+        with mock.patch('app.creator.gating.locked_for',
+                        return_value=False) as locked_for:
+            html = self.get_html('/tag/python')
+        self.assertIn('learning', html)
+        self.assertTrue(locked_for.called)
+
 
 class TagSummaryTests(WebCase):
     def setUp(self):
@@ -290,6 +416,11 @@ class TagSummaryTests(WebCase):
         self.assertIn('data-unavailable="Summary unavailable right now"', html)
         self.assertIn('tag_summary.js', html)
         self.assertIn('learning', html)
+
+    def test_the_box_is_hidden_until_the_script_runs(self):
+        html = self.get_html('/tag/python')
+        box = re.search(r'<section[^>]*id="tag-summary"[^>]*>', html, re.S)
+        self.assertRegex(box.group(0), r'\shidden[\s>]')
 
     def test_the_summary_comes_with_the_time_it_was_made(self):
         made = Summary('People are learning Python.',
@@ -326,12 +457,93 @@ class TagSummaryTests(WebCase):
         self.assertEqual(response.get_json(),
                          {'text': None, 'generated_at': None})
 
-    def test_the_script_gives_up_after_seventy_seconds(self):
-        path = self.app.static_folder + '/tag_summary.js'
-        with open(path) as handle:
-            source = handle.read()
-        self.assertIn('TAG_SUMMARY_ABORT_MS = 70000', source)
-        self.assertIn('dataset.unavailable', source)
+    def test_a_user_gets_twenty_summary_requests_an_hour(self):
+        with mock.patch('app.main.tag_routes.get_summary',
+                        return_value=None) as get:
+            for _ in range(20):
+                response = self.alice_client.get('/tag/python/summary')
+                self.assertEqual(response.get_json(),
+                                 {'text': None, 'generated_at': None})
+            response = self.alice_client.get('/tag/python/summary')
+            refused = response.get_json()
+            other_tag = self.alice_client.get('/tag/cats/summary')
+            another_user = self.bob_client.get('/tag/python/summary')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(refused), {'text', 'retry_after'})
+        self.assertIsNone(refused['text'])
+        self.assertTrue(1 <= refused['retry_after'] <= 3600)
+        self.assertIsNone(other_tag.get_json()['text'])
+        self.assertIn('retry_after', other_tag.get_json())
+        self.assertEqual(another_user.get_json(),
+                         {'text': None, 'generated_at': None})
+        self.assertEqual(get.call_count, 21)
+
+    def test_a_name_that_cannot_be_a_tag_does_not_spend_a_request(self):
+        for _ in range(25):
+            self.assertEqual(
+                self.alice_client.get('/tag/a/summary').status_code, 404)
+        made = Summary('People are learning Python.',
+                       datetime(2026, 12, 6, 10, 30, 15))
+        with mock.patch('app.main.tag_routes.get_summary',
+                        return_value=made):
+            data = self.alice_client.get('/tag/python/summary').get_json()
+        self.assertEqual(data['text'], 'People are learning Python.')
+
+    def test_a_refused_request_does_not_reach_the_summary(self):
+        with mock.patch('app.main.tag_routes.SUMMARY_PER_HOUR', 1), \
+                mock.patch('app.main.tag_routes.get_summary',
+                           return_value=None) as get:
+            self.alice_client.get('/tag/python/summary')
+            self.alice_client.get('/tag/python/summary')
+        self.assertEqual(get.call_count, 1)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+class SummaryScriptTests(TagCase):
+    def run_script(self, **case):
+        case['path'] = os.path.join(self.app.static_folder, 'tag_summary.js')
+        done = subprocess.run(
+            ['node', '-e', SUMMARY_SCRIPT_HARNESS], input=json.dumps(case),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def answer(self, body, status=200):
+        return self.run_script(fetch='answer', status=status, body=body)
+
+    def test_the_box_shows_thinking_while_it_waits(self):
+        result = self.answer({'text': 'x', 'generated_at': None})
+        self.assertEqual(result['waiting'],
+                         {'hidden': False, 'text': 'Thinking...'})
+
+    def test_a_summary_is_shown(self):
+        result = self.answer({'text': 'People are learning Python.',
+                              'generated_at': '2026-12-06T10:30:15Z'})
+        self.assertEqual(result['after'], {
+            'hidden': False, 'text': 'People are learning Python.'})
+        self.assertTrue(result['cleared'])
+
+    def test_no_summary_hides_the_whole_box(self):
+        for body in ({'text': None, 'generated_at': None},
+                     {'text': None, 'retry_after': 120}):
+            result = self.answer(body)
+            self.assertTrue(result['after']['hidden'], body)
+            self.assertTrue(result['cleared'], body)
+
+    def test_a_failed_request_says_so_in_the_box(self):
+        unavailable = {'hidden': False,
+                       'text': 'Summary unavailable right now'}
+        self.assertEqual(self.answer({}, status=500)['after'], unavailable)
+        self.assertEqual(self.answer({'text': 5})['after'], unavailable)
+        self.assertEqual(self.run_script(fetch='network')['after'],
+                         unavailable)
+
+    def test_the_script_waits_longer_than_the_server_does(self):
+        result = self.run_script(fetch='never')
+        self.assertEqual(result['waiting']['text'], 'Thinking...')
+        self.assertGreater(result['delay'], feed_summary.WAIT_TIMEOUT * 1000)
+        self.assertEqual(result['after'], {
+            'hidden': False, 'text': 'Summary unavailable right now'})
 
 
 class FollowAndMuteControlTests(WebCase):
@@ -476,6 +688,15 @@ class SettingsTests(WebCase):
         self.assertIn('data-testid="muted-user-%d"' % self.bob, html)
         self.assertIn('You muted 2 of 100 words and tags.', html)
 
+    def test_each_muted_thing_reads_as_one_phrase(self):
+        self.mute_word(self.alice, 'spoiler')
+        self.mute_tag(self.alice, 'cats')
+        self.mute_person(self.alice, self.bob)
+        html = self.get_html('/settings')
+        self.assertIn('Word: spoiler</span>', html)
+        self.assertIn('Tag: #cats</span>', html)
+        self.assertIn('Person: <a href="/user/bob">bob</a></span>', html)
+
     def test_unmuting_each_of_them(self):
         self.mute_word(self.alice, 'spoiler')
         self.mute_tag(self.alice, 'cats')
@@ -556,6 +777,13 @@ class ProfileMuteTests(WebCase):
         self.assertIn('data-testid="mute-user"',
                       self.get_html('/user/bob'))
 
+    def test_the_buttons_are_named_after_the_user(self):
+        self.assertIn('aria-label="Mute bob"', self.get_html('/user/bob'))
+        self.mute_person(self.alice, self.bob)
+        html = self.get_html('/user/bob')
+        self.assertIn('aria-label="Unmute bob"', html)
+        self.assertNotIn('aria-label="Mute bob"', html)
+
     def test_your_own_profile_does_not(self):
         html = self.get_html('/user/alice')
         self.assertNotIn('data-testid="mute-user"', html)
@@ -623,11 +851,76 @@ class TimelineTests(WebCase):
         self.assertNotIn('id="post%d"' % post_id, self.get_html('/explore'))
 
 
+class MutedPaginationTests(WebCase):
+    """A mute leaves posts out of the query, so a page is full and the next
+    link follows the posts that remain."""
+
+    def setUp(self):
+        super().setUp()
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice)
+            alice.follow(db.session.get(User, self.bob))
+            db.session.commit()
+        for body in ('keep 0', 'SPOILER 0', 'keep 1', 'SPOILER 1', 'keep 2',
+                     'SPOILER 2', 'keep 3', 'keep 4'):
+            self.make_post(self.bob, body)
+        self.mute_word(self.alice, 'spoiler')
+
+    def test_every_page_is_full_and_has_no_gap(self):
+        for url in ('/index', '/explore'):
+            first = self.get_html(url)
+            for kept in ('keep 4', 'keep 3', 'keep 2'):
+                self.assertIn(kept, first, url)
+            for gone in ('keep 1', 'keep 0', 'SPOILER'):
+                self.assertNotIn(gone, first, url)
+            self.assertIn('page=2', first, url)
+            second = self.get_html(url + '?page=2')
+            for kept in ('keep 1', 'keep 0'):
+                self.assertIn(kept, second, url)
+            for gone in ('keep 4', 'keep 3', 'keep 2', 'SPOILER'):
+                self.assertNotIn(gone, second, url)
+            self.assertNotIn('page=3', second, url)
+            self.assertIn('page=1', second, url)
+
+    def test_a_page_past_the_posts_that_remain_goes_to_the_last_page(self):
+        for url in ('/index', '/explore'):
+            response = self.alice_client.get(url + '?page=3')
+            self.assertEqual(response.status_code, 302, url)
+            self.assertTrue(response.headers['Location'].endswith('page=2'),
+                            url)
+
+
 class SearchTests(WebCase):
-    def search(self, ids, client=None):
+    def search(self, ids, client=None, total=None):
+        total = len(ids) if total is None else total
         with mock.patch('app.models.query_index',
-                        return_value=(ids, len(ids))):
+                        return_value=(ids, total)):
             return self.get_html('/search?q=great', client)
+
+    def test_a_page_the_mutes_emptied_offers_no_older_posts(self):
+        ids = [self.make_post(self.bob, 'dogs are great %d' % n)
+               for n in range(3)]
+        self.mute_word(self.alice, 'dogs')
+        html = self.search(ids, total=10)
+        self.assertIn('No results found', html)
+        self.assertNotIn('page=2', html)
+
+    def test_a_page_with_a_hit_left_keeps_its_older_posts_link(self):
+        ids = [self.make_post(self.bob, 'dogs are great'),
+               self.make_post(self.bob, 'cats are great')]
+        self.mute_word(self.alice, 'dogs')
+        html = self.search(ids, total=10)
+        self.assertIn('cats are great', html)
+        self.assertIn('page=2', html)
+
+    def test_a_page_the_mutes_emptied_still_links_to_newer_posts(self):
+        ids = [self.make_post(self.bob, 'dogs are great')]
+        self.mute_word(self.alice, 'dogs')
+        with mock.patch('app.models.query_index', return_value=(ids, 10)):
+            html = self.get_html('/search?q=great&page=2')
+        self.assertIn('No results found', html)
+        self.assertIn('page=1', html)
+        self.assertNotIn('page=3', html)
 
     def test_a_muted_word_hides_a_hit_for_that_user_only(self):
         cats = self.make_post(self.bob, 'cats are great')
@@ -655,6 +948,44 @@ class SearchTests(WebCase):
         second = self.make_post(self.bob, 'second great')
         html = self.search([second, first])
         self.assertLess(html.index('second great'), html.index('first great'))
+
+
+class HostileTextTests(WebCase):
+    """Text a user typed is escaped wherever it comes back."""
+
+    def assertEscaped(self, html, where):
+        self.assertNotIn(HOSTILE, html, where)
+        self.assertIn(ESCAPED_HOSTILE, html, where)
+
+    def test_a_muted_word_is_escaped_in_the_settings(self):
+        self.mute_word(self.alice, HOSTILE)
+        self.assertEscaped(self.get_html('/settings'), 'settings')
+
+    def test_a_muted_word_added_from_the_settings_is_escaped_after_it(self):
+        html = self.submit('/settings/mute',
+                           {'kind': 'word', 'value': HOSTILE})
+        self.assertEscaped(html, 'settings')
+        html = self.submit('/settings/unmute',
+                           {'kind': 'word', 'value': HOSTILE})
+        self.assertNotIn(HOSTILE, html)
+        self.assertEqual(self.mute_rows(self.alice), [])
+
+    def test_what_is_refused_on_the_admin_page_is_escaped(self):
+        html = self.submit('/admin/tags/block', {'name': HOSTILE},
+                           self.root_client)
+        self.assertNotIn(HOSTILE, html)
+        self.assertIn('data-testid="blocked-tags-empty"', html)
+
+    def test_a_post_with_the_text_is_escaped_on_the_tag_page(self):
+        self.make_post(self.bob, '%s #python' % HOSTILE)
+        self.assertEscaped(self.get_html('/tag/python'), 'tag page')
+
+    def test_a_muted_word_that_empties_the_tag_page_is_not_echoed(self):
+        self.make_post(self.bob, '%s #python' % HOSTILE)
+        self.mute_word(self.alice, HOSTILE)
+        html = self.get_html('/tag/python')
+        self.assertIn('No posts to show', html)
+        self.assertNotIn(HOSTILE, html)
 
 
 class TrendingPageTests(WebCase):
@@ -914,6 +1245,35 @@ class TagPostsApiTests(ApiCase):
                          ['item 0 #python', 'item 2 #python'])
         response = self.get('/api/tags/python/posts', self.bob_headers)
         self.assertEqual(len(self.bodies(response)), 3)
+
+    def test_a_subscriber_only_post_is_left_out_for_a_viewer_who_cannot_read_it(
+            self):
+        with mock.patch('app.creator.gating.locked_for',
+                        side_effect=lambda post, viewer:
+                        post.id == self.ids[1]):
+            response = self.get('/api/tags/python/posts')
+        self.assertEqual([item['id'] for item in response.get_json()['items']],
+                         [self.ids[2], self.ids[0]])
+        self.assertNotIn('Subscribe to see this post', self.bodies(response))
+
+    def test_every_post_locked_is_an_empty_page(self):
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            response = self.get('/api/tags/python/posts')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['items'], [])
+
+    def test_a_locked_post_in_a_listing_carries_no_tags(self):
+        with self.app.test_request_context():
+            post = db.session.get(Post, self.ids[0])
+            viewer = db.session.get(User, self.alice)
+            with mock.patch('app.creator.gating.locked_for',
+                            return_value=True):
+                locked = post_dicts([post], viewer)[0]
+            readable = post_dicts([post], viewer)[0]
+        self.assertEqual(locked['tags'], [])
+        self.assertEqual(locked['body'], 'Subscribe to see this post')
+        self.assertEqual(readable['tags'], ['python'])
+        self.assertEqual(readable['body'], 'item 0 #python')
 
     def test_a_muted_tag_and_a_muted_user_empty_the_list(self):
         self.mute_tag(self.alice, 'python')
