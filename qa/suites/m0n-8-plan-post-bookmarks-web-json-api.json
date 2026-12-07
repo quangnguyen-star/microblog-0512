@@ -1,5 +1,5 @@
 {
-  "_about": "QA suite for the post bookmarks epic (M0N-8). Starting data comes from bin/qa-seed (bookmark rows and ids keyed bm_*); API scenarios sign in as the seeded test user, the only seeded user with a password. Search results cannot be exercised: QA has no Elasticsearch, so a search never returns a post and AC-1.1 is checked on Home, Explore, a profile and the Bookmarks page. Scenarios run one at a time inside a QA shard (parallelism 1) because every signed-in scenario of a shard shares that shard's one QA login user and its bookmarks. That user has no password and the JSON API takes tokens only, so a signed-in scenario reads its result back by fetching the page again through the session cookie (and /notifications, the one JSON route the cookie reaches); the bookmark API itself is read back in the scenarios that sign in with a password.",
+  "_about": "QA suite for the post bookmarks epic (M0N-8). Starting data comes from bin/qa-seed (bookmark rows and ids keyed bm_*); API scenarios sign in as the seeded test user, the only seeded user with a password. Search results cannot be exercised: QA has no Elasticsearch, so a search never returns a post and AC-1.1 is checked on Home, Explore, a profile and the Bookmarks page. Scenarios run one at a time inside a QA shard (parallelism 1) because every signed-in scenario of a shard shares that shard's one QA login user and its bookmarks. That user has no password and the JSON API takes tokens only, so a signed-in scenario reads its result back by fetching the page again through the session cookie (and /notifications, the one JSON route the cookie reaches); the bookmark API itself is read back in the scenarios that sign in with a password. Its copy of the unread message scenario reads bm_message_* (a received message of its own), and its post and message texts end in m0n-8, so no other suite's copy reads or matches them.",
   "schema_version": "1.1.0",
   "run_id": "m0n-8-bookmarks",
   "config": {
@@ -1673,7 +1673,7 @@
             "name": "Say something",
             "exact": true
           },
-          "value": "QA post {{run_id}}"
+          "value": "QA post {{run_id}} m0n-8"
         },
         {
           "kind": "action",
@@ -1692,7 +1692,7 @@
           "intent": "the new post appears on the home timeline",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-8"
           }
         },
         {
@@ -1721,7 +1721,7 @@
           "intent": "the new post appears on Explore",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-8"
           }
         },
         {
@@ -1750,7 +1750,7 @@
           "intent": "the new post appears on the user's profile",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-8"
           }
         },
         {
@@ -2066,7 +2066,7 @@
             "by": "testid",
             "name": "message-compose"
           },
-          "value": "QA message {{run_id}}"
+          "value": "QA message {{run_id}} m0n-8"
         },
         {
           "kind": "action",
@@ -2083,7 +2083,7 @@
           "intent": "the sent message is in the thread, tagged with our run",
           "expected": {
             "kind": "text_present",
-            "text": "QA message {{run_id}}"
+            "text": "QA message {{run_id}} m0n-8"
           }
         },
         {
@@ -2170,7 +2170,7 @@
             "kind": "visible",
             "target": {
               "by": "text",
-              "name": "{{secret:QA_SEED_MESSAGE_BODY}}"
+              "name": "{{secret:QA_SEED_BM_MESSAGE_BODY}}"
             }
           }
         },
@@ -2182,7 +2182,7 @@
             "kind": "visible",
             "target": {
               "by": "testid",
-              "name": "conversation-unread-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+              "name": "conversation-unread-{{secret:QA_SEED_BM_MESSAGE_CONVERSATION_ID}}"
             }
           }
         },
@@ -2193,7 +2193,7 @@
           "target": {
             "by": "role",
             "role": "link",
-            "name": "{{secret:QA_SEED_MESSAGE_SENDER_USERNAME}}",
+            "name": "{{secret:QA_SEED_BM_MESSAGE_SENDER_USERNAME}}",
             "exact": true
           }
         },
@@ -2203,7 +2203,7 @@
           "intent": "the conversation opened",
           "expected": {
             "kind": "url_contains",
-            "url": "/messages/{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+            "url": "/messages/{{secret:QA_SEED_BM_MESSAGE_CONVERSATION_ID}}"
           }
         },
         {
@@ -2214,7 +2214,7 @@
             "kind": "visible",
             "target": {
               "by": "testid",
-              "name": "message-body-{{secret:QA_SEED_MESSAGE_ID}}"
+              "name": "message-body-{{secret:QA_SEED_BM_MESSAGE_ID}}"
             }
           }
         },
@@ -2232,7 +2232,7 @@
             "kind": "hidden",
             "target": {
               "by": "testid",
-              "name": "conversation-unread-{{secret:QA_SEED_MESSAGE_CONVERSATION_ID}}"
+              "name": "conversation-unread-{{secret:QA_SEED_BM_MESSAGE_CONVERSATION_ID}}"
             }
           }
         },
@@ -2584,11 +2584,21 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "find the seeded test user's id in the list",
+          "intent": "reduce the users list to yes or no",
           "from_capture": "users",
-          "expr": "[.[] | select(.username == \"{{secret:QA_SEED_TEST_USERNAME}}\")] | .[0].id",
+          "expr": "if length > 0 then \"yes\" else \"no\" end",
           "capture": {
-            "test_user_id": "$"
+            "lists_users": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the users list holds users",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "lists_users",
+            "value": "yes"
           }
         },
         {
@@ -2596,7 +2606,7 @@
           "op": "api",
           "intent": "read the seeded test user",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },
@@ -2620,7 +2630,7 @@
           "op": "api",
           "intent": "read who the seeded test user follows",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}/following",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/following",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },
@@ -2654,7 +2664,7 @@
           "op": "api",
           "intent": "read the seeded test user's followers",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}/followers",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/followers",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },

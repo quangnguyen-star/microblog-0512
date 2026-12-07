@@ -137,6 +137,7 @@ UNUSABLE_PASSWORD_HASH = '!'
 EMAIL_DOMAIN = 'example.com'
 MAX_BODY_LENGTH = 140
 MESSAGE_LOCK_KEY = 5381
+MESSAGE_COPIES = ('bm', 'ah')
 MESSAGE_PAGER_MINUTES_AGO = 30
 DEFAULT_RESET_TOKEN_SECONDS = 3600
 EXPIRED_RESET_TOKEN_SECONDS = -3600
@@ -414,31 +415,42 @@ def follow_each_other(first, second):
     db.session.flush()
 
 
-def seed_received_message(run_id, run, nonce, login_user):
+def seed_received_message(run_id, run, nonce, login_user, copy=''):
     """A user who sent the login user a message, and a user it has not talked to yet.
 
     Both follow the login user and are followed back, so the Message button shows on their profiles.
     The sender starts the conversation and sends one message through the messaging service, which leaves
     it unread and stores the login user's unread-message notification. Made new on every call: the
     scenarios open that conversation (which marks it read) and start one with the target.
+
+    The scenario that opens the message is carried by several suites, and the scenarios of one call
+    share the login user, so the first to open the conversation would leave the others nothing unread.
+    A `copy` ('bm', 'ah') makes a sender and a message of its own for one of those suites and returns
+    only the sender's ids, as <copy>_message_*; the target is shared and has no copy.
     """
     tag = f'QA RUN {run_id}'
-    sender = new_user('msgfrom', run, nonce)
-    target = new_user('msgto', run, nonce)
-    db.session.add_all([sender, target])
+    prefix = f'{copy}_' if copy else ''
+    sender = new_user(f'{copy}msgfrom', run, nonce)
+    new_users = [sender]
+    if not copy:
+        target = new_user('msgto', run, nonce)
+        new_users.append(target)
+    db.session.add_all(new_users)
     db.session.flush()
-    follow_each_other(login_user, sender)
-    follow_each_other(login_user, target)
+    for user in new_users:
+        follow_each_other(login_user, user)
     conversation = messaging.start_conversation(sender, login_user)[0]
-    body = tagged_body(tag, 'message', nonce)
+    body = tagged_body(tag, f'{copy} message'.strip(), nonce)
     message = messaging.send_message(sender, conversation, body)
-    return {
-        'message_body': body,
-        'message_id': message.id,
-        'message_conversation_id': conversation.id,
-        'message_sender_username': sender.username,
-        'message_target_username': target.username,
+    out = {
+        f'{prefix}message_body': body,
+        f'{prefix}message_id': message.id,
+        f'{prefix}message_conversation_id': conversation.id,
+        f'{prefix}message_sender_username': sender.username,
     }
+    if not copy:
+        out['message_target_username'] = target.username
+    return out
 
 
 def seed_message_pager(run_id, run, login_user):
@@ -493,10 +505,16 @@ def seed_messages(run_id, run, nonce, login_user):
     message_body, message_id, message_conversation_id and message_sender_username name a message the
     login user has received and not read, message_target_username a user it can message and has not,
     and message_oldest_conversation_id the last conversation of a Messages list that has two pages.
+    The suites of the bookmark and admin cards carry their own copy of the unread message scenario and
+    read bm_message_* and ah_message_*: the same four values for a message of their own.
     """
     out = message_part('the message pager', lambda: seed_message_pager(run_id, run, login_user))
     out.update(message_part('the received message',
                             lambda: seed_received_message(run_id, run, nonce, login_user)))
+    for copy in MESSAGE_COPIES:
+        out.update(message_part(
+            f'the received message of {copy}',
+            lambda copy=copy: seed_received_message(run_id, run, nonce, login_user, copy)))
     return out
 
 
