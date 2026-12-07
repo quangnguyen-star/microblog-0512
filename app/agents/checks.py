@@ -16,9 +16,10 @@ TEXT_MAX = 140
 BASED_ON_MAX = 20
 # Every control character but the line break, the tab and the carriage return
 # (normalize_newlines has turned each of those into a line break by the time a
-# text is checked). A NUL cannot be stored by PostgreSQL, and none of them
-# belongs in a post.
-CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
+# text is checked), and any surrogate, which in a Python str is always a lone
+# one. A NUL cannot be stored by PostgreSQL, a surrogate cannot be encoded as
+# UTF-8, and none of them belongs in a post.
+CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]')
 
 REASONS = {
     'empty': 'the text was empty',
