@@ -70,6 +70,9 @@
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.moderation_queue') }}" data-testid="nav-moderation">{{ _('Moderation') }}</a>
             </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.moderation_lists') }}" data-testid="nav-list-reports">{{ _('List reports') }}</a>
+            </li>
             {% endif %}
             {% if current_user.is_authenticated and current_user.is_admin %}
             <li class="nav-item">

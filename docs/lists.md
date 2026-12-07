@@ -63,4 +63,4 @@ Usernames are not restricted, so the export protects them. A username that start
 
 A request body over `MAX_CONTENT_LENGTH` (6 MB) is a 413 before any list code runs, for a JSON body and a `text/csv` one alike; a CSV over 100,000 characters but under that limit is the 400 above. Every route answers 404 for a list id that is not one, is not visible to the caller or, for a change, is not the caller's; the two exceptions are the caller dropping a follow or leaving a list they have a place on.
 
-`/api/lists/<id>/report` and `/api/lists/<id>/suggestions` belong to the reports and suggestions card.
+`/api/lists/<id>/report` and `/api/lists/<id>/suggestions` are described in `docs/list-reports.md`.

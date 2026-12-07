@@ -165,13 +165,12 @@ FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
-             ('get', '/moderation/lists'), ('get', '/out/1/1'))
+             ('get', '/out/1/1'))
 API_STUBS = (
     ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
     ('get', '/api/me/earnings'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
-    ('get', '/api/me/analytics'), ('get', '/api/me/exports'),
-    ('post', '/api/lists/1/suggestions'))
+    ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
