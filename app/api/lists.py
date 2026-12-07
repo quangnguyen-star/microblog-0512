@@ -1,7 +1,9 @@
 """API endpoints for lists of accounts: create and change a list, its members,
 its timeline, following, copying and CSV import and export. A list that the
 caller may not see is a 404, whatever the reason, and so is a change to a list
-that is somebody else's."""
+that is somebody else's. The exception is dropping what the caller already has
+on it: a follow or a place among its members can be given up whether or not the
+list is still shown to them."""
 from flask import Response, request
 from app import db
 from app.api import bp
@@ -120,7 +122,10 @@ def add_list_member(id):
 @token_auth.login_required
 def remove_list_member(id, user_id):
     user = token_auth.current_user()
-    user_list = list_service.get_list(id, user)
+    if user_id == user.id:
+        user_list = members.get_list_to_leave(id, user)
+    else:
+        user_list = list_service.get_list(id, user)
     if user_list.owner_id == user.id:
         members.remove_member(user_list, user, user_id)
     elif user_id == user.id:
@@ -154,10 +159,12 @@ def follow_list(id):
 @token_auth.login_required
 def unfollow_list(id):
     user = token_auth.current_user()
-    user_list = list_service.get_list(id, user)
+    user_list = share.get_list_to_unfollow(id, user)
     share.unfollow_list(user, user_list)
-    return {'following': False,
-            'follower_count': list_service.follower_count(user_list)}
+    answer = {'following': False}
+    if list_service.is_shown(user_list, user):
+        answer['follower_count'] = list_service.follower_count(user_list)
+    return answer
 
 
 @bp.route('/lists/<int:id>/copy', methods=['POST'])

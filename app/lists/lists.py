@@ -18,7 +18,7 @@ from app import db
 from app.feed.serialize import iso_z
 from app.feed.visibility import viewer_id_of
 from app.lists import ListError
-from app.lists.text import has_override, is_plain
+from app.lists.text import exceeds_raw_limit, has_override, is_plain
 from app.models import ListFollow, ListMember, User, UserBlock, UserList
 from app.moderation import utcnow
 
@@ -45,9 +45,22 @@ def is_id(value):
             and 0 < value <= MAX_ID)
 
 
+def name_too_long():
+    return ListError(400, _l('A list name is at most %(max)d characters.',
+                             max=NAME_MAX))
+
+
+def description_too_long():
+    return ListError(400, _l(
+        'A list description is at most %(max)d characters.',
+        max=DESCRIPTION_MAX))
+
+
 def clean_name(value):
     if not isinstance(value, str):
         raise ListError(400, _l('Give the list a name.'))
+    if exceeds_raw_limit(value, NAME_MAX):
+        raise name_too_long()
     if not is_plain(value) or has_override(value):
         raise ListError(400, _l(
             'A list name cannot hold control characters, line breaks or '
@@ -56,8 +69,7 @@ def clean_name(value):
     if not name:
         raise ListError(400, _l('Give the list a name.'))
     if len(name) > NAME_MAX:
-        raise ListError(400, _l('A list name is at most %(max)d characters.',
-                                max=NAME_MAX))
+        raise name_too_long()
     return name
 
 
@@ -67,15 +79,15 @@ def clean_description(value):
         return None
     if not isinstance(value, str):
         raise ListError(400, _l('The description must be text.'))
+    if exceeds_raw_limit(value, DESCRIPTION_MAX):
+        raise description_too_long()
     if not is_plain(value, allow='\n\t'):
         raise ListError(400, _l(
             'A list description cannot hold control characters other than '
             'line breaks and tabs.'))
     text = value.strip()
     if len(text) > DESCRIPTION_MAX:
-        raise ListError(400, _l(
-            'A list description is at most %(max)d characters.',
-            max=DESCRIPTION_MAX))
+        raise description_too_long()
     return text or None
 
 
@@ -201,9 +213,14 @@ def is_shown(user_list, viewer):
             or not is_blocked_either_way(user_list.owner_id, viewer_id))
 
 
+def find_list(list_id):
+    """The list with this id whoever may see it, None when there is none."""
+    return db.session.get(UserList, list_id) if is_id(list_id) else None
+
+
 def get_list(list_id, viewer):
     """The list with this id as `viewer` may see it, else a 404."""
-    user_list = db.session.get(UserList, list_id) if is_id(list_id) else None
+    user_list = find_list(list_id)
     if user_list is None or not is_shown(user_list, viewer):
         raise not_found()
     return user_list
