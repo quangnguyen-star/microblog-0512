@@ -1,0 +1,11 @@
+Dear {{ user.username }},
+
+Here is how last week went on Microblog.
+{% for text in insights %}
+- {{ text }}
+{% endfor %}
+See all your numbers on your dashboard:
+
+{{ dashboard_url }}
+
+You get this email because you turned on the weekly insights email. You can turn it off on your dashboard.

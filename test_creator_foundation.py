@@ -196,8 +196,7 @@ STUB_MODULES = (
     'app.api.list_suggest')
 # The job entry points the platform registers (app/jobs.py), each in the
 # module that will own it.
-JOB_FUNCTIONS = (
-    ('app.analytics.insights', 'insights_job'),)
+JOB_FUNCTIONS = ()
 JOB_KEYS = (
     ('ROOMS_TICK_JOB_SECONDS', 60), ('ROOM_RECAPS_JOB_SECONDS', 60),
     ('CHAT_PURGE_JOB_SECONDS', 86400), ('RENEWALS_JOB_SECONDS', 3600),
