@@ -154,22 +154,12 @@ class TranslateLinkCase(TranslateTestBase):
         self.assertEqual(response.status_code, 200)
         return response.get_data(as_text=True)
 
-    def test_link_renders_for_foreign_post_with_key(self):
+    def test_a_foreign_post_no_longer_links_the_microsoft_translator(self):
         client, user = self.sign_in()
         post = self.add_post(user, 'hola mundo', 'es')
         html = self.index_html(client)
-        self.assertIn(TRANSLATE_LINK, html)
-        self.assertIn('id="translation%d"' % post.id, html)
-
-    def test_link_hidden_for_post_in_viewer_locale(self):
-        client, user = self.sign_in()
-        self.add_post(user, 'hello world', 'en')
-        self.assertNotIn(TRANSLATE_LINK, self.index_html(client))
-
-    def test_link_hidden_for_post_without_language(self):
-        client, user = self.sign_in()
-        self.add_post(user, 'x', '')
-        self.assertNotIn(TRANSLATE_LINK, self.index_html(client))
+        self.assertNotIn(TRANSLATE_LINK, html)
+        self.assertNotIn('id="translation%d"' % post.id, html)
 
     def test_page_ships_failure_message_for_the_script(self):
         client, _ = self.sign_in()

@@ -1,0 +1,15 @@
+{%- set language_form = language_settings_form() %}
+<h2 class="h4">{{ _('Language and content warnings') }}</h2>
+<form method="post" action="{{ url_for('main.save_language_settings') }}" data-testid="language-settings-form">
+    {{ language_form.hidden_tag() }}
+    <div class="mb-3">
+        {{ language_form.language.label(class='form-label') }}
+        {{ language_form.language(class='form-select', **{'data-testid': 'settings-language-select'}) }}
+        <div class="form-text">{{ _('Translate turns posts into this language.') }}</div>
+    </div>
+    <div class="form-check mb-3">
+        {{ language_form.show_cw_always(class='form-check-input', **{'data-testid': 'settings-show-cw-always'}) }}
+        {{ language_form.show_cw_always.label(class='form-check-label') }}
+    </div>
+    {{ language_form.submit(class='btn btn-primary', **{'data-testid': 'settings-language-save'}) }}
+</form>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 from datetime import timedelta
+import json
 import re
 import unittest
 from unittest import mock
@@ -12,7 +13,8 @@ from app.models import (
     Article, AuditLog, Notice, Post, PostEdit, PostTranslation, User)
 from app.moderation import utcnow
 from app.posts_ext import PostExtError
-from app.posts_ext.edits import PostVersion, edit_post, post_history
+from app.posts_ext.edits import (
+    KEEP_WARNING, PostVersion, admin_set_warning, edit_post, post_history)
 from app.posts_ext.translation import Translation, translate_post
 from app.posts_ext.warnings import set_content_warning
 from app.services import ServiceError
@@ -24,6 +26,7 @@ NUL_REFUSED = 'Text cannot contain a null character.'
 WINDOW_PASSED = 'A post can only be edited within 30 minutes.'
 BODY_TOO_LONG = 'A post can be at most 140 characters.'
 WARNING_TOO_LONG = 'A content warning can be at most 60 characters.'
+ONE_LINE = 'A content warning cannot contain line breaks or tabs.'
 
 
 class TestConfig(Config):
@@ -133,10 +136,14 @@ class TranslationCase(PostExtCase):
                                     side_effect=self.usage.reserve)
         call = mock.patch.object(gemini, 'call', autospec=True,
                                  side_effect=self.gemini_call)
+        self.key = mock.patch.object(gemini, 'gemini_enabled',
+                                     return_value=True)
         reserve.start()
         self.call = call.start()
+        self.key.start()
         self.addCleanup(reserve.stop)
         self.addCleanup(call.stop)
+        self.addCleanup(self.key.stop)
         self.post = self.add_post(self.alice, 'hello there')
 
     def gemini_call(self, prompt, **kwargs):
@@ -198,9 +205,21 @@ class TranslationCase(PostExtCase):
                                        text='Bonjour'))
         db.session.commit()
         self.reply = gemini.GeminiUnavailable()
-        result = translate_post(self.bob, self.post, 'fr')
+        with mock.patch.object(gemini, 'gemini_enabled', return_value=False):
+            result = translate_post(self.bob, self.post, 'fr')
         self.assertEqual(result, Translation('Bonjour', True))
         self.call.assert_not_called()
+
+    def test_without_a_key_an_uncached_language_is_503_and_costs_no_quota(
+            self):
+        with mock.patch.object(gemini, 'gemini_enabled', return_value=False):
+            for _ in range(3):
+                self.assertRefused(503, UNAVAILABLE, translate_post, self.bob,
+                                   self.post, 'vi')
+        self.assertEqual(self.usage.calls, [])
+        self.call.assert_not_called()
+        self.assertIsNone(
+            db.session.get(PostTranslation, (self.post.id, 'vi')))
 
     def test_every_supported_language_is_accepted(self):
         for lang in ('en', 'vi', 'es', 'fr', 'ja'):
@@ -538,6 +557,19 @@ class EditCase(PostExtCase):
         return db.session.scalars(sa.select(Notice).where(
             Notice.kind == 'content_warning_removed')).all()
 
+    def warning_rows(self, post):
+        """The warning entries of the post's audit log, oldest first, as
+        (action, actor id, text)."""
+        return [(entry.action, entry.actor_id,
+                 json.loads(entry.detail_json)['text'])
+                for entry in db.session.scalars(
+                    sa.select(AuditLog).where(
+                        AuditLog.post_id == post.id,
+                        AuditLog.action.in_((
+                            'content_warning_added',
+                            'content_warning_removed')))
+                    .order_by(AuditLog.id)).all()]
+
     def test_an_edit_replaces_the_body_and_keeps_the_old_version(self):
         result = edit_post(self.alice, self.post, 'second draft', None)
         self.assertIs(result, self.post)
@@ -831,20 +863,53 @@ class EditCase(PostExtCase):
         self.assertIsNone(self.post.edited_at)
         self.assertEqual(self.stored_edits(self.post), [])
 
-    def test_an_explicit_blank_warning_removes_one_an_admin_set(self):
+    def test_a_blank_warning_cannot_remove_one_an_admin_set(self):
         for blank in ('', '   '):
             with self.subTest(blank=blank):
                 post = self.add_post(self.alice, 'with warning')
                 self.set_by_admin(post)
                 edit_post(self.alice, post, 'without warning', blank)
-                self.assertIsNone(post.content_warning)
+                self.assertEqual(post.body, 'without warning')
+                self.assertEqual(post.content_warning, 'spoilers')
                 [stored] = self.stored_edits(post)
                 self.assertEqual(stored.content_warning, 'spoilers')
+                self.assertEqual(self.warning_rows(post), [
+                    ('content_warning_added', self.admin.id, 'spoilers')])
 
-    def test_new_text_replaces_a_warning_an_admin_set(self):
+    def test_new_text_cannot_replace_a_warning_an_admin_set(self):
         self.set_by_admin(self.post)
+        for warning in ('mine', 'w' * 61, 'two\nlines'):
+            with self.subTest(warning=warning):
+                edit_post(self.alice, self.post, 'draft ' + warning[:3],
+                          warning)
+                self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertTrue(admin_set_warning(self.post))
+        self.assertEqual(self.warning_rows(self.post), [
+            ('content_warning_added', self.admin.id, 'spoilers')])
+
+    def test_an_edit_that_only_asks_to_change_an_admin_warning_changes_nothing(
+            self):
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'first draft', '')
         edit_post(self.alice, self.post, 'first draft', 'mine')
-        self.assertEqual(self.post.content_warning, 'mine')
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        self.assertIsNone(self.post.edited_at)
+        self.assertEqual(self.stored_edits(self.post), [])
+
+    def test_keep_warning_leaves_any_warning_as_it_is(self):
+        warned = self.add_post(self.alice, 'with warning',
+                               content_warning='old')
+        edit_post(self.alice, warned, 'a new body', KEEP_WARNING)
+        self.assertEqual((warned.body, warned.content_warning),
+                         ('a new body', 'old'))
+        self.set_by_admin(self.post)
+        edit_post(self.alice, self.post, 'a new body', KEEP_WARNING)
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        edit_post(self.alice, warned, 'a newer body', None)
+        self.assertIsNone(warned.content_warning)
+        self.assertEqual(self.removal_notices(), [])
+        self.assertEqual(self.warning_rows(self.post), [
+            ('content_warning_added', self.admin.id, 'spoilers')])
 
     def test_none_removes_a_warning_the_author_wrote(self):
         post = self.add_post(self.alice, 'with warning', content_warning='old')
@@ -868,10 +933,93 @@ class EditCase(PostExtCase):
     def test_a_warning_an_admin_set_again_is_kept_again(self):
         self.set_by_admin(self.post)
         edit_post(self.alice, self.post, 'second draft', '')
-        self.assertIsNone(self.post.content_warning)
+        self.assertEqual(self.post.content_warning, 'spoilers')
+        set_content_warning(self.admin, self.post, None)
         self.set_by_admin(self.post, 'graphic')
         edit_post(self.alice, self.post, 'third draft', None)
         self.assertEqual(self.post.content_warning, 'graphic')
+
+    def test_an_edit_that_changes_the_warning_audits_it_under_the_author(self):
+        post = self.add_post(self.alice, 'with warning', content_warning='old')
+        edit_post(self.alice, post, 'with warning', ' new ')
+        self.assertEqual(self.warning_rows(post),
+                         [('content_warning_added', self.alice.id, 'new')])
+        edit_post(self.alice, post, 'with warning', '')
+        edit_post(self.alice, post, 'with warning', 'again')
+        edit_post(self.alice, post, 'with warning', None)
+        self.assertEqual(self.warning_rows(post), [
+            ('content_warning_added', self.alice.id, 'new'),
+            ('content_warning_removed', self.alice.id, 'new'),
+            ('content_warning_added', self.alice.id, 'again'),
+            ('content_warning_removed', self.alice.id, 'again')])
+        self.assertEqual(self.removal_notices(), [])
+
+    def test_an_edit_that_leaves_the_warning_as_it_is_writes_no_warning_row(
+            self):
+        warned = self.add_post(self.alice, 'with warning',
+                               content_warning='old')
+        edit_post(self.alice, warned, 'a new body', ' old ')
+        edit_post(self.alice, self.post, 'a new body', None)
+        edit_post(self.alice, self.post, 'a newer body', '  ')
+        self.assertEqual(self.warning_rows(warned), [])
+        self.assertEqual(self.warning_rows(self.post), [])
+
+    def test_a_warning_set_after_the_admin_removed_theirs_is_the_authors(self):
+        self.set_by_admin(self.post)
+        self.assertTrue(admin_set_warning(self.post))
+        set_content_warning(self.admin, self.post, None)
+        self.assertFalse(admin_set_warning(self.post))
+        edit_post(self.alice, self.post, 'third draft', 'mine')
+        self.assertEqual(self.warning_rows(self.post), [
+            ('content_warning_added', self.admin.id, 'spoilers'),
+            ('content_warning_removed', self.admin.id, 'spoilers'),
+            ('content_warning_added', self.alice.id, 'mine')])
+        self.assertFalse(admin_set_warning(self.post))
+        edit_post(self.alice, self.post, 'fourth draft', 'again')
+        self.assertEqual(self.post.content_warning, 'again')
+        edit_post(self.alice, self.post, 'fifth draft', None)
+        self.assertIsNone(self.post.content_warning)
+
+    def test_the_length_is_checked_before_the_text_is_scanned(self):
+        with mock.patch('app.posts_ext.edits.refuse_nul') as scan:
+            self.assertRefused(400, BODY_TOO_LONG, edit_post, self.alice,
+                               self.post, 'x' * 141 + '\x00', None)
+            scan.assert_not_called()
+            self.assertRefused(400, WARNING_TOO_LONG, edit_post, self.alice,
+                               self.post, 'second draft', 'w' * 61 + '\x00')
+            scan.assert_called_once_with('second draft')
+        self.assertFalse(db.session.in_transaction())
+        self.assertEqual(self.post.body, 'first draft')
+
+    def test_a_warning_is_one_line(self):
+        for warning in ('two\nlines', 'cr\rhere', 'tab\there', 'one\r\ntwo'):
+            with self.subTest(warning=warning):
+                self.assertRefused(400, ONE_LINE, edit_post, self.alice,
+                                   self.post, 'second draft', warning)
+        self.assertEqual(self.post.body, 'first draft')
+        self.assertIsNone(self.post.content_warning)
+        self.assertEqual(self.stored_edits(self.post), [])
+        self.assertEqual(self.warning_rows(self.post), [])
+        edit_post(self.alice, self.post, 'second draft', ' spoilers\n')
+        self.assertEqual(self.post.content_warning, 'spoilers')
+
+    def test_a_stored_warning_that_was_not_changed_is_not_checked_again(self):
+        for warning in ('two\nlines', 'bell\x07'):
+            with self.subTest(warning=warning):
+                post = self.add_post(self.alice, 'with warning',
+                                     content_warning=warning)
+                edit_post(self.alice, post, 'a new body', warning)
+                self.assertEqual(post.body, 'a new body')
+                self.assertEqual(post.content_warning, warning)
+                self.assertEqual(self.warning_rows(post), [])
+
+    def test_a_changed_warning_is_checked_even_when_the_stored_one_was_not(
+            self):
+        post = self.add_post(self.alice, 'with warning',
+                             content_warning='two\nlines')
+        self.assertRefused(400, ONE_LINE, edit_post, self.alice, post,
+                           'a new body', 'three\nlines')
+        self.assertEqual(post.content_warning, 'two\nlines')
 
     def test_an_edit_reindexes_the_post_with_its_new_body(self):
         indexed = []

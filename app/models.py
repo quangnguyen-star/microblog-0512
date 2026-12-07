@@ -563,12 +563,16 @@ class Bookmark(PaginatedAPIMixin, db.Model):
     post: so.Mapped[Post] = so.relationship()
 
     def to_dict(self):
+        from app.creator import gating
         from app.post_view import post_json
+        locked = gating.locked_for(self.post, self.user)
         return {
             'post_id': self.post_id,
             'bookmarked_at': self.timestamp.replace(
                 tzinfo=timezone.utc).isoformat(),
-            'post': post_json(self.post, self.user)
+            'post': {**post_json(self.post, self.user),
+                     'content_warning': (
+                         None if locked else self.post.content_warning)}
         }
 
 

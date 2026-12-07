@@ -255,10 +255,12 @@ class HiddenPostsCase(unittest.TestCase):
             data = bookmark.to_dict()
             self.assertEqual(set(data),
                              {'post_id', 'bookmarked_at', 'post'})
+            # content_warning is the one key added on purpose (M0N-119): the
+            # post object of the API always carries it, null when there is none
             self.assertEqual(
                 set(data['post']),
                 {'id', 'body', 'timestamp', 'language', 'gif_url', 'user_id',
-                 'username', 'sponsored_by'})
+                 'username', 'sponsored_by', 'content_warning'})
 
 
 class MigrationCase(unittest.TestCase):

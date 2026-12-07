@@ -74,6 +74,10 @@ TEMPLATES_PRINTING_A_BODY = {
     'list_moderation/review.html': 'item.post comes from post_dicts, which '
                                    'gives the placeholder for a post the '
                                    'moderator may not read',
+    'creator_analytics/dashboard.html': 'the top posts of the creator who '
+                                        'asks, whose text is the post_view of '
+                                        'that creator: a post is never locked '
+                                        'for its author',
 }
 
 
@@ -160,9 +164,16 @@ class GatingCase(unittest.TestCase):
         with self.app.app_context():
             db.create_all()
         self.ids = {}
+        # The silver post carries a content warning, which the pages keep
+        # the text of back from everyone who has not turned warnings off
+        # (M0N-119). The readers of that post have, so what they may read is
+        # on the page for the tests to find; carol, erin and the admin, who
+        # may not, have not.
         for name in ('bob', 'carol', 'dave', 'erin'):
-            self.ids[name] = self.add_user(name)
-        self.ids['alice'] = self.add_user('alice', is_creator=True)
+            self.ids[name] = self.add_user(
+                name, show_cw_always=name in ('bob', 'dave'))
+        self.ids['alice'] = self.add_user(
+            'alice', is_creator=True, show_cw_always=True)
         self.ids['frank'] = self.add_user('frank', is_creator=True)
         self.ids['admin'] = self.add_user('admin', is_admin=True)
         self.silver = self.add_tier('alice', 'Silver', 500, 0)
@@ -1150,10 +1161,18 @@ class RouteCase(GatingCase):
         'api.tag_posts': ('GET', '/api/tags/zebratag/posts', 200, False,
                           None),
         'api.for_you_feed': ('GET', '/api/feed/for-you', 200, False, None),
-        'api.list_post_edits': ('GET', '/api/posts/{silver}/edits', None,
-                                False, None),
-        'api.translate_post': ('POST', '/api/posts/{silver}/translate', None,
-                               False, {'lang': 'fr'}),
+        'main.reveal_post': ('GET', '/posts/{silver}/reveal', 404, False,
+                             None),
+        'main.post_history_page': ('GET', '/post/{silver}/history', 404,
+                                   False, None),
+        'main.edit_post_page': ('GET', '/post/{silver}/edit', 403, False,
+                                None),
+        'main.translate_post_text': ('POST', '/post/{silver}/translate', 403,
+                                     False, {'lang': 'fr'}),
+        'api.get_post_history': ('GET', '/api/posts/{silver}/history', 404,
+                                 False, None),
+        'api.get_translation': ('GET', '/api/posts/{silver}/translation'
+                                '?lang=fr', 403, False, None),
         'api.get_post_tips': ('GET', '/api/posts/{silver}/tips', 404, False,
                               None),
         'api.tip_post': ('POST', '/api/posts/{silver}/tips', 404, False,
@@ -1171,6 +1190,9 @@ class RouteCase(GatingCase):
                                    'approves, which is never a post of '
                                    'someone else (a draft is built from open '
                                    'posts only, app.agents.checks)',
+        'api.update_post': 'the author only (403 for anyone else), and it '
+                           'answers with the author\'s own post, which is '
+                           'never locked for them',
         'main.out': 'answers with a redirect, never with text, and a locked '
                     'post has no link to follow '
                     '(test_a_locked_posts_links_are_followed_by_nobody_else)',
@@ -1365,10 +1387,20 @@ class RouteCase(GatingCase):
         client = self.sign_in('carol')
         self.assertEqual(
             client.get('/post/%d' % 2 ** 63).status_code, 404)
-        response = self.app.test_client().get(
-            '/api/posts/%d/edits' % 2 ** 63,
-            headers=self.token_headers('carol'))
-        self.assertEqual(response.status_code, 404)
+        client = self.app.test_client()
+        headers = self.token_headers('carol')
+        oversize = 2 ** 63
+        for response in (
+                client.get('/api/posts/%d/history' % oversize,
+                           headers=headers),
+                client.get('/api/posts/%d/translation?lang=en' % oversize,
+                           headers=headers),
+                client.put('/api/posts/%d' % oversize, headers=headers,
+                           json={'body': 'x'})):
+            self.assertEqual(response.status_code, 404)
+        in_range = client.get('/api/posts/%d/history' % self.plain,
+                              headers=headers)
+        self.assertEqual(in_range.status_code, 200)
         response = self.app.test_client().post(
             '/api/users/%d/bookmarks' % self.ids['carol'],
             headers=self.token_headers('carol'), json={'post_id': 2 ** 63})
@@ -1425,8 +1457,8 @@ class TemplateGuardTests(GatingCase):
 
 
 class TranslateActionTests(GatingCase):
-    """With a translator configured, the Translate link under a post names
-    the post's language, so a post locked for the viewer carries none."""
+    """The Translate control under a post is offered for a post in another
+    language, so a post locked for the viewer carries none."""
 
     def pages(self):
         return ['/post/%d' % self.silver_post,
@@ -1434,27 +1466,27 @@ class TranslateActionTests(GatingCase):
                 '/explore', '/index', '/bookmarks', '/search?q=marmoset',
                 '/tag/zebratag']
 
-    def translate_call(self, post_id):
-        return re.compile(r"translate\(\s*'post%d'" % post_id)
+    def translate_control(self, post_id):
+        return re.compile(r'data-post-translate="%d"' % post_id)
 
     def page(self, username, path):
         return self.sign_in(username).get(path).get_data(as_text=True)
 
     def test_a_reader_of_the_post_is_offered_to_translate_it(self):
-        for username in ('alice', 'bob', 'dave'):
-            for path in ('/post/%d' % self.silver_post, '/user/alice'):
-                with self.subTest(viewer=username, path=path):
-                    html = self.page(username, path)
-                    self.assertRegex(html, self.translate_call(
-                        self.silver_post))
-                    self.assertRegex(html, LANGUAGE_MARKER)
+        with mock.patch('app.gemini.gemini_enabled', return_value=True):
+            for username in ('bob', 'dave'):
+                for path in ('/post/%d' % self.silver_post, '/user/alice'):
+                    with self.subTest(viewer=username, path=path):
+                        html = self.page(username, path)
+                        self.assertRegex(html, self.translate_control(
+                            self.silver_post))
 
     def test_a_stranger_is_not_offered_to_translate_a_locked_post(self):
         for username in ('carol', 'admin', 'erin'):
             for path in self.pages():
                 with self.subTest(viewer=username, path=path):
                     html = self.page(username, path)
-                    self.assertNotRegex(html, self.translate_call(
+                    self.assertNotRegex(html, self.translate_control(
                         self.silver_post))
                     self.assertNotIn('id="translation%d"' % self.silver_post,
                                      html)

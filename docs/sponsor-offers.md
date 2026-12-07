@@ -235,15 +235,15 @@ That function and its argument are the ones this card defines. A page that draws
 many posts can pass the page's `sponsor_usernames(posts)` to `post_view` instead
 of paying one query for each sponsored post.
 
-Two seams belong to other cards and are not edited here. **M0N-119** owns the
-edit page (`/post/<id>/edit`), its Edit link and `PUT /api/posts/<id>`; on
-`main` today the page is a 501 stub and no `PUT /api/posts/<id>` exists. The
-sponsored 409 lives in the **`edit_post` service** (`posts_ext.edits`), not in
-a route, so M0N-119's web page and its API **must call `edit_post`** and let its
-`PostExtError` through; a route that wrote the post itself would skip the 409.
-M0N-119 must also hide the Edit link of a sponsored post: its
-`edit_refusal(post)` needs one more case, `post.sponsor_offer_id is not None`
-("A sponsored post cannot be edited.").
+Two seams belong to the post edit card (M0N-119) and are not edited here: the
+edit page (`/post/<id>/edit`, its Edit link) and `PUT /api/posts/<id>`, both
+built. The sponsored 409 lives in the **`edit_post` service**
+(`posts_ext.edits`), not in a route, so the page and the API both call
+`edit_post` and let its `PostExtError` through; a route that wrote the post
+itself would skip the 409. The page's `edit_refusal(post)` has the same case,
+`post.sponsor_offer_id is not None` ("A sponsored post cannot be edited."), so
+the Edit link of a sponsored post is not offered and the page answers 409 with
+the reason.
 
 ## Notices and audit rows
 

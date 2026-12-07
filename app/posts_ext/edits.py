@@ -29,6 +29,7 @@ from app.posts_ext.warnings import CONTENT_WARNING_MAX
 
 EDIT_WINDOW = timedelta(minutes=30)
 BODY_MAX = 140
+KEEP_WARNING = object()
 
 
 @dataclass
@@ -59,28 +60,35 @@ def naive_utc(value):
 
 
 def clean_body(body):
+    """The trimmed body, or a 400. The length is checked before the text is
+    scanned for characters the database or a reader cannot take, so a huge
+    body is refused without reading all of it."""
     if not isinstance(body, str) or not body.strip():
         raise PostExtError(400, _l('A post cannot be empty.'))
-    refuse_nul(body)
-    body = body.strip()
-    if len(body) > BODY_MAX:
+    trimmed = body.strip()
+    if len(trimmed) > BODY_MAX:
         raise PostExtError(400, _l(
             'A post can be at most %(max)s characters.', max=BODY_MAX))
-    return body
+    refuse_nul(body)
+    return trimmed
 
 
 def clean_content_warning(content_warning):
-    """None or blank means no warning."""
+    """None or blank means no warning. The length is checked before the scan,
+    as for the body."""
     if content_warning is None:
         return None
     if not isinstance(content_warning, str):
         raise PostExtError(400, _l('The content warning must be text.'))
-    refuse_nul(content_warning)
     warning = content_warning.strip()
     if len(warning) > CONTENT_WARNING_MAX:
         raise PostExtError(400, _l(
             'A content warning can be at most %(max)s characters.',
             max=CONTENT_WARNING_MAX))
+    refuse_nul(content_warning)
+    if any(char in warning for char in '\n\r\t'):
+        raise PostExtError(400, _l(
+            'A content warning cannot contain line breaks or tabs.'))
     return warning or None
 
 
@@ -150,12 +158,22 @@ def edit_post(user, post, body, content_warning, now=None):
     detects the language again, which depend on the body alone; the tag
     listener re-tags the post on the flush.
 
-    A content_warning of None means "unchanged" when an admin put the warning
-    on the post (set_content_warning; see admin_set_warning): an author's
-    edit cannot drop it without a word, so an API client that leaves the field
-    out keeps it. Only an explicit blank string removes it, and that version
-    of the warning stays in the post's history. For a warning the author
-    wrote, None is a blank one and removes it.
+    The warning an admin put on the post (set_content_warning; see
+    admin_set_warning) is not the author's to change: whatever content_warning
+    says, blank, new text or None, it stays as it is, nothing is checked or
+    audited for it, and the rest of the edit goes through. Only an admin
+    removes it, and the warning the author writes afterwards is theirs.
+    KEEP_WARNING, which an API client's missing key stands for, leaves any
+    warning as it is, the author's own included. For a warning the author
+    wrote, None or a blank string removes it. A warning is one line: a line
+    break or tab inside it is 400. A warning equal to the stored one is not an
+    edit and is not checked again, so a legacy warning that would fail the
+    checks does not block every edit of the post.
+
+    Whenever the edit changes the warning it also writes a
+    content_warning_removed (blank) or content_warning_added (new text) audit
+    row with the author as actor, the way set_content_warning does for an
+    admin.
 
     The author is checked on the instance before anything is locked, so only
     the author ever holds the post row's lock (FOR NO KEY UPDATE). Every
@@ -177,8 +195,9 @@ def edit_post(user, post, body, content_warning, now=None):
             raise PostExtError(
                 409, _l('A post can only be edited within 30 minutes.'))
         body = clean_body(body)
-        if (content_warning is None and post.content_warning is not None
-                and admin_set_warning(post)):
+        if content_warning is KEEP_WARNING \
+                or content_warning == post.content_warning \
+                or (post.content_warning and admin_set_warning(post)):
             warning = post.content_warning
         else:
             warning = clean_content_warning(content_warning)
@@ -200,6 +219,13 @@ def edit_post(user, post, body, content_warning, now=None):
             db.session.execute(sa.delete(PostTranslation).where(
                 PostTranslation.post_id == post.id))
         AuditLog.record(user, 'post_edited', post=post, version=version)
+        if warning != post.content_warning:
+            if warning is None:
+                AuditLog.record(user, 'content_warning_removed', post=post,
+                                text=post.content_warning)
+            else:
+                AuditLog.record(user, 'content_warning_added', post=post,
+                                text=warning)
         # Set last: a flush between this and the commit would take the post
         # out of session.dirty and the search hook would not re-index the new
         # body.
