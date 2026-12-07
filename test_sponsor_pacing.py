@@ -626,6 +626,52 @@ class PromoteTests(PacingCase):
         self.assertEqual(self.count(
             PromotedView, PromotedView.campaign_id == campaign_id), 0)
 
+    def test_a_failure_in_serving_leaves_the_page_without_the_item(self):
+        with mock.patch.object(pacing, 'serve',
+                               side_effect=RuntimeError('card 4242')):
+            with self.assertLogs(self.app.logger, 'WARNING') as logs:
+                items = self.items()
+        self.assertEqual(items, [])
+        log = ' '.join(logs.output)
+        self.assertIn('RuntimeError', log)
+        self.assertNotIn('4242', log)
+        self.assertEqual(self.count(PromotedView), 0)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 20000)
+
+    def test_a_failure_in_choosing_the_candidates_leaves_no_items(self):
+        error = sa.exc.OperationalError('SELECT 1', {}, Exception('lost'))
+        with mock.patch.object(promote, 'candidates', side_effect=error):
+            with self.assertLogs(self.app.logger, 'WARNING') as logs:
+                items = self.items()
+        self.assertEqual(items, [])
+        self.assertIn('OperationalError', ' '.join(logs.output))
+        self.assertEqual(self.items()[0].post.id, self.post.id)
+
+    def test_a_failure_stops_the_choosing_and_keeps_the_items_before_it(self):
+        second = self.sponsor(self.campaign_id)
+        real = pacing.serve
+        calls = []
+
+        def serve_then_fail(*args, **kwargs):
+            calls.append(args[1].id)
+            if len(calls) == 2:
+                raise RuntimeError('boom')
+            return real(*args, **kwargs)
+
+        with mock.patch.object(pacing, 'serve', side_effect=serve_then_fail):
+            with self.assertLogs(self.app.logger, 'WARNING'):
+                items = self.items(ids=list(range(100000, 100025)))
+        self.assertEqual([item.post.id for item in items], [second.id])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.count(PromotedView), 1)
+
+    def test_serving_commits_without_expiring_what_the_page_shows(self):
+        items = self.items()
+        self.assertIn('username', self.fan.__dict__)
+        self.assertIn('body', items[0].post.__dict__)
+        self.assertTrue(db.session().expire_on_commit)
+        self.assertEqual(self.count(PromotedView), 1)
+
 
 class StatsTests(PacingCase):
     def setUp(self):
@@ -789,6 +835,17 @@ class PageTests(PacingCase):
         self.assertIn('data-testid="promoted-item-%d"' % self.post.id, html)
         self.assertEqual(self.count(PromotedView), 1)
         self.assertEqual(self.campaign_balance(self.campaign_id), 19999)
+
+    def test_a_failure_while_serving_does_not_break_the_page(self):
+        self.own_posts(10)
+        with mock.patch.object(pacing, 'serve',
+                               side_effect=RuntimeError('boom')):
+            with self.assertLogs(self.app.logger, 'WARNING'):
+                html = self.home()
+        self.assertNotIn('promoted-item-', html)
+        self.assertIn('>fan post 9<', html)
+        self.assertEqual(self.count(PromotedView), 0)
+        self.assertEqual(self.campaign_balance(self.campaign_id), 20000)
 
     def test_a_short_page_has_no_promoted_item(self):
         self.own_posts(9)

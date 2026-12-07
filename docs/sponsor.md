@@ -231,7 +231,13 @@ follows (`user_topic`), the post is visible, and neither the brand nor the
 creator blocked the viewer or is blocked by them. The viewer's own posts, the
 posts of their own campaigns and the posts already on the page are skipped, and
 a post the viewer has not been charged for today comes before one they have.
-Each served item is committed at once.
+Each served item is committed at once, and the commit does not expire the
+page's posts (a plain commit would have the template reload each post and
+author left to show, a query apiece). `page_items` never raises: the candidates
+are chosen in one savepoint and each candidate is served in one of its own, and
+a failure in either, or in the commit, is logged by the exception's class
+alone and ends the choosing, so the page shows the items chosen before it, or
+none, and renders as usual.
 
 The page asks through the template globals in `app/main/sponsor_hooks.py`:
 `promoted_after(post, posts)` (used by `_promoted_item.html`, which `index.html`

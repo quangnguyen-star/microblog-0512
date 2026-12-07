@@ -11,10 +11,12 @@ their own posts and the posts of a brand they run are never shown to them.
 Serving a candidate is `pacing.serve`: it takes the price from the hourly and
 the daily slot, or refuses, and a post charged to the viewer earlier the same
 day is shown again for free. `page_items` commits after each candidate so the
-money and the locks never wait for the page to render.
+money and the locks never wait for the page to render, and it never raises: a
+step that fails costs the page its promoted items, never the page.
 """
 from dataclasses import dataclass
 import sqlalchemy as sa
+from flask import current_app
 from app import db
 from app.creator import gating
 from app.models import Campaign, Offer, Post, PromotedView, UserBlock
@@ -27,6 +29,12 @@ PAGE_SPAN = 10
 
 # At most this many candidates are looked at for one page.
 CANDIDATES_MAX = 20
+
+# What `serve_one` answers when the viewer may not read the post (LOCKED) and
+# when serving failed (FAILED); the other answers are `pacing.CHARGED`,
+# `pacing.REPEAT` and None (refused).
+LOCKED = 'locked'
+FAILED = 'failed'
 
 
 @dataclass(frozen=True)
@@ -73,29 +81,88 @@ def candidate_query(viewer, topics, exclude_ids, day):
         .limit(CANDIDATES_MAX))
 
 
+def log_failure(step, exc):
+    """Say that `step` failed, by the class of the exception only."""
+    current_app.logger.warning('promoted items: %s failed: %s', step,
+                               type(exc).__name__)
+
+
+def commit_page():
+    """Commit without expiring what the page is made of: a plain commit would
+    have the template reload each post and author it has left to show with a
+    query of its own."""
+    session = db.session()
+    expire = session.expire_on_commit
+    session.expire_on_commit = False
+    try:
+        session.commit()
+    finally:
+        session.expire_on_commit = expire
+
+
+def serve_one(campaign_id, post, viewer, now):
+    """`pacing.serve` for one candidate, committed at once, or LOCKED when
+    the viewer may not read the post. It runs in a savepoint, so a failure
+    undoes what it took and leaves the page as it was, and answers FAILED."""
+    try:
+        with db.session.begin_nested():
+            if gating.locked_for(post, viewer):
+                return LOCKED
+            outcome = pacing.serve(campaign_id, post, viewer, now)
+    except Exception as exc:
+        log_failure('serving', exc)
+        return FAILED
+    try:
+        commit_page()
+    except Exception as exc:
+        db.session.rollback()
+        log_failure('the commit', exc)
+        return FAILED
+    return outcome
+
+
+def candidates(viewer, post_ids, day):
+    """The posts that may be promoted to `viewer` on `day` with their
+    campaign's id, none when the viewer follows no topic. One query for the
+    page, whatever its size."""
+    topics = user_topics(viewer)
+    if not topics:
+        return []
+    return db.session.execute(
+        candidate_query(viewer, topics, list(post_ids), day)).all()
+
+
 def page_items(viewer, post_ids, now=None):
     """The promoted items for a page showing the posts `post_ids` to
     `viewer`, in the order of its slots: at most `slots_for(len(post_ids))`,
     none outside the serving hours. Each item is charged to its campaign (see
-    `pacing.serve`), and each charge is committed here."""
+    `pacing.serve`), and each charge is committed here.
+
+    A failure, in choosing the candidates or in serving one, is logged by the
+    class of its exception and ends the choosing: the page shows the items
+    that were chosen before it, or none."""
     now = now or utcnow()
     slots = slots_for(len(post_ids))
     if not slots or not pacing.is_serving_hour(now):
         return []
-    topics = user_topics(viewer)
-    if not topics:
+    try:
+        with db.session.begin_nested():
+            rows = candidates(viewer, post_ids, now.date())
+    except Exception as exc:
+        log_failure('choosing the candidates', exc)
         return []
-    rows = db.session.execute(
-        candidate_query(viewer, topics, list(post_ids), now.date())).all()
     items = []
     refused = set()
     for post, campaign_id in rows:
         if len(items) == slots:
             break
-        if campaign_id in refused or gating.locked_for(post, viewer):
+        if campaign_id in refused:
             continue
-        outcome = pacing.serve(campaign_id, post, viewer, now)
-        db.session.commit()
+        outcome = serve_one(campaign_id, post, viewer, now)
+        if outcome == FAILED:
+            break
+        if outcome == LOCKED:
+            continue
         if outcome is None:
             refused.add(campaign_id)
             continue
