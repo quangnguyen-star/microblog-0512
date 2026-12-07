@@ -698,12 +698,12 @@ def retry_scoring(user, room_id):
     failed to score or came out unavailable. Returns the report as
     `get_report` shows it, pending. The job takes it from there.
 
-    A failed or unavailable report did not count toward the monthly quota,
-    and a retry makes it count again, so it is refused with the quota message
-    when the month has no room left. Raises PracticeError: 404; 409 for a
-    report that is not failed or unavailable, an unavailable one while there
-    is still no key, or one that another request moved first; 429 over the
-    quota (with retry_after)."""
+    A failed report did not count toward the monthly quota, and a retry makes
+    it count again, so it is refused with the quota message when the month
+    has no room left. An unavailable one counted already and needs no free
+    slot. Raises PracticeError: 404; 409 for a report that is not failed or
+    unavailable, an unavailable one while there is still no key, or one that
+    another request moved first; 429 over the quota (with retry_after)."""
     room = rooms.find_room(user, room_id)
     room_id = room.id
     status = db.session.scalar(sa.select(PracticeReport.status).where(
@@ -713,7 +713,8 @@ def retry_scoring(user, room_id):
             'Only a report that could not be scored can be tried again.'))
     if status == UNAVAILABLE and not gemini.gemini_enabled():
         raise PracticeError(409, UNAVAILABLE_TEXT)
-    check_quota(user)
+    if status == FAILED:
+        check_quota(user)
     queued = db.session.execute(
         sa.update(PracticeReport)
         .where(PracticeReport.room_id == room_id,

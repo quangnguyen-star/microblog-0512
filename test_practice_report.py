@@ -1206,19 +1206,17 @@ class RetryTests(ReportCase):
         scoring.retry_scoring(self.alice, failed.id)
         self.assertEqual(self.report_of(failed).status, 'pending')
 
-    def test_an_unavailable_retry_needs_a_free_slot_too(self):
+    def test_an_unavailable_retry_needs_no_free_slot(self):
         self.alice.practice_quota = 1
         db.session.commit()
         unavailable = self.finished_room()
         self.run()
         self.assertEqual(self.report_of(unavailable).status, 'unavailable')
-        self.open_room()
+        self.assertEqual(quota.quota_status(self.alice)['remaining'], 0)
         self.enable_gemini()
-        with self.assertRaises(PracticeError) as caught:
-            scoring.retry_scoring(self.alice, unavailable.id)
-        self.assertEqual(caught.exception.status, 429)
-        self.assertGreater(caught.exception.retry_after, 0)
-        self.assertEqual(self.report_of(unavailable).status, 'unavailable')
+        scoring.retry_scoring(self.alice, unavailable.id)
+        self.assertEqual(self.report_of(unavailable).status, 'pending')
+        self.assertEqual(quota.quota_status(self.alice)['used'], 1)
 
     def test_a_retry_that_lost_the_row_is_a_409(self):
         room = self.finished_room()
@@ -1288,24 +1286,25 @@ class QuotaTests(ReportCase):
                 self.set_report(room, status=status)
                 self.assertEqual(quota.quota_status(self.alice)['used'], 1)
 
-    def test_a_report_that_could_not_be_had_does_not_count(self):
+    def test_a_room_completed_without_ai_counts(self):
         room = self.finished_room()
-        for status in ('failed', 'unavailable'):
-            with self.subTest(status=status):
-                self.set_report(room, status=status)
-                self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+        self.set_report(room, status='unavailable')
+        self.assertEqual(quota.quota_status(self.alice)['used'], 1)
 
-    def test_a_room_scored_with_no_key_is_not_charged(self):
+    def test_a_room_whose_report_failed_does_not_count(self):
+        room = self.finished_room()
+        self.set_report(room, status='failed', attempts=3)
+        self.assertEqual(quota.quota_status(self.alice)['used'], 0)
+
+    def test_rooms_scored_with_no_key_use_the_quota(self):
         rooms_ = [self.finished_room() for _ in range(3)]
         self.refused()
         self.run()
         self.assertEqual(
             {self.report_of(room).status for room in rooms_},
             {'unavailable'})
-        self.assertEqual(quota.quota_status(self.alice)['used'], 0)
-        self.assertIsNone(quota.check_quota(self.alice))
-        self.set_report(rooms_[0], status='pending')
-        self.assertEqual(quota.quota_status(self.alice)['used'], 1)
+        self.assertEqual(quota.quota_status(self.alice)['used'], 3)
+        self.refused()
 
     def test_a_room_that_failed_to_score_does_not_count(self):
         rooms_ = [self.finished_room() for _ in range(3)]

@@ -45,7 +45,7 @@ An attempt that got no usable answer (a failed call, or an answer that is still 
 
 ## Retrying
 
-`scoring.retry_scoring(user, room_id)` queues a `failed` report again with 3 fresh attempts, or an `unavailable` one once there is a key, and returns the pending report; the job takes it from there. Anything else is a 409. A failed or unavailable report does not count toward the quota and a retry makes it count again, so a retry that would go over the quota is a 429.
+`scoring.retry_scoring(user, room_id)` queues a `failed` report again with 3 fresh attempts, or an `unavailable` one once there is a key, and returns the pending report; the job takes it from there. Anything else is a 409. A failed report does not count toward the quota and a retry makes it count again, so a retry that would go over the quota is a 429. An unavailable report counts already (see the quota), so its retry needs no free slot.
 
 ## Sharing
 
@@ -61,7 +61,7 @@ A share is a `practice_share` row with a token from `secrets.token_urlsafe(32)` 
 
 `quota.quota_status(user, now=None)` returns `{limit, used, remaining, month, resets_at}` and `quota.check_quota(user, now=None)` raises a 429 with the quota message when `used >= limit`; the 429 carries `retry_after`, the seconds to the start of the next month. `check_quota` only reads, which is right for a page's quick refusal and for `retry_scoring`. What holds the quota is `rooms.create_room`: it calls `quota.lock_quota`, which locks the user's row and checks, and stores a placeholder room that counts from then on, in one transaction and before any Gemini call, so two starts at the same moment cannot both fit and a start that fails before the room is usable gives its slot back. With a key a start also takes one of 10 a day (`rooms.OPENINGS_PER_DAY`, `usage.reserve`, scope `practice_open`): a 429 whose `retry_after` is the seconds to the UTC midnight. The scoring has no global cap: the ticket asks for none.
 
-The limit is 3 a month (`quota.DEFAULT_QUOTA`); `User.practice_quota` overrides it and 0 closes the door. A month is a calendar month in UTC and a room belongs to the month it was opened in. These count: an open room, or one still being made, that was active in the last 30 minutes; a completed room whose report is pending or scored, and a completed room with no report row. An abandoned room does not count, and neither does a room whose report could not be had, `failed` or `unavailable` (no key): a user is never charged for a report they could not get.
+The limit is 3 a month (`quota.DEFAULT_QUOTA`); `User.practice_quota` overrides it and 0 closes the door. A month is a calendar month in UTC and a room belongs to the month it was opened in. These count: an open room, or one still being made, that was active in the last 30 minutes; a completed room whose report is not `failed` (pending, scored or `unavailable`: a room completed without AI counts), and a completed room with no report row. An abandoned room does not count, and neither does a room that failed to score (`failed`): a user is never charged for a report that scoring could not give them.
 
 `quota.set_quota(admin, user, limit)` sets `User.practice_quota` (a whole number from 0 to 1,000, as a number or its digits, or `None` for the default) and audits `practice_quota_set` with `{limit, previous}`. Only an administrator may (403); a user that does not exist is a 404; a bad limit is a 400.
 

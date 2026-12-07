@@ -7,11 +7,12 @@ month it was opened in. These rooms count:
 - an open room (created or in_progress) or one whose first question is
   still being made, that has been active in the last 30 minutes: it is not
   abandoned yet;
-- a completed room whose report is pending (still being scored) or ok.
+- a completed room whose report is not `failed`: one still being scored
+  and one completed without AI (`unavailable`, the key is missing) included.
 
-An abandoned room does not count, and neither does one whose report could
-not be had, `failed` or `unavailable` (the key is missing), so a user is
-never charged for a report they could not get.
+An abandoned room does not count, and neither does one that failed to score,
+so a user is never charged for a report they could not get because scoring
+broke.
 
 `check_quota` is a read: the quick refusal for a page, and for a retry. What
 holds the quota is `rooms.create_room`, which calls `lock_quota` and stores
@@ -26,8 +27,7 @@ from app import db
 from app.models import AuditLog, PracticeReport, PracticeRoom, User
 from app.moderation import utcnow
 from app.practice import (
-    COMPLETED, CREATING, FAILED, IDLE_MINUTES, OPEN_STATUSES, UNAVAILABLE,
-    PracticeError)
+    COMPLETED, CREATING, FAILED, IDLE_MINUTES, OPEN_STATUSES, PracticeError)
 
 DEFAULT_QUOTA = 3
 QUOTA_MAX = 1000
@@ -70,7 +70,7 @@ def counted_rooms(now):
                 PracticeRoom.last_activity_at > idle_cutoff),
         sa.and_(PracticeRoom.status == COMPLETED,
                 sa.or_(PracticeReport.status.is_(None),
-                       PracticeReport.status.not_in((FAILED, UNAVAILABLE)))))
+                       PracticeReport.status != FAILED)))
     return (sa.select(PracticeRoom.id, PracticeRoom.user_id)
             .outerjoin(PracticeReport,
                        PracticeReport.room_id == PracticeRoom.id)
