@@ -1,0 +1,13 @@
+{%- if why_lines is defined and post.id in why_lines %}
+                <div class="small text-body-secondary mt-2" data-testid="why-{{ post.id }}">
+                    <span class="fw-semibold">{{ _('Why am I seeing this?') }}</span>
+                    <span data-testid="why-text-{{ post.id }}">{{ why_lines[post.id] }}</span>
+                </div>
+{%- if current_user.is_authenticated and post.user_id != current_user.id %}
+                <form class="mt-1" method="post" action="{{ url_for('main.show_less_post', post_id=post.id) }}">
+                    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                    <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" aria-label="{{ _('Show less like this: post by %(author)s', author=post.author.username) }}" data-testid="show-less-{{ post.id }}">{{ _('Show less like this') }}</button>
+                </form>
+{%- endif -%}
+{%- endif -%}
