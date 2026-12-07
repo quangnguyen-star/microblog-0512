@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% import "bootstrap_wtf.html" as wtf %}
+
+{% block content %}
+    <p><a href="{{ url_for('main.articles') }}">{{ _('All articles') }}</a></p>
+    <h1>{{ _('Call to action domains') }}</h1>
+    <p class="text-body-secondary">{{ _('An article may link its call to action button to one of these domains or to a subdomain of one. Removing a domain does not change an article, but an article with a link on it cannot be published until the link is changed.') }}</p>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="cta-domain-error">{{ error }}</div>
+    {% endif %}
+    <form class="row g-2 align-items-end mb-4" method="post" action="{{ url_for('main.cta_domains') }}" novalidate data-testid="cta-domain-form">
+        {{ form.hidden_tag() }}
+        <div class="col-auto">
+            {{ form.domain.label(class='form-label') }}
+            {{ form.domain(class='form-control', placeholder='example.com', maxlength=255) }}
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="cta-domain-add">{{ _('Add domain') }}</button>
+        </div>
+    </form>
+
+    {% if rows %}
+    <ul class="list-group" data-testid="cta-domains-list">
+        {% for row in rows %}
+        <li class="list-group-item d-flex justify-content-between align-items-center" data-testid="cta-domain-{{ row.domain }}">
+            <span class="text-break">{{ row.domain }}</span>
+            <form method="post" action="{{ url_for('main.cta_domain_remove', domain=row.domain) }}">
+                {{ remove_form.csrf_token(id=False) if remove_form.csrf_token }}
+                <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="cta-domain-remove-{{ row.domain }}" aria-label="{{ _('Remove %(domain)s', domain=row.domain) }}">{{ _('Remove') }}</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p data-testid="cta-domains-empty">{{ _('No domain is allowed yet, so no article can have a call to action.') }}</p>
+    {% endif %}
+{% endblock %}

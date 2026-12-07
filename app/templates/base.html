@@ -13,6 +13,7 @@
         rel="stylesheet"
         integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
         crossorigin="anonymous">
+    {% block head %}{% endblock %}
   </head>
   <body>
     <nav class="navbar navbar-expand-lg bg-body-tertiary">
@@ -69,6 +70,9 @@
             {% if current_user.is_authenticated and current_user.can_moderate() %}
             <li class="nav-item">
               <a class="nav-link" href="{{ url_for('main.moderation_queue') }}" data-testid="nav-moderation">{{ _('Moderation') }}</a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="{{ url_for('main.moderation_lists') }}" data-testid="nav-list-reports">{{ _('List reports') }}</a>
             </li>
             {% endif %}
             {% if current_user.is_authenticated and current_user.is_admin %}
