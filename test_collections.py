@@ -386,7 +386,7 @@ class CollectionServiceTests(CollectionCase):
         self.assertEqual(self.order_of(collection), [])
         self.refused(400, order.set_order, collection, self.alice, [1])
 
-    def test_an_unavailable_post_is_a_placeholder_for_the_owner_only(self):
+    def test_an_unavailable_post_is_a_placeholder_for_every_viewer(self):
         collection = self.make(is_public=True)
         shown = self.add_post('this one shows', gif_url=GIF)
         hidden = self.add_post(SECRET, hidden=True, gif_url=GIF)
@@ -398,30 +398,29 @@ class CollectionServiceTests(CollectionCase):
                            position=number)
             for number, post in ((1, hidden), (2, removed)))
         db.session.commit()
-        items = list(db.session.scalars(
-            service.items_query(collection, self.alice)))
+        items = list(db.session.scalars(service.items_query(collection)))
         self.assertEqual(len(items), 3)
-        for viewer in (self.bob, self.root, None):
+        for viewer in (self.alice, self.bob, self.root, None):
             data = service.item_dicts(collection, items, viewer)
-            self.assertEqual([item['post_id'] for item in data], [shown.id],
-                             viewer)
+            self.assertEqual([item['available'] for item in data],
+                             [True, False, False], viewer)
+            self.assertEqual([item['position'] for item in data], [0, 1, 2])
             self.assertEqual(data[0]['post']['body'], 'this one shows')
             self.assertEqual(data[0]['url'], '/post/%d' % shown.id)
             self.assertNotIn(SECRET, repr(data))
-            self.assertEqual(
-                list(db.session.scalars(
-                    service.items_query(collection, viewer))), items[:1])
+            self.assertNotIn(GIF, repr(data[1:]))
+            for item in data[1:]:
+                self.assertIsNone(item['post'])
+                self.assertIsNone(item['url'])
+                self.assertIs(item['message'], UNAVAILABLE)
+                self.assertNotIsInstance(item['message'], str)
         owner_view = service.item_dicts(collection, items, self.alice)
         self.assertEqual([item['post_id'] for item in owner_view],
                          [shown.id, hidden.id, removed.id])
-        self.assertEqual([item['available'] for item in owner_view],
-                         [True, False, False])
-        for item in owner_view[1:]:
-            self.assertIsNone(item['post'])
-            self.assertIsNone(item['url'])
-            self.assertIs(item['message'], UNAVAILABLE)
-            self.assertNotIsInstance(item['message'], str)
-        self.assertNotIn(SECRET, repr(owner_view))
+        for viewer in (self.bob, self.root, None):
+            data = service.item_dicts(collection, items, viewer)
+            self.assertEqual([item['post_id'] for item in data],
+                             [shown.id, None, None], viewer)
         with self.app.test_request_context():
             self.assertEqual(str(UNAVAILABLE), 'Post unavailable')
 
@@ -429,32 +428,32 @@ class CollectionServiceTests(CollectionCase):
         collection = self.make(is_public=True)
         by_carol = self.add_post('carol writes', author=self.carol)
         self.fill(collection, [by_carol])
-        items = list(db.session.scalars(
-            service.items_query(collection, self.alice)))
-        self.assertTrue(
-            service.item_dicts(collection, items, self.bob)[0]['available'])
+        items = list(db.session.scalars(service.items_query(collection)))
+
+        def seen(viewer):
+            return [(item['post_id'], item['available'], item['post'])
+                    for item in service.item_dicts(collection, items, viewer)]
+
+        self.assertTrue(seen(self.bob)[0][1])
         db.session.add(UserBlock(blocker_id=self.bob.id,
                                  blocked_id=self.carol.id))
         db.session.commit()
-        self.assertEqual(service.item_dicts(collection, items, self.bob), [])
+        self.assertEqual(seen(self.bob), [(None, False, None)])
         db.session.add(UserBlock(blocker_id=self.carol.id,
                                  blocked_id=self.dana.id))
         db.session.commit()
-        self.assertEqual(service.item_dicts(collection, items, self.dana),
-                         [])
+        self.assertEqual(seen(self.dana), [(None, False, None)])
         db.session.add(UserBlock(blocker_id=self.alice.id,
                                  blocked_id=self.carol.id))
         db.session.commit()
-        mine = service.item_dicts(collection, items, self.alice)
-        self.assertEqual([(item['post_id'], item['available'], item['post'])
-                          for item in mine], [(by_carol.id, False, None)])
+        self.assertEqual(seen(self.alice), [(by_carol.id, False, None)])
 
     def test_a_locked_post_shows_the_locked_placeholder(self):
         collection = self.make(is_public=True)
         locked = self.add_post(SECRET, gif_url=GIF)
         self.fill(collection, [locked])
         items = list(db.session.scalars(
-            service.items_query(collection, self.alice)))
+            service.items_query(collection)))
         with self.app.test_request_context():
             with mock.patch('app.creator.gating.locked_for',
                             return_value=True):
@@ -739,19 +738,14 @@ class CollectionApiTests(CollectionCase):
             data = response.get_json()
             items = data['items']
             self.assertEqual(items[0]['post']['body'], 'first shows')
-            if viewer is self.alice:
-                self.assertEqual([item['available'] for item in items],
-                                 [True, False, True])
-                self.assertEqual(items[2]['post']['body'], 'third shows')
-                self.assertEqual(items[1]['message'], 'Post unavailable')
-                self.assertIsNone(items[1]['post'])
-                self.assertEqual(items[1]['post_id'], second.id)
-                self.assertEqual(data['_meta']['total_items'], 3)
-            else:
-                self.assertEqual([item['post_id'] for item in items],
-                                 [first.id, third.id])
-                self.assertTrue(all(item['available'] for item in items))
-                self.assertEqual(data['_meta']['total_items'], 2)
+            self.assertEqual([item['available'] for item in items],
+                             [True, False, True])
+            self.assertEqual(items[2]['post']['body'], 'third shows')
+            self.assertEqual(items[1]['message'], 'Post unavailable')
+            self.assertIsNone(items[1]['post'])
+            self.assertEqual(items[1]['post_id'],
+                             second.id if viewer is self.alice else None)
+            self.assertEqual(data['_meta']['total_items'], 3)
         second.hidden = False
         db.session.commit()
         items = self.call('get', self.url(collection, '/posts'),
@@ -772,11 +766,17 @@ class CollectionApiTests(CollectionCase):
         self.assertNotIn(SECRET, response.get_data(as_text=True))
         self.assertNotIn('by a blocked author',
                          response.get_data(as_text=True))
-        self.assertEqual(response.get_json()['items'], [])
-        self.assertEqual(response.get_json()['_meta']['total_items'], 0)
+        data = response.get_json()
+        self.assertEqual([item['available'] for item in data['items']],
+                         [False, False])
+        self.assertEqual([item['post_id'] for item in data['items']],
+                         [None, None])
+        self.assertEqual(data['_meta']['total_items'], 2)
         seen = self.call('get', self.url(collection, '/posts'),
                          self.root).get_json()['items']
-        self.assertEqual([item['post_id'] for item in seen], [blocked.id])
+        self.assertEqual([item['available'] for item in seen], [False, True])
+        self.assertEqual([item['post_id'] for item in seen],
+                         [None, blocked.id])
         mine = self.call('get', self.url(collection, '/posts'),
                          self.alice).get_json()['items']
         self.assertEqual([item['available'] for item in mine], [False, True])
@@ -947,7 +947,7 @@ class SavedPostTests(CollectionCase):
         db.session.commit()
         self.assertEqual(self.order_of(collection), [post.id])
         items = list(db.session.scalars(
-            service.items_query(collection, self.alice)))
+            service.items_query(collection)))
         self.assertTrue(
             service.item_dicts(collection, items, self.alice)[0]['available'])
         self.refused(409, service.add_post, collection, self.alice, post.id)
@@ -1319,7 +1319,7 @@ class ReviewFixTests(CollectionCase):
             self.call('patch', self.url(collection), self.bob,
                       json={'slug': 'x'}).status_code, 404)
 
-    def test_the_post_count_is_what_the_viewer_may_read(self):
+    def test_the_post_count_is_every_post_in_the_collection(self):
         collection = self.make(is_public=True)
         posts = [self.add_post('p%d' % number) for number in range(3)]
         by_carol = self.add_post('by carol', author=self.carol)
@@ -1331,18 +1331,17 @@ class ReviewFixTests(CollectionCase):
         service.follow_collection(self.bob, collection)
         service.follow_collection(self.root, collection)
 
-        def count(viewer, url=None):
-            return self.call('get', url or self.url(collection),
+        def count(viewer):
+            return self.call('get', self.url(collection),
                              viewer).get_json()['post_count']
 
-        self.assertEqual(count(self.alice), 4)
-        self.assertEqual(count(self.bob), 2)
-        self.assertEqual(count(self.root), 3)
+        for viewer in (self.alice, self.bob, self.root):
+            self.assertEqual(count(viewer), 4)
         self.assertEqual(service.collection_dict(collection, None)
-                         ['post_count'], 3)
+                         ['post_count'], 4)
         listed = self.call('get', '/api/collections/following',
                            self.bob).get_json()['items']
-        self.assertEqual([item['post_count'] for item in listed], [2])
+        self.assertEqual([item['post_count'] for item in listed], [4])
         mine = self.call('get', '/api/collections',
                          self.alice).get_json()['items']
         self.assertEqual([item['post_count'] for item in mine], [4])
