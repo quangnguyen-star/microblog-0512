@@ -2,11 +2,14 @@
 {%- if post.content_warning %}
                 <div class="mb-1" data-testid="content-warning-{{ post.id }}">
                     <span class="badge text-bg-warning">{{ _('Content warning') }}</span>
-                    <span data-testid="content-warning-text-{{ post.id }}">{{ post.content_warning }}</span>
+                    <span id="content-warning-text-{{ post.id }}" data-testid="content-warning-text-{{ post.id }}">{{ post.content_warning }}</span>
 {%- if card_hides %}
                     {{ post_ext_script() }}<button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-post-ext="reveal"
+                            aria-controls="post{{ post.id }}" aria-describedby="content-warning-text-{{ post.id }}"
+                            aria-label="{{ _('Show post: %(warning)s', warning=post.content_warning) }}"
                             data-post="{{ post.id }}" data-url="{{ url_for('main.reveal_post', post_id=post.id) }}"
                             data-label-failed="{{ _('The post could not be shown. Try again.') }}"
+                            data-label-reload="{{ _('Reload the page and try again.') }}"
                             data-testid="show-post-{{ post.id }}">{{ _('Show post') }}</button>
                     <span class="small text-danger" role="alert" data-reveal-error hidden
                           data-testid="show-post-error-{{ post.id }}"></span>

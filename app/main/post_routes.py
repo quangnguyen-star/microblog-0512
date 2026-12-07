@@ -14,8 +14,9 @@ from flask_babel import _, lazy_gettext as _l
 from flask_login import current_user, login_required
 from flask_wtf import FlaskForm
 from markupsafe import Markup
-from wtforms import BooleanField, SelectField, StringField, SubmitField, \
-    TextAreaField
+from wtforms import BooleanField, HiddenField, SelectField, StringField, \
+    SubmitField, TextAreaField
+from wtforms.validators import Optional
 from app import db
 from app.api.bookmarks import MAX_POST_ID
 from app.api.translation import ensure_readable, translate_for
@@ -27,8 +28,8 @@ from app.models import Post
 from app.moderation import utcnow
 from app.post_view import post_view
 from app.posts_ext import PostExtError
-from app.posts_ext.edits import EDIT_WINDOW, edit_post, naive_utc, \
-    post_history
+from app.posts_ext.edits import EDIT_WINDOW, admin_set_warning, edit_post, \
+    naive_utc, post_history
 from app.posts_ext.translation import SUPPORTED_LANGUAGES
 from app.posts_ext.warnings import set_content_warning
 
@@ -51,33 +52,48 @@ class TranslateForm(FlaskForm):
 
 class EditPostForm(FlaskForm):
     """No length validators on purpose: edit_post owns the messages, the
-    form only guards CSRF."""
+    form only guards CSRF. `shown_warning` is the warning the form was
+    rendered with, so the save can tell a field the author left alone from
+    one they changed."""
     body = TextAreaField(_l('Your post'), filters=[normalize_newlines])
     content_warning = StringField(
         _l('Content warning (optional)'), filters=[strip_whitespace])
+    shown_warning = HiddenField(filters=[strip_whitespace])
     submit = SubmitField(_l('Save changes'))
 
 
 class LanguageSettingsForm(FlaskForm):
-    language = SelectField(_l('Preferred language'))
+    """The empty choice is no preference: Translate then follows the language
+    of the page. It is also what a person who never chose one is shown, so
+    saving the switch alone does not pin a language for good. A request with
+    no language at all is a save of the switch alone (Optional)."""
+    language = SelectField(_l('Preferred language'), validators=[Optional()])
     show_cw_always = BooleanField(
         _l('Always show posts with content warnings'))
     submit = SubmitField(_l('Save'))
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.language.choices = [
-            (code, str(LANGUAGE_LABELS[code])) for code in SUPPORTED_LANGUAGES]
+        self.language.choices = [('', _('Same as the page language'))] + [
+            (code, str(LANGUAGE_LABELS.get(code, code)))
+            for code in SUPPORTED_LANGUAGES]
+
+
+def visible_post(post_id):
+    """The post as the signed-in viewer may see it, or None: an admin sees a
+    hidden one, and nobody sees the announcement of an unpublished article."""
+    if not 0 < post_id <= MAX_POST_ID:
+        return None
+    return db.session.scalar(sa.select(Post).where(
+        Post.id == post_id,
+        *feed_filter(current_user, strict=False, mutes=False)))
 
 
 def visible_post_or_404(post_id):
-    """The post as the signed-in viewer may see it: an admin sees a hidden
-    one, and nobody sees the announcement of an unpublished article."""
-    if not 0 < post_id <= MAX_POST_ID:
+    post = visible_post(post_id)
+    if post is None:
         abort(404)
-    return db.first_or_404(sa.select(Post).where(
-        Post.id == post_id,
-        *feed_filter(current_user, strict=False, mutes=False)))
+    return post
 
 
 def target_language(user):
@@ -104,9 +120,11 @@ def warning_hides(post, viewer):
 def translate_target(post, viewer):
     """The language to offer to translate `post` into for `viewer`, or None
     when there is nothing to offer: a visitor, the viewer's own post, a hidden
-    one, a post whose language is not known or is already the target."""
+    one, a subscriber-only one the viewer cannot read, a post whose language
+    is not known or is already the target."""
     if not getattr(viewer, 'is_authenticated', False) \
-            or post.user_id == viewer.id or post.hidden or not post.language:
+            or post.user_id == viewer.id or post.hidden or not post.language \
+            or post_view(post, viewer).locked:
         return None
     target = target_language(viewer)
     return None if post.language == target else target
@@ -145,7 +163,8 @@ def post_ext_script():
 @bp.app_template_global('language_settings_form')
 def language_settings_form():
     return LanguageSettingsForm(
-        formdata=None, language=target_language(current_user),
+        formdata=None,
+        language=getattr(current_user, 'preferred_language', None) or '',
         show_cw_always=bool(getattr(current_user, 'show_cw_always', False)))
 
 
@@ -155,10 +174,20 @@ def translate_post_text(post_id):
     """What Translate on a card calls: JSON in, JSON out. Gemini answers in
     30 to 50 seconds, so the page (static/post_ext.js) waits with a working
     state and gives up after 70."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not all(
+            isinstance(data.get(key, ''), str)
+            for key in ('lang', 'csrf_token')):
+        return {'error': _('Your request could not be completed.')}, 400
     form = TranslateForm()
     if not form.validate_on_submit():
+        if form.errors.get('csrf_token'):
+            return {'error': _('Reload the page and try again.'),
+                    'reload': True}, 400
         return {'error': _('Your request could not be completed.')}, 400
-    post = visible_post_or_404(post_id)
+    post = visible_post(post_id)
+    if post is None:
+        return {'error': _('Post not found.')}, 404
     lang = form.lang.data
     try:
         translation = translate_for(
@@ -173,12 +202,13 @@ def translate_post_text(post_id):
 @login_required
 def reveal_post(post_id):
     """The text and GIF of a post a card left out because of its content
-    warning, and the tag links that go under them."""
+    warning, and the event card and tag links that go under them."""
     post = visible_post_or_404(post_id)
     shown = post_view(post, current_user)
+    event = render_template('events/_event_card.html', post=post)
     tags = render_template('post/body/_tags.html', post=post, shown=shown)
     return {'body': str(shown.body), 'gif_url': shown.gif_url,
-            'tags_html': tags.strip()}
+            'event_html': event.strip(), 'tags_html': tags.strip()}
 
 
 def change_warning(post_id, text, done):
@@ -219,10 +249,39 @@ def remove_content_warning(post_id):
     return change_warning(post_id, None, _('Content warning removed.'))
 
 
+def warning_locked(post):
+    """Whether the warning on `post` is one an admin put there, which the
+    author cannot change from the edit page."""
+    return bool(post.content_warning) and admin_set_warning(post)
+
+
+def warning_to_save(post, form):
+    """The content warning to hand edit_post. A field the author did not
+    touch (it still holds the warning the form was rendered with) is not an
+    edit: None when the post has no warning or an admin put it there, which
+    edit_post then leaves alone, and the warning as it stands for one the
+    author wrote, since None would remove that. This holds when the warning
+    changed after the form was rendered, so a blank field cannot remove a
+    warning an admin added meanwhile. A changed field is an explicit edit, a
+    blank one removing the warning, and so is a form with no
+    `shown_warning` to compare with."""
+    submitted = form.content_warning.data
+    if 'shown_warning' not in request.form \
+            or form.shown_warning.data != submitted:
+        return submitted
+    if post.content_warning is None or admin_set_warning(post):
+        return None
+    return post.content_warning
+
+
 def render_edit_page(post, form, error=None, status=200):
+    locked = form is not None and warning_locked(post)
+    if locked:
+        form.content_warning.data = form.shown_warning.data = \
+            post.content_warning
     return render_template(
         'post_edit.html', title=_('Edit post'), post=post, form=form,
-        error=error), status
+        error=error, locked_warning=locked), status
 
 
 @bp.route('/post/<int:post_id>/edit', methods=['GET', 'POST'])
@@ -238,7 +297,7 @@ def edit_post_page(post_id):
     if form.validate_on_submit():
         try:
             edit_post(current_user._get_current_object(), post,
-                      form.body.data, form.content_warning.data)
+                      form.body.data, warning_to_save(post, form))
         except PostExtError as error:
             if error.status in (403, 404):
                 abort(error.status)
@@ -250,17 +309,19 @@ def edit_post_page(post_id):
         return redirect(url_for('main.post_permalink', post_id=post_id))
     if request.method == 'GET':
         form.body.data = post.body
-        form.content_warning.data = post.content_warning or ''
+        form.content_warning.data = form.shown_warning.data = \
+            post.content_warning or ''
     return render_edit_page(post, form)
 
 
 @bp.route('/post/<int:post_id>/history')
 @login_required
 def post_history_page(post_id):
-    """Every version of a post, oldest first. A version with a content
-    warning shows its text only to a viewer who turned the warnings off or
-    followed the link to show them: the page is not a way around the card's
-    gate."""
+    """Every version of a post, oldest first. When the post has a content
+    warning, or had one in any version, no version shows its text until the
+    viewer turned the warnings off or followed the link to show them: the
+    page is not a way around the card's gate, and a version stored before a
+    warning was added is the text the warning hides."""
     post = visible_post_or_404(post_id)
     try:
         ensure_readable(current_user._get_current_object(), post)
@@ -271,8 +332,8 @@ def post_history_page(post_id):
         or bool(current_user.show_cw_always)
     return render_template(
         'post_history.html', title=_('Post history'), post=post,
-        versions=versions, show_all=show_all,
-        has_hidden=any(version.content_warning for version in versions)
+        versions=versions,
+        gated=any(version.content_warning for version in versions)
         and not show_all)
 
 
@@ -281,7 +342,8 @@ def post_history_page(post_id):
 def save_language_settings():
     form = LanguageSettingsForm()
     if form.validate_on_submit():
-        current_user.preferred_language = form.language.data
+        if 'language' in request.form:
+            current_user.preferred_language = form.language.data or None
         current_user.show_cw_always = form.show_cw_always.data
         db.session.commit()
         flash(_('Your settings are saved.'))

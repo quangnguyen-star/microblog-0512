@@ -22,7 +22,12 @@
         </div>
         <div class="mb-3">
             {{ form.content_warning.label(class='form-label') }}
+            {% if locked_warning %}
+            {{ form.content_warning(class='form-control', readonly=True, **{'data-testid': 'edit-content-warning', 'aria-describedby': 'edit-content-warning-locked'}) }}
+            <div class="form-text" id="edit-content-warning-locked" data-testid="edit-content-warning-locked">{{ _('An admin added this content warning, so it cannot be changed or removed here.') }}</div>
+            {% else %}
             {{ form.content_warning(class='form-control', maxlength=60, **{'data-testid': 'edit-content-warning'}) }}
+            {% endif %}
         </div>
         {{ form.submit(class='btn btn-primary', **{'data-testid': 'edit-save'}) }}
         <a class="btn btn-link" href="{{ url_for('main.post_permalink', post_id=post.id) }}">{{ _('Cancel') }}</a>

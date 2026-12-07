@@ -1,17 +1,21 @@
 #!/usr/bin/env python
 from datetime import timedelta
+from html import unescape
 import re
 import unittest
 from unittest import mock
 import sqlalchemy as sa
 from app import create_app, db, gemini
 from app.models import (
-    Article, AuditLog, Bookmark, Notice, Post, PostEdit, PostTranslation, User)
+    Article, AuditLog, Bookmark, Event, Notice, Post, PostEdit, PostTranslation,
+    User)
+from app.main.post_routes import translate_target
 from app.moderation import utcnow
 from config import Config
 
 GIF = 'https://media.giphy.com/media/x/giphy.gif'
 SECRET = 'the butler did it'
+TAGGED_SECRET = SECRET + ' #whodunit'
 UNAVAILABLE = 'Translation unavailable right now'
 
 
@@ -24,6 +28,10 @@ class TestConfig(Config):
     GEMINI_API_KEY = None
 
 
+class CsrfConfig(TestConfig):
+    WTF_CSRF_ENABLED = True
+
+
 def gemini_answer(text):
     return gemini.GeminiResult(text=text, http_status=200, prompt_tokens=None,
                                output_tokens=None)
@@ -34,8 +42,10 @@ def fake_gemini(text='hola amigos'):
 
 
 class PostExtCase(unittest.TestCase):
+    config = TestConfig
+
     def setUp(self):
-        self.app = create_app(TestConfig)
+        self.app = create_app(self.config)
         with self.app.app_context():
             db.create_all()
         self.alice = self.make_user('alice')
@@ -61,8 +71,11 @@ class PostExtCase(unittest.TestCase):
 
     def sign_in(self, username):
         client = self.app.test_client()
-        response = client.post('/auth/login', data={'username': username,
-                                                    'password': 'cat'})
+        data = {'username': username, 'password': 'cat'}
+        if self.app.config['WTF_CSRF_ENABLED']:
+            data['csrf_token'] = self.token_of(
+                self.get_html(client, '/auth/login'))
+        response = client.post('/auth/login', data=data)
         self.assertEqual(response.status_code, 302)
         return client
 
@@ -107,6 +120,29 @@ class PostExtCase(unittest.TestCase):
         match = re.search(r'<[^<>]*data-testid="%s"[^<>]*>' % testid, html)
         return match.group(0) if match else None
 
+    def input_of(self, html, name):
+        """The input called `name`: its tag, and its value ('' when it has
+        none)."""
+        match = re.search(r'<input[^<>]*name="%s"[^<>]*>' % name, html)
+        if match is None:
+            return None, None
+        value = re.search(r'value="([^"]*)"', match.group(0))
+        return match.group(0), unescape(value.group(1)) if value else ''
+
+    def token_of(self, html):
+        return self.input_of(html, 'csrf_token')[1]
+
+    def make_event(self, host, title='Rooftop meetup', place='The roof'):
+        with self.app.app_context():
+            start = utcnow().replace(second=0, microsecond=0) \
+                + timedelta(days=2)
+            event = Event(creator_id=host, title=title, place=place,
+                          starts_at=start, ends_at=start + timedelta(hours=3),
+                          status='published')
+            db.session.add(event)
+            db.session.commit()
+            return event.id, start.strftime('%Y-%m-%d %H:%M')
+
 
 class ContentWarningGateTests(PostExtCase):
     def setUp(self):
@@ -130,7 +166,8 @@ class ContentWarningGateTests(PostExtCase):
             self.assertNotIn(SECRET, html, url)
             self.assertNotIn(GIF, html, url)
             self.assertNotIn('data-testid="post-gif-%d"' % self.warned, html)
-            self.assertIn('<span id="post%d"></span>' % self.warned, html)
+            self.assertIn('<span id="post%d" tabindex="-1" aria-live="polite">'
+                          '</span>' % self.warned, html)
             self.assertIn('data-testid="content-warning-%d"' % self.warned,
                           html, url)
             self.assertIn('spoilers', html, url)
@@ -141,6 +178,36 @@ class ContentWarningGateTests(PostExtCase):
         self.assertTrue(button.startswith('<button type="button"'), button)
         self.assertIn('data-url="/posts/%d/reveal"' % self.warned, button)
         self.assertIn('post_ext.js', html)
+
+    def test_the_button_is_named_by_the_warning_and_points_at_the_text(self):
+        html = self.get_html(self.alice_client, '/explore')
+        button = self.tag_of(html, 'show-post-%d' % self.warned)
+        self.assertIn('aria-controls="post%d"' % self.warned, button)
+        self.assertIn('aria-describedby="content-warning-text-%d"'
+                      % self.warned, button)
+        self.assertIn('aria-label="Show post: spoilers"', button)
+        self.assertIn('<span id="content-warning-text-%d" '
+                      'data-testid="content-warning-text-%d">spoilers</span>'
+                      % (self.warned, self.warned), html)
+
+    def test_the_warning_in_the_button_name_is_escaped(self):
+        tricky = self.make_post(self.bob, 'x', content_warning='<i>"hi"</i>')
+        html = self.get_html(self.alice_client, '/explore')
+        button = self.tag_of(html, 'show-post-%d' % tricky)
+        self.assertIn(
+            'aria-label="Show post: &lt;i&gt;&#34;hi&#34;&lt;/i&gt;"', button)
+        self.assertNotIn('<i>"hi"</i>', html)
+
+    def test_the_text_span_is_only_a_live_region_while_it_is_gated(self):
+        html = self.get_html(self.alice_client, '/explore')
+        self.assertIn('<span id="post%d" tabindex="-1"' % self.warned, html)
+        self.assertIn('<span id="post%d">nothing to hide here</span>'
+                      % self.plain, html)
+        self.set_user(self.alice, show_cw_always=True)
+        html = self.get_html(self.alice_client, '/explore')
+        self.assertIn('<span id="post%d">%s</span>' % (self.warned, SECRET),
+                      html)
+        self.assertNotIn('<span id="post%d" tabindex' % self.warned, html)
 
     def test_the_script_is_included_once_per_page(self):
         self.make_post(self.bob, 'another one', content_warning='more')
@@ -203,6 +270,86 @@ class ContentWarningGateTests(PostExtCase):
             self.assertEqual(
                 self.alice_client.get(
                     '/posts/%d/reveal' % post_id).status_code, 404, post_id)
+
+    def test_the_event_card_of_a_warned_post_waits_for_the_reveal(self):
+        event, starts = self.make_event(self.bob)
+        warned = self.make_post(self.bob, 'see you there',
+                                content_warning='spoilers', event_id=event)
+        for url in ('/explore', '/user/bob', '/post/%d' % warned):
+            html = self.get_html(self.alice_client, url)
+            self.assertIn('data-testid="show-post-%d"' % warned, html, url)
+            self.assertNotIn('Rooftop meetup', html, url)
+            self.assertNotIn('The roof', html, url)
+            self.assertNotIn(starts, html, url)
+            self.assertNotIn('event-card-post-%d' % warned, html, url)
+        data = self.alice_client.get('/posts/%d/reveal' % warned).get_json()
+        self.assertIn('data-testid="event-card-post-%d"' % warned,
+                      data['event_html'])
+        self.assertIn('Rooftop meetup', data['event_html'])
+        self.assertIn('The roof', data['event_html'])
+        self.assertIn(starts, data['event_html'])
+
+    def test_a_viewer_who_turned_the_warnings_off_gets_the_event_card(self):
+        event, starts = self.make_event(self.bob)
+        warned = self.make_post(self.bob, 'see you there',
+                                content_warning='spoilers', event_id=event)
+        self.set_user(self.alice, show_cw_always=True)
+        html = self.get_html(self.alice_client, '/explore')
+        self.assertIn('data-testid="event-card-post-%d"' % warned, html)
+        self.assertIn(starts, html)
+
+    def test_a_post_without_an_event_reveals_an_empty_event_card(self):
+        data = self.alice_client.get(
+            '/posts/%d/reveal' % self.warned).get_json()
+        self.assertEqual(data['event_html'], '')
+
+    def test_the_tag_links_of_a_warned_post_wait_for_the_reveal(self):
+        tagged = self.make_post(self.bob, TAGGED_SECRET,
+                                content_warning='spoilers')
+        for url in ('/explore', '/user/bob', '/post/%d' % tagged):
+            html = self.get_html(self.alice_client, url)
+            self.assertNotIn('data-testid="post-tags-%d"' % tagged, html, url)
+            self.assertNotIn(TAGGED_SECRET, html, url)
+        data = self.alice_client.get('/posts/%d/reveal' % tagged).get_json()
+        self.assertEqual(data['body'], TAGGED_SECRET)
+        self.assertIn('data-testid="post-tags-%d"' % tagged, data['tags_html'])
+        self.assertIn('<a href="/tag/whodunit">#whodunit</a>',
+                      data['tags_html'])
+
+    def test_a_viewer_who_turned_the_warnings_off_gets_the_tag_links(self):
+        tagged = self.make_post(self.bob, TAGGED_SECRET,
+                                content_warning='spoilers')
+        self.set_user(self.alice, show_cw_always=True)
+        html = self.get_html(self.alice_client, '/explore')
+        self.assertIn('data-testid="post-tags-%d"' % tagged, html)
+
+    def test_the_tag_page_keeps_a_warned_post_back(self):
+        tagged = self.make_post(self.bob, TAGGED_SECRET,
+                                content_warning='spoilers', gif_url=GIF)
+        html = self.get_html(self.alice_client, '/tag/whodunit')
+        self.assertIn('data-testid="show-post-%d"' % tagged, html)
+        self.assertNotIn(SECRET, html)
+        self.assertNotIn(GIF, html)
+        self.assertNotIn('data-testid="post-tags-%d"' % tagged, html)
+        self.set_user(self.alice, show_cw_always=True)
+        html = self.get_html(self.alice_client, '/tag/whodunit')
+        self.assertIn(TAGGED_SECRET, html)
+
+    def test_the_search_page_keeps_a_warned_post_back(self):
+        tagged = self.make_post(self.bob, TAGGED_SECRET,
+                                content_warning='spoilers', gif_url=GIF)
+        self.app.elasticsearch = mock.Mock()
+        self.app.elasticsearch.search.return_value = {
+            'hits': {'total': {'value': 1},
+                     'hits': [{'_id': str(tagged)}]}}
+        html = self.get_html(self.alice_client, '/search?q=mystery')
+        self.assertIn('data-testid="show-post-%d"' % tagged, html)
+        self.assertNotIn(SECRET, html)
+        self.assertNotIn(GIF, html)
+        self.assertNotIn('data-testid="post-tags-%d"' % tagged, html)
+        self.set_user(self.alice, show_cw_always=True)
+        html = self.get_html(self.alice_client, '/search?q=mystery')
+        self.assertIn(TAGGED_SECRET, html)
 
     def test_the_translate_control_waits_for_the_reveal(self):
         with self.app.app_context():
@@ -432,6 +579,48 @@ class TranslateWebTests(PostExtCase):
             self.assertEqual(empty.status_code, 400)
         self.assertEqual(call.call_count, 0)
 
+    def test_a_body_that_is_not_a_json_object_is_400(self):
+        url = '/post/%d/translate' % self.foreign
+        with fake_gemini() as call:
+            for text in ('5', '"x"', '[]', 'null', '{', ''):
+                response = self.alice_client.post(
+                    url, data=text, content_type='application/json')
+                self.assertEqual(response.status_code, 400, text)
+                self.assertEqual(
+                    response.get_json(),
+                    {'error': 'Your request could not be completed.'}, text)
+        self.assertEqual(call.call_count, 0)
+
+    def test_a_language_or_token_that_is_not_text_is_400(self):
+        with fake_gemini() as call:
+            for body in ({'lang': 5}, {'lang': ['en']}, {'lang': {}},
+                         {'lang': 'en', 'csrf_token': 5},
+                         {'lang': 'en', 'csrf_token': {'a': 1}}):
+                response = self.alice_client.post(
+                    '/post/%d/translate' % self.foreign, json=body)
+                self.assertEqual(response.status_code, 400, body)
+        self.assertEqual(call.call_count, 0)
+
+    def test_the_errors_the_page_shows_come_with_the_servers_words(self):
+        missing = self.alice_client.post('/post/999999/translate',
+                                         json={'lang': 'en'})
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.get_json(), {'error': 'Post not found.'})
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            locked = self.translate(self.alice_client, self.foreign)
+        self.assertEqual(locked.status_code, 403)
+        self.assertEqual(locked.get_json(),
+                         {'error': 'Subscribe to see this post'})
+
+    def test_no_button_for_a_subscriber_only_post(self):
+        with self.app.app_context():
+            post = db.session.get(Post, self.foreign)
+            alice = db.session.get(User, self.alice)
+            self.assertEqual(translate_target(post, alice), 'en')
+            with mock.patch('app.creator.gating.locked_for',
+                            return_value=True):
+                self.assertIsNone(translate_target(post, alice))
+
     def test_a_hidden_post_is_404_even_for_an_admin(self):
         hidden = self.make_post(self.bob, 'taken down', language='es',
                                 hidden=True)
@@ -586,6 +775,148 @@ class EditWebTests(PostExtCase):
         self.edit(self.alice_client, warned, 'a body', '')
         self.assertIsNone(self.get_post(warned)['content_warning'])
 
+    def test_a_control_character_is_400_and_the_form_is_kept(self):
+        response = self.edit(self.alice_client, self.post, 'ring\x07 ring')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Text cannot contain control characters.',
+                      response.get_data(as_text=True))
+        self.assertEqual(self.get_post(self.post)['body'], 'first draft')
+
+    def admin_warned(self, body='a body', warning='spoilers'):
+        post = self.make_post(self.alice, body)
+        response = self.root_client.post('/post/%d/warning' % post,
+                                         data={'warning': warning})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.get_post(post)['content_warning'], warning)
+        return post
+
+    def rendered_form(self, client, post_id):
+        """The warning fields of the edit page as a browser would send them
+        back."""
+        html = self.get_html(client, '/post/%d/edit' % post_id)
+        return {name: self.input_of(html, name)[1]
+                for name in ('content_warning', 'shown_warning')}
+
+    def submit(self, client, post_id, fields, body):
+        return client.post('/post/%d/edit' % post_id,
+                           data=dict(fields, body=body))
+
+    def count_audit(self, action, post_id):
+        return self.count(AuditLog, AuditLog.action == action,
+                          AuditLog.post_id == post_id)
+
+    def test_an_admin_set_warning_is_read_only_with_a_sentence_saying_so(self):
+        post = self.admin_warned()
+        html = self.get_html(self.alice_client, '/post/%d/edit' % post)
+        field, value = self.input_of(html, 'content_warning')
+        self.assertEqual(value, 'spoilers')
+        self.assertIn('readonly', field)
+        self.assertIn('data-testid="edit-content-warning"', field)
+        self.assertIn('aria-describedby="edit-content-warning-locked"', field)
+        self.assertIsNotNone(self.tag_of(html, 'edit-content-warning-locked'))
+        self.assertIn('An admin added this content warning, so it cannot be '
+                      'changed or removed here.', html)
+        self.assertEqual(self.input_of(html, 'shown_warning')[1], 'spoilers')
+
+    def test_a_warning_the_author_wrote_stays_editable(self):
+        mine = self.make_post(self.alice, 'a body', content_warning='mild')
+        html = self.get_html(self.alice_client, '/post/%d/edit' % mine)
+        field, value = self.input_of(html, 'content_warning')
+        self.assertEqual(value, 'mild')
+        self.assertNotIn('readonly', field)
+        self.assertIsNone(self.tag_of(html, 'edit-content-warning-locked'))
+        self.assertEqual(self.input_of(html, 'shown_warning')[1], 'mild')
+
+    def test_a_warning_an_admin_wrote_on_their_own_post_is_theirs_to_edit(
+            self):
+        mine = self.make_post(self.root, 'a body')
+        self.root_client.post('/post/%d/warning' % mine,
+                              data={'warning': 'mine'})
+        html = self.get_html(self.root_client, '/post/%d/edit' % mine)
+        self.assertNotIn('readonly', self.input_of(html, 'content_warning')[0])
+
+    def test_editing_the_body_keeps_an_admin_set_warning(self):
+        post = self.admin_warned()
+        fields = self.rendered_form(self.alice_client, post)
+        response = self.submit(self.alice_client, post, fields, 'a new body')
+        self.assertEqual(response.status_code, 302)
+        saved = self.get_post(post)
+        self.assertEqual(saved['body'], 'a new body')
+        self.assertEqual(saved['content_warning'], 'spoilers')
+        self.assertEqual(self.count_audit('post_edited', post), 1)
+        self.assertEqual(self.count_audit('content_warning_removed', post), 0)
+
+    def test_a_blank_field_cannot_remove_a_warning_an_admin_added_meanwhile(
+            self):
+        post = self.make_post(self.alice, 'a body')
+        fields = self.rendered_form(self.alice_client, post)
+        self.assertEqual(fields, {'content_warning': '', 'shown_warning': ''})
+        self.root_client.post('/post/%d/warning' % post,
+                              data={'warning': 'spoilers'})
+        response = self.submit(self.alice_client, post, fields, 'a new body')
+        self.assertEqual(response.status_code, 302)
+        saved = self.get_post(post)
+        self.assertEqual(saved['body'], 'a new body')
+        self.assertEqual(saved['content_warning'], 'spoilers')
+        self.assertEqual(self.count_audit('content_warning_removed', post), 0)
+        history = self.get_html(self.bob_client,
+                                '/post/%d/history?show=1' % post)
+        self.assertIn('a body', history)
+
+    def test_an_untouched_field_keeps_a_warning_an_admin_replaced_meanwhile(
+            self):
+        post = self.make_post(self.alice, 'a body', content_warning='mild')
+        fields = self.rendered_form(self.alice_client, post)
+        self.root_client.post('/post/%d/warning' % post,
+                              data={'warning': 'graphic'})
+        self.submit(self.alice_client, post, fields, 'a new body')
+        self.assertEqual(self.get_post(post)['content_warning'], 'graphic')
+
+    def test_an_untouched_field_keeps_a_warning_an_admin_removed_meanwhile(
+            self):
+        post = self.make_post(self.alice, 'a body', content_warning='mild')
+        fields = self.rendered_form(self.alice_client, post)
+        self.root_client.post('/post/%d/warning/remove' % post)
+        self.submit(self.alice_client, post, fields, 'a new body')
+        self.assertIsNone(self.get_post(post)['content_warning'])
+
+    def test_a_warning_the_author_wrote_survives_an_edit_of_the_body_only(
+            self):
+        mine = self.make_post(self.alice, 'a body', content_warning='mild')
+        fields = self.rendered_form(self.alice_client, mine)
+        self.submit(self.alice_client, mine, fields, 'a new body')
+        saved = self.get_post(mine)
+        self.assertEqual(saved['body'], 'a new body')
+        self.assertEqual(saved['content_warning'], 'mild')
+
+    def test_a_changed_field_is_an_explicit_edit(self):
+        mine = self.make_post(self.alice, 'a body', content_warning='mild')
+        fields = self.rendered_form(self.alice_client, mine)
+        self.submit(self.alice_client, mine,
+                    dict(fields, content_warning='spicy'), 'a body')
+        self.assertEqual(self.get_post(mine)['content_warning'], 'spicy')
+        fields = self.rendered_form(self.alice_client, mine)
+        self.submit(self.alice_client, mine,
+                    dict(fields, content_warning=''), 'a body')
+        self.assertIsNone(self.get_post(mine)['content_warning'])
+
+    def test_an_untouched_blank_field_adds_no_warning(self):
+        fields = self.rendered_form(self.alice_client, self.post)
+        self.submit(self.alice_client, self.post, fields, 'second draft')
+        saved = self.get_post(self.post)
+        self.assertEqual(saved['body'], 'second draft')
+        self.assertIsNone(saved['content_warning'])
+
+    def test_a_form_with_the_admin_warning_back_on_a_400_stays_read_only(self):
+        post = self.admin_warned()
+        fields = self.rendered_form(self.alice_client, post)
+        response = self.submit(self.alice_client, post, fields, '   ')
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('A post cannot be empty.', html)
+        self.assertIn('readonly', self.input_of(html, 'content_warning')[0])
+        self.assertEqual(self.get_post(post)['content_warning'], 'spoilers')
+
     def test_a_post_that_announces_an_article_is_409(self):
         announced = self.make_post(self.alice, 'new article', article_id=None)
         with self.app.app_context():
@@ -661,12 +992,50 @@ class HistoryWebTests(PostExtCase):
         html = self.get_html(self.bob_client, '/post/%d/history' % warned)
         self.assertNotIn(SECRET, html)
         self.assertIn('spoilers', html)
-        self.assertIn('a calmer second version', html)
         self.assertIn('data-testid="history-show-all"', html)
         shown = self.get_html(self.bob_client,
                               '/post/%d/history?show=1' % warned)
         self.assertIn(SECRET, shown)
+        self.assertIn('a calmer second version', shown)
         self.assertNotIn('data-testid="history-show-all"', shown)
+
+    def test_a_warning_on_any_version_hides_every_version(self):
+        warned = self.make_post(self.alice, SECRET, content_warning='spoilers')
+        self.alice_client.post('/post/%d/edit' % warned, data={
+            'body': 'a calmer second version', 'content_warning': ''})
+        html = self.get_html(self.bob_client, '/post/%d/history' % warned)
+        self.assertNotIn('a calmer second version', html)
+        for number in (1, 2):
+            self.assertIn('data-testid="history-hidden-%d-%d"'
+                          % (warned, number), html)
+            self.assertNotIn('data-testid="history-body-%d-%d"'
+                             % (warned, number), html)
+
+    def test_a_version_stored_before_an_admin_added_a_warning_is_hidden(self):
+        post = self.make_post(self.alice, SECRET)
+        self.alice_client.post('/post/%d/edit' % post, data={
+            'body': 'a second version', 'content_warning': ''})
+        self.root_client.post('/post/%d/warning' % post,
+                              data={'warning': 'spoilers'})
+        html = self.get_html(self.bob_client, '/post/%d/history' % post)
+        self.assertNotIn(SECRET, html)
+        self.assertNotIn('a second version', html)
+        self.assertIn('data-testid="history-show-all"', html)
+        self.assertIn('data-testid="history-warning-%d-2"' % post, html)
+        shown = self.get_html(self.bob_client,
+                              '/post/%d/history?show=1' % post)
+        self.assertIn(SECRET, shown)
+        self.assertIn('a second version', shown)
+        self.set_user(self.bob, show_cw_always=True)
+        always = self.get_html(self.bob_client, '/post/%d/history' % post)
+        self.assertIn(SECRET, always)
+        self.assertIn('a second version', always)
+
+    def test_a_post_that_never_had_a_warning_shows_every_version(self):
+        html = self.get_html(self.bob_client, '/post/%d/history' % self.post)
+        self.assertNotIn('data-testid="history-show-all"', html)
+        for body in ('version one', 'version two', 'version three'):
+            self.assertIn(body, html)
 
     def test_a_viewer_who_turned_the_warnings_off_gets_every_version(self):
         warned = self.make_post(self.alice, SECRET, content_warning='spoilers')
@@ -675,6 +1044,7 @@ class HistoryWebTests(PostExtCase):
         self.set_user(self.bob, show_cw_always=True)
         html = self.get_html(self.bob_client, '/post/%d/history' % warned)
         self.assertIn(SECRET, html)
+        self.assertIn('a calmer second version', html)
 
     def test_a_subscriber_only_post_has_no_history_for_a_non_subscriber(self):
         with mock.patch('app.creator.gating.locked_for', return_value=True):
@@ -712,6 +1082,49 @@ class LanguageSettingsTests(PostExtCase):
         self.assertRegex(
             self.tag_of(html, 'settings-show-cw-always'), r'\schecked')
 
+    def test_a_person_who_never_chose_sees_no_language_picked(self):
+        html = self.get_html(self.alice_client, '/settings')
+        self.assertRegex(html, r'<option[^>]*selected[^>]*value=""'
+                         r'|<option[^>]*value=""[^>]*selected')
+        self.assertRegex(
+            html, r'<option[^>]*value=""[^>]*>Same as the page language')
+        for code in ('en', 'vi', 'es', 'fr', 'ja'):
+            self.assertNotRegex(
+                html, r'<option[^>]*selected[^>]*value="%s"'
+                r'|<option[^>]*value="%s"[^>]*selected' % (code, code))
+
+    def test_the_stored_language_is_what_the_form_shows(self):
+        self.set_user(self.alice, preferred_language='vi')
+        html = self.get_html(self.alice_client, '/settings')
+        self.assertRegex(html, r'<option[^>]*selected[^>]*value="vi"'
+                         r'|<option[^>]*value="vi"[^>]*selected')
+        self.assertNotRegex(html, r'<option[^>]*selected[^>]*value=""'
+                            r'|<option[^>]*value=""[^>]*selected')
+
+    def test_a_page_in_another_language_does_not_pre_pick_one(self):
+        response = self.alice_client.get(
+            '/settings', headers={'Accept-Language': 'es'})
+        html = response.get_data(as_text=True)
+        self.assertRegex(html, r'<option[^>]*selected[^>]*value=""'
+                         r'|<option[^>]*value=""[^>]*selected')
+
+    def test_saving_only_the_switch_pins_no_language(self):
+        self.assertEqual(self.save(language='', show_cw_always='y'
+                                   ).status_code, 302)
+        self.assertEqual(self.get_user(self.alice), {
+            'preferred_language': None, 'show_cw_always': True})
+
+    def test_a_save_without_a_language_leaves_the_stored_one(self):
+        self.set_user(self.alice, preferred_language='fr')
+        self.save(show_cw_always='y')
+        self.assertEqual(self.get_user(self.alice), {
+            'preferred_language': 'fr', 'show_cw_always': True})
+
+    def test_choosing_the_empty_option_clears_the_language(self):
+        self.set_user(self.alice, preferred_language='fr')
+        self.save(language='')
+        self.assertIsNone(self.get_user(self.alice)['preferred_language'])
+
     def test_an_unchecked_switch_turns_it_off_again(self):
         self.save(language='en', show_cw_always='y')
         self.save(language='en')
@@ -734,6 +1147,113 @@ class LanguageSettingsTests(PostExtCase):
             '/settings/language', data={'language': 'fr'})
         self.assertEqual(response.status_code, 302)
         self.assertIn('/auth/login', response.headers['Location'])
+
+
+class CsrfTests(PostExtCase):
+    """With CSRF protection on, each state-changing route of the pages needs
+    the token of the signed-in session."""
+    config = CsrfConfig
+
+    def setUp(self):
+        super().setUp()
+        self.post = self.make_post(self.alice, 'first draft')
+        self.foreign = self.make_post(self.bob, 'hola mundo', language='es')
+
+    def token(self, client):
+        return self.token_of(self.get_html(client, '/settings'))
+
+    def test_translate_without_a_token_is_refused(self):
+        url = '/post/%d/translate' % self.foreign
+        with fake_gemini() as call:
+            missing = self.alice_client.post(url, json={'lang': 'en'})
+            wrong = self.alice_client.post(
+                url, json={'lang': 'en', 'csrf_token': 'nope'})
+        for response in (missing, wrong):
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.get_json(), {
+                'error': 'Reload the page and try again.', 'reload': True})
+        self.assertEqual(call.call_count, 0)
+        self.assertEqual(self.count(PostTranslation), 0)
+
+    def test_translate_with_the_token_goes_through(self):
+        with fake_gemini('hello world'):
+            response = self.alice_client.post(
+                '/post/%d/translate' % self.foreign,
+                json={'lang': 'en',
+                      'csrf_token': self.token(self.alice_client)})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['text'], 'hello world')
+
+    def test_the_translate_card_carries_the_token_the_script_sends(self):
+        html = self.get_html(self.alice_client, '/explore')
+        container = html[html.index(
+            'data-post-translate="%d"' % self.foreign):]
+        self.assertIn('name="csrf_token"', container.split('</span>')[0])
+
+    def test_editing_without_a_token_is_refused(self):
+        response = self.alice_client.post('/post/%d/edit' % self.post, data={
+            'body': 'hijacked', 'content_warning': 'x'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('The CSRF token is missing.',
+                      response.get_data(as_text=True))
+        saved = self.get_post(self.post)
+        self.assertEqual((saved['body'], saved['content_warning']),
+                         ('first draft', None))
+        self.assertEqual(self.count(PostEdit), 0)
+
+    def test_editing_with_the_token_saves(self):
+        html = self.get_html(self.alice_client, '/post/%d/edit' % self.post)
+        response = self.alice_client.post('/post/%d/edit' % self.post, data={
+            'body': 'second draft', 'content_warning': '',
+            'csrf_token': self.token_of(html)})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.get_post(self.post)['body'], 'second draft')
+
+    def test_adding_a_warning_without_a_token_is_refused(self):
+        response = self.root_client.post(
+            '/post/%d/warning' % self.foreign, data={'warning': 'spoilers'})
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.get_post(self.foreign)['content_warning'])
+        self.assertEqual(self.count(Notice), 0)
+        self.assertEqual(
+            self.count(AuditLog, AuditLog.post_id == self.foreign), 0)
+        self.assertIn('Your change could not be saved.',
+                      self.get_html(self.root_client, '/settings'))
+
+    def test_removing_a_warning_without_a_token_is_refused(self):
+        warned = self.make_post(self.bob, 'a post', content_warning='x')
+        response = self.root_client.post('/post/%d/warning/remove' % warned)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.get_post(warned)['content_warning'], 'x')
+        self.assertEqual(self.count(Notice), 0)
+
+    def test_the_warning_controls_with_the_token_work(self):
+        token = self.token(self.root_client)
+        self.root_client.post('/post/%d/warning' % self.foreign,
+                              data={'warning': 'spoilers',
+                                    'csrf_token': token})
+        self.assertEqual(self.get_post(self.foreign)['content_warning'],
+                         'spoilers')
+        self.root_client.post('/post/%d/warning/remove' % self.foreign,
+                              data={'csrf_token': token})
+        self.assertIsNone(self.get_post(self.foreign)['content_warning'])
+
+    def test_the_language_settings_without_a_token_are_refused(self):
+        response = self.alice_client.post(
+            '/settings/language', data={'language': 'ja',
+                                        'show_cw_always': 'y'})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.get_user(self.alice), {
+            'preferred_language': None, 'show_cw_always': False})
+        self.assertIn('Your settings could not be saved.',
+                      self.get_html(self.alice_client, '/settings'))
+
+    def test_the_language_settings_with_the_token_are_saved(self):
+        self.alice_client.post('/settings/language', data={
+            'language': 'ja', 'show_cw_always': 'y',
+            'csrf_token': self.token(self.alice_client)})
+        self.assertEqual(self.get_user(self.alice), {
+            'preferred_language': 'ja', 'show_cw_always': True})
 
 
 class ApiCase(PostExtCase):
@@ -856,6 +1376,73 @@ class EditApiTests(ApiCase):
         warned = self.make_post(self.alice, 'a body', content_warning='mild')
         data = self.put('alice', warned, body='a new body').get_json()
         self.assertIsNone(data['content_warning'])
+
+    def admin_warned(self):
+        post = self.make_post(self.alice, 'a body')
+        self.root_client.post('/post/%d/warning' % post,
+                              data={'warning': 'spoilers'})
+        self.assertEqual(self.get_post(post)['content_warning'], 'spoilers')
+        return post
+
+    def test_an_edit_that_leaves_the_warning_out_keeps_one_an_admin_set(self):
+        post = self.admin_warned()
+        for json in ({'body': 'a new body'},
+                     {'body': 'another body', 'content_warning': None}):
+            response = self.put('alice', post, **json)
+            self.assertEqual(response.status_code, 200, json)
+            self.assertEqual(response.get_json()['content_warning'],
+                             'spoilers')
+        self.assertEqual(self.get_post(post)['body'], 'another body')
+        self.assertEqual(self.count(
+            AuditLog, AuditLog.action == 'content_warning_removed'), 0)
+
+    def test_an_explicit_blank_warning_removes_one_an_admin_set(self):
+        post = self.admin_warned()
+        data = self.put('alice', post, body='a body',
+                        content_warning='').get_json()
+        self.assertIsNone(data['content_warning'])
+
+    def test_an_explicit_warning_replaces_one_an_admin_set(self):
+        post = self.admin_warned()
+        data = self.put('alice', post, body='a body',
+                        content_warning='mine').get_json()
+        self.assertEqual(data['content_warning'], 'mine')
+
+    def test_a_lone_surrogate_is_400_not_a_server_error(self):
+        warned = self.make_post(self.alice, 'a body', content_warning='mild')
+        for json in ({'body': 'broken \ud800 text'},
+                     {'body': 'fine', 'content_warning': 'broken \udfff'}):
+            response = self.put('alice', warned, **json)
+            self.assertEqual(response.status_code, 400, json)
+            self.assertEqual(response.get_json(),
+                             {'error': 'Text must be valid Unicode.'})
+        saved = self.get_post(warned)
+        self.assertEqual((saved['body'], saved['content_warning']),
+                         ('a body', 'mild'))
+        self.assertEqual(self.count(PostEdit), 0)
+        self.assertEqual(
+            self.put('alice', warned, body='still works').status_code, 200)
+
+    def test_a_control_character_is_400(self):
+        for json in ({'body': 'ring\x07 ring'}, {'body': 'esc\x1b[0m'},
+                     {'body': 'fine', 'content_warning': 'tab\x7f'},
+                     {'body': 'fine', 'content_warning': 'c1\x85'}):
+            response = self.put('alice', **json)
+            self.assertEqual(response.status_code, 400, json)
+            self.assertEqual(response.get_json(),
+                             {'error': 'Text cannot contain control '
+                                       'characters.'})
+        self.assertEqual(self.get_post(self.post)['body'], 'first draft')
+
+    def test_a_null_character_is_still_400(self):
+        response = self.put('alice', body='nul\x00 here')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(),
+                         {'error': 'Text cannot contain a null character.'})
+
+    def test_line_breaks_and_tabs_are_kept(self):
+        data = self.put('alice', body='one\ntwo\r\n\tthree').get_json()
+        self.assertEqual(data['body'], 'one\ntwo\r\n\tthree')
 
     def test_someone_else_gets_403(self):
         for name in ('bob', 'root'):

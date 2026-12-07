@@ -1,3 +1,4 @@
+import unicodedata
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
 from app import db
@@ -28,9 +29,22 @@ def require_visible(post_id):
 
 
 def refuse_nul(text):
-    """A NUL is a 400 rather than a 500 at the commit: PostgreSQL cannot store
-    one in a text column, and the failed commit would leave the session
-    unusable."""
+    """A 400 rather than a 500 at the commit for text the database cannot
+    store or a reader should not get: a NUL (PostgreSQL cannot store one in a
+    text column), a lone surrogate (a JSON escape such as \\ud800 gives one,
+    and it does not encode to UTF-8), and a control character other than a
+    line break or a tab. A failed commit would leave the session unusable. A
+    carriage return is let through because it comes with the line breaks of
+    some clients."""
     if '\x00' in text:
         raise PostExtError(
             400, _l('Text cannot contain a null character.'))
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        raise PostExtError(
+            400, _l('Text must be valid Unicode.')) from None
+    if any(unicodedata.category(char) == 'Cc' and char not in '\n\r\t'
+           for char in text):
+        raise PostExtError(
+            400, _l('Text cannot contain control characters.'))

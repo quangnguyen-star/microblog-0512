@@ -3,9 +3,9 @@
 {% block content %}
     <h1>{{ _('Post history') }}</h1>
     <p><a href="{{ url_for('main.post_permalink', post_id=post.id) }}" data-testid="history-back">{{ _('Back to the post') }}</a></p>
-    {% if has_hidden %}
+    {% if gated %}
     <p class="text-body-secondary" data-testid="history-hidden-note">
-        {{ _('Some versions have a content warning, so their text is not shown.') }}
+        {{ _('A version of this post has a content warning, so the text of every version is hidden.') }}
         <a href="{{ url_for('main.post_history_page', post_id=post.id, show=1) }}" data-testid="history-show-all">{{ _('Show all versions') }}</a>
     </p>
     {% endif %}
@@ -23,8 +23,8 @@
                 <span data-testid="history-warning-{{ post.id }}-{{ version.version }}">{{ version.content_warning }}</span>
             </div>
             {% endif %}
-            {% if version.content_warning and not show_all %}
-            <div class="text-body-secondary">{{ _('This version is hidden by its content warning.') }}</div>
+            {% if gated %}
+            <div class="text-body-secondary" data-testid="history-hidden-{{ post.id }}-{{ version.version }}">{{ _('The text of this version is hidden by a content warning.') }}</div>
             {% else %}
             <div class="text-break" data-testid="history-body-{{ post.id }}-{{ version.version }}">{{ version.body }}</div>
             {% endif %}
