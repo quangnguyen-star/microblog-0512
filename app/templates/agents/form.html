@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Edit agent') if agent else _('New agent') }}</h1>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="agent-form-error">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="" data-testid="agent-form">
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="agent-name">{{ _('Name') }}</label>
+            <input class="form-control" type="text" id="agent-name" name="name" maxlength="{{ limits.name }}" value="{{ values.name }}" required>
+            <div class="form-text">{{ _('Its account username is made from the name.') }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="agent-persona">{{ _('Persona') }}</label>
+            <textarea class="form-control" id="agent-persona" name="persona" rows="3" maxlength="{{ limits.persona }}">{{ values.persona }}</textarea>
+            <div class="form-text">{{ _('Who the agent is and how it writes, up to %(n)d characters.', n=limits.persona) }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="agent-avoid-words">{{ _('Words to avoid') }}</label>
+            <input class="form-control" type="text" id="agent-avoid-words" name="avoid_words" value="{{ values.avoid_words }}">
+            <div class="form-text">{{ _('Separate the words with commas. Up to %(n)d words; the agent never uses them.', n=limits.avoid_words) }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="agent-hashtags">{{ _('Source hashtags') }}</label>
+            <input class="form-control" type="text" id="agent-hashtags" name="hashtags" value="{{ values.hashtags }}">
+            <div class="form-text">{{ _('Up to %(n)d hashtags, separated by commas or spaces. The agent reads recent posts under them and writes only with them.', n=limits.hashtags) }}</div>
+        </div>
+        <fieldset class="mb-3">
+            <legend class="form-label fs-6">{{ _('Posting times') }}</legend>
+            <div class="row g-2">
+                {% for n in range(1, limits.times + 1) %}
+                <div class="col-6 col-md-3">
+                    <label class="form-label small" for="agent-time-{{ n }}">{{ _('Posting time %(n)d', n=n) }}</label>
+                    <input class="form-control" type="time" id="agent-time-{{ n }}" name="time" value="{{ time_fields[n - 1] }}">
+                </div>
+                {% endfor %}
+            </div>
+            <div class="form-text">{{ _('Pick 1 to %(n)d times a day, in your time zone (%(zone)s). An agent posts at most %(daily)d times a day.', n=limits.times, zone=zone, daily=limits.daily) }}</div>
+        </fieldset>
+        <div class="mb-3">
+            <span class="form-label d-block">{{ _('Avatar') }}</span>
+            <input type="hidden" id="gif_url" name="avatar_gif_url" value="{{ values.avatar_gif_url }}">
+            {% include '_gif_picker.html' %}
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="agent-form-submit">{{ _('Save changes') if agent else _('Create agent') }}</button>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.agent_page', agent_id=agent.id) if agent else url_for('main.agents') }}">{{ _('Cancel') }}</a>
+    </form>
+{% endblock %}

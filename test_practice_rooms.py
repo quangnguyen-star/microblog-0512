@@ -188,6 +188,10 @@ class RoomCase(unittest.TestCase):
         self.app_context.pop()
 
     def add_user(self, username, **fields):
+        # create_room holds the monthly quota; these tests open far more than
+        # three rooms for one user, and the quota has its own tests in
+        # test_practice_report.py.
+        fields.setdefault('practice_quota', 1000)
         user = User(username=username, email=username + '@example.com',
                     **fields)
         db.session.add(user)
