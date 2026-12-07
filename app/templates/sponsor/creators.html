@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Creators') }}</h1>
+    <p class="text-body-secondary">{{ _('These creators opted in to sponsored posts. An offer is made at the creator\'s own rate, for one of your running campaigns.') }}</p>
+    {% if not running %}
+    <p class="alert alert-info" role="status" data-testid="creators-no-campaign">{{ _('You have no running campaign. Launch a campaign to make offers.') }} <a href="{{ url_for('main.brand') }}">{{ _('Go to your campaigns') }}</a></p>
+    {% endif %}
+    <form method="get" action="{{ url_for('main.brand_creators') }}" class="mb-4" data-testid="creators-filter">
+        {% if running %}
+        <div class="mb-3">
+            <label class="form-label" for="creators-campaign">{{ _('Make offers for') }}</label>
+            <select class="form-select" id="creators-campaign" name="campaign" data-testid="creators-campaign">
+                {% for campaign in running %}
+                <option value="{{ campaign.id }}"{{ ' selected' if selected and campaign.id == selected.id }}>{{ campaign.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
+        <fieldset class="mb-3">
+            <legend class="fs-6">{{ _('Only creators who cover') }}</legend>
+            {% for name in topics %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" id="creators-topic-{{ name }}" name="topic" value="{{ name }}" data-testid="creators-topic-{{ name }}"{{ ' checked' if name in chosen }}>
+                <label class="form-check-label" for="creators-topic-{{ name }}">{{ name|capitalize }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="btn btn-outline-primary" data-testid="creators-filter-submit">{{ _('Show creators') }}</button>
+    </form>
+
+    {% if creators %}
+    <ul class="list-group" data-testid="creator-list">
+        {% for creator in creators %}
+        {% set profile = profiles[creator.id] %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3" data-testid="creator-{{ creator.id }}">
+            <span class="text-break">
+                <a href="{{ url_for('main.user', username=creator.username) }}" data-testid="creator-link-{{ creator.id }}">@{{ creator.username }}</a>
+                <span class="ms-2" data-testid="creator-rate-{{ creator.id }}">{{ _('%(rate)s per post', rate=profile.rate_cents|dollars) }}</span>
+                {% set covered = topic_names(profile) %}
+                {% if covered %}<span class="small text-body-secondary d-block" data-testid="creator-topics-{{ creator.id }}">{{ covered|map('capitalize')|join(', ') }}</span>{% endif %}
+            </span>
+            {% if selected %}
+            {% if creator.id in open_offers %}
+            <span class="badge text-bg-secondary" data-testid="creator-open-{{ creator.id }}">{{ _('Offer open') }}</span>
+            {% else %}
+            <form method="post" action="{{ url_for('main.offer_send') }}" data-submit-once>
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="campaign_id" value="{{ selected.id }}">
+                <input type="hidden" name="creator_id" value="{{ creator.id }}">
+                <button type="submit" class="btn btn-primary btn-sm" aria-label="{{ _('Send offer to @%(creator)s', creator=creator.username) }}" data-testid="offer-send-{{ creator.id }}">{{ _('Send offer') }}</button>
+            </form>
+            {% endif %}
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% with newer_label=_('Newer creators'), older_label=_('Older creators') %}{% include '_pagination.html' %}{% endwith %}
+    {% else %}
+    <p data-testid="creators-empty">{% if chosen %}{{ _('No creator who covers those topics has opted in yet. Try fewer topics.') }}{% else %}{{ _('No creator has opted in to sponsored posts yet.') }}{% endif %}</p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

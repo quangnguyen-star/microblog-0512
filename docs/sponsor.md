@@ -202,8 +202,7 @@ brand's own money could be paid out as earnings.
 | `brand_approved`, `brand_rejected` | an admin decides the application | `/brand` |
 | `brand_campaign_ended` | a campaign is cancelled or completed | `/brand` |
 
-`/brand` is the brand dashboard, which is still the 501 page; the link stays so
-that it works the day the page does.
+`/brand` is the brand's home page (see `docs/sponsored.md`).
 
 | Audit action | Actor | Detail |
 | --- | --- | --- |

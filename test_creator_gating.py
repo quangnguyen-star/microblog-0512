@@ -1174,6 +1174,9 @@ class RouteCase(GatingCase):
         'main.out': 'answers with a redirect, never with text, and a locked '
                     'post has no link to follow '
                     '(test_a_locked_posts_links_are_followed_by_nobody_else)',
+        'main.brand_offer_action': 'answers with a redirect; the post it '
+                                   'creates is the sponsored post the brand '
+                                   'approved, and the page never prints it',
         'main.moderation_list_report': 'moderators only; the preview of a '
                                        'reported collection reads its posts '
                                        'through post_dicts as the moderator, '

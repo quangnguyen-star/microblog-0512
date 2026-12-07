@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Creator marketplace') }}</h1>
+    <p class="text-body-secondary">{{ _('Opt in and brands can offer you a rate per sponsored post. You choose the rate and up to %(count)d topics you write about. You can answer each offer, and opting out stops new ones.', count=topics_max) }}</p>
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="marketplace-error">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.settings_marketplace') }}" data-testid="marketplace-form" data-submit-once>
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="marketplace-enabled" name="enabled" value="y" data-testid="marketplace-enabled"{{ ' checked' if values.enabled }}>
+            <label class="form-check-label" for="marketplace-enabled">{{ _('Let brands find me and make me offers') }}</label>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="marketplace-rate">{{ _('Your rate per post in dollars') }}</label>
+            <input class="form-control" type="number" id="marketplace-rate" name="rate" min="{{ rate_low }}" max="{{ rate_high }}" step="0.01" value="{{ values.rate }}" data-testid="marketplace-rate">
+            <div class="form-text">{{ _('From $%(low)s to $%(high)s. You need a rate to opt in.', low=rate_low, high='{:,}'.format(rate_high)) }}</div>
+        </div>
+        <fieldset class="mb-3" data-testid="marketplace-topics">
+            <legend class="fs-6">{{ _('Topics you write about') }}</legend>
+            <div class="form-text mb-2">{{ _('Pick up to %(count)d.', count=topics_max) }}</div>
+            {% for name in topics %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" id="marketplace-topic-{{ name }}" name="topics" value="{{ name }}" data-testid="marketplace-topic-{{ name }}"{{ ' checked' if name in values.topics }}>
+                <label class="form-check-label" for="marketplace-topic-{{ name }}">{{ name|capitalize }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="btn btn-primary" data-testid="marketplace-save">{{ _('Save profile') }}</button>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}

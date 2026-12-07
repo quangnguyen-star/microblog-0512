@@ -20,7 +20,7 @@ from app.payments import ledger
 from app.sponsor import SponsorError
 from app.sponsor.budget import usd
 
-CREATOR_URL = '/creator'
+CREATOR_URL = '/offers'
 
 
 def group_key(offer_id):

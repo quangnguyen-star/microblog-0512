@@ -1,0 +1,21 @@
+{% macro campaign_status(status) -%}
+{%- if status == 'draft' %}{{ _('Draft') }}
+{%- elif status == 'running' %}{{ _('Running') }}
+{%- elif status == 'paused' %}{{ _('Paused') }}
+{%- elif status == 'cancelled' %}{{ _('Cancelled') }}
+{%- elif status == 'completed' %}{{ _('Completed') }}
+{%- else %}{{ status }}{% endif %}
+{%- endmacro %}
+
+{% macro offer_status(status) -%}
+{%- if status == 'sent' %}{{ _('Sent') }}
+{%- elif status == 'accepted' %}{{ _('Accepted') }}
+{%- elif status == 'declined' %}{{ _('Declined') }}
+{%- elif status == 'expired' %}{{ _('Expired') }}
+{%- elif status == 'submitted' %}{{ _('Post submitted') }}
+{%- elif status == 'in_review' %}{{ _('In review') }}
+{%- elif status == 'changes_requested' %}{{ _('Changes requested') }}
+{%- elif status == 'approved' or status == 'posted' %}{{ _('Live') }}
+{%- elif status == 'cancelled' %}{{ _('Withdrawn') }}
+{%- else %}{{ status }}{% endif %}
+{%- endmacro %}

@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Not allowed') }}</h1>
+    <p data-testid="sponsor-denied">{{ message }}</p>
+    <p><a href="{{ url_for('main.index') }}">{{ _('Back to the home page') }}</a></p>
+{% endblock %}

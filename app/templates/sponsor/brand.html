@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% from 'sponsor/_status.html' import campaign_status %}
+
+{% block content %}
+    <h1>{{ _('Brand') }}</h1>
+    {% if status == 'approved' %}
+    <p class="text-body-secondary" data-testid="brand-name">{{ _('You run campaigns as %(name)s.', name=current_user.brand_name) }}</p>
+    <div class="row g-3 mb-4">
+        <section class="col-md-5" aria-labelledby="balance-heading" data-testid="brand-balance-section">
+            <h2 class="h4" id="balance-heading">{{ _('Balance') }}</h2>
+            <p class="display-6" data-testid="brand-balance">{{ balance_cents|dollars }}</p>
+            <p class="text-body-secondary">{{ _('A campaign takes its whole budget from your balance when you launch it. What it does not spend comes back when it ends.') }}</p>
+        </section>
+        <section class="col-md-7" aria-labelledby="topup-heading">
+            <h2 class="h4" id="topup-heading">{{ _('Add money') }}</h2>
+            <form method="post" action="{{ url_for('main.brand_topup') }}" data-testid="topup-form" data-submit-once>
+                {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+                <input type="hidden" name="key" value="{{ topup_key }}">
+                <div class="mb-2">
+                    <label class="form-label" for="topup-amount">{{ _('Amount in dollars') }}</label>
+                    <input class="form-control" type="number" id="topup-amount" name="amount" min="{{ topup_low }}" max="{{ topup_high }}" step="0.01" required data-testid="topup-amount">
+                    <div class="form-text">{{ _('From $%(low)s to $%(high)s.', low=topup_low, high='{:,}'.format(topup_high)) }}</div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label" for="topup-card">{{ _('Card number') }}</label>
+                    <input class="form-control" type="text" id="topup-card" name="card_number" inputmode="numeric" autocomplete="cc-number" maxlength="23" required data-testid="topup-card">
+                    <div class="form-text">{{ _('This is a test site: use 4242 4242 4242 4242. The card 4000 0000 0000 0002 is declined.') }}</div>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col">
+                        <label class="form-label" for="topup-month">{{ _('Expiry month') }}</label>
+                        <input class="form-control" type="number" id="topup-month" name="exp_month" min="1" max="12" autocomplete="cc-exp-month" required data-testid="topup-month">
+                    </div>
+                    <div class="col">
+                        <label class="form-label" for="topup-year">{{ _('Expiry year') }}</label>
+                        <input class="form-control" type="number" id="topup-year" name="exp_year" min="2000" max="2200" autocomplete="cc-exp-year" required data-testid="topup-year">
+                    </div>
+                    <div class="col">
+                        <label class="form-label" for="topup-cvc">{{ _('Security code') }}</label>
+                        <input class="form-control" type="text" id="topup-cvc" name="cvc" inputmode="numeric" autocomplete="cc-csc" maxlength="4" required data-testid="topup-cvc">
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary" data-testid="topup-submit">{{ _('Add to balance') }}</button>
+            </form>
+        </section>
+    </div>
+
+    {% if waiting %}
+    <section class="mb-4" aria-labelledby="waiting-heading" data-testid="brand-waiting">
+        <h2 class="h4" id="waiting-heading">{{ _('Posts waiting for your approval') }}</h2>
+        <ul class="list-group">
+            {% for offer, campaign_name, username in waiting %}
+            <li class="list-group-item" data-testid="waiting-{{ offer.id }}">
+                <a href="{{ url_for('main.campaign_page', campaign_id=offer.campaign_id) }}">{{ _('@%(creator)s for %(campaign)s', creator=username, campaign=campaign_name) }}</a>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    <section class="mb-4" aria-labelledby="campaigns-heading">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h2 class="h4 mb-0" id="campaigns-heading">{{ _('Campaigns') }}</h2>
+            <span>
+                <a class="btn btn-outline-secondary" href="{{ url_for('main.brand_creators') }}" data-testid="brand-creators-link">{{ _('Find creators') }}</a>
+                <a class="btn btn-primary" href="{{ url_for('main.campaign_new') }}" data-testid="campaign-new-link">{{ _('New campaign') }}</a>
+            </span>
+        </div>
+        {% if campaigns %}
+        <ul class="list-group" data-testid="campaign-list">
+            {% for campaign in campaigns %}
+            <li class="list-group-item d-flex justify-content-between align-items-center gap-3" data-testid="campaign-{{ campaign.id }}">
+                <a class="text-truncate" style="min-width: 0" href="{{ url_for('main.campaign_page', campaign_id=campaign.id) }}" title="{{ campaign.name }}" data-testid="campaign-link-{{ campaign.id }}">{{ campaign.name }}</a>
+                <span class="text-nowrap">
+                    <span class="badge text-bg-secondary" data-testid="campaign-status-{{ campaign.id }}">{{ campaign_status(campaign.status) }}</span>
+                    <span class="small text-body-secondary" data-testid="campaign-budget-{{ campaign.id }}">{{ campaign.budget_cents|dollars }}</span>
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% with newer_label=_('Newer campaigns'), older_label=_('Older campaigns') %}{% include '_pagination.html' %}{% endwith %}
+        {% else %}
+        <p data-testid="campaign-empty">{{ _('You have no campaigns yet. Add money to your balance, then create a campaign.') }}</p>
+        {% endif %}
+    </section>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+
+    {% elif status == 'pending' %}
+    <p class="alert alert-info" role="status" data-testid="brand-pending">{{ _('Your application as %(name)s is waiting for an admin to decide it. You can create campaigns once it is approved.', name=current_user.brand_name) }}</p>
+
+    {% else %}
+    <p class="text-body-secondary">{{ _('A brand pays creators and the home timeline to show its posts. Apply under your brand name; an admin approves the application before you can create campaigns.') }}</p>
+    {% if status == 'rejected' %}
+    <p class="alert alert-warning" role="status" data-testid="brand-rejected">{{ _('Your last application was not approved. You can apply again.') }}</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.brand_apply') }}" data-testid="brand-apply-form" data-submit-once>
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="brand-name">{{ _('Brand name') }}</label>
+            <input class="form-control" type="text" id="brand-name" name="brand_name" maxlength="{{ name_max }}" required data-testid="brand-name-input">
+            <div class="form-text">{{ _('At most %(max)d characters.', max=name_max) }}</div>
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="brand-apply-submit">{{ _('Apply as a brand') }}</button>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+    {% endif %}
+{% endblock %}

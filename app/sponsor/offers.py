@@ -72,7 +72,7 @@ SUBMIT_FROM = ('accepted', 'changes_requested')
 # An offer in_review is `accepted` or `changes_requested` to its brand, which
 # cannot tell the difference, so the brand can take it back too.
 WITHDRAW_FROM = ('sent', 'accepted', 'in_review', 'changes_requested')
-CREATOR_URL = '/creator'
+CREATOR_URL = '/offers'
 BRAND_URL = '/brand'
 
 

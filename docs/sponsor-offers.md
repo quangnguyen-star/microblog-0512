@@ -252,8 +252,8 @@ Notice kinds `offer_received` (creator), `offer_accepted`, `offer_declined`,
 `offer_changes_requested` (creator), `offer_returned` (creator, an admin
 rejected the post), `offer_approved`, `offer_settled` (creator) and
 `offer_expired` (both). They carry `{text, url, offer_id}`; the url is
-`/creator` or `/brand` (the dashboards are still the 501 pages) and the post
-for `offer_approved`.
+`/offers` (the creator's offers inbox, see `docs/sponsored.md`) or `/brand` (the
+brand's home page) and the post for `offer_approved`.
 
 Audit actions `offer_sent`, `offer_accepted`, `offer_declined`,
 `offer_expired`, `offer_submitted` (`in_review` says whether it went to an

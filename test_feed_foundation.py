@@ -1246,12 +1246,13 @@ class SettingsTests(WebCase):
     def test_with_every_section_empty_the_page_says_so(self):
         self.app.jinja_loader = ChoiceLoader([
             DictLoader({'settings/_mute.html': '',
-                        'settings/_digest.html': ''}),
+                        'settings/_digest.html': '',
+                        'settings/_sponsored.html': ''}),
             self.app.jinja_loader])
         html = self.get_html('/settings')
         self.assertIn('<h1>Settings</h1>', html)
         self.assertIn('data-testid="settings-empty"', html)
-        for key in ('mute', 'digest', 'language'):
+        for key in ('mute', 'digest', 'language', 'sponsored'):
             self.assertNotIn('data-testid="settings-%s"' % key, html)
 
     def test_a_section_with_content_gets_its_own_block(self):

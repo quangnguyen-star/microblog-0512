@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from 'sponsor/_status.html' import offer_status %}
+
+{% block content %}
+    {% set offer = view.offer %}
+    {% set campaign = view.campaign %}
+    <p><a href="{{ url_for('main.creator_offers') }}" data-testid="offer-back">{{ _('All offers') }}</a></p>
+    <h1 class="text-break" data-testid="offer-campaign-{{ offer.id }}">{{ campaign.name }}</h1>
+    <p>
+        <span class="badge text-bg-secondary" data-testid="offer-status-{{ offer.id }}">{{ offer_status(offer.status) }}</span>
+        <span class="text-body-secondary" data-testid="offer-terms-{{ offer.id }}">{{ _('From %(brand)s at %(rate)s', brand=view.brand, rate=offer.rate_cents|dollars) }}</span>
+    </p>
+    <h2 class="h5">{{ _('The brief') }}</h2>
+    <p class="text-break" style="white-space: pre-wrap" data-testid="offer-brief-{{ offer.id }}">{{ campaign.brief }}</p>
+    <p data-testid="offer-words-{{ offer.id }}">
+        {% if view.words %}{{ _('Your post must contain: %(words)s.', words=view.words|join(', ')) }}{% else %}{{ _('There are no required words.') }}{% endif %}
+    </p>
+    {% if offer.change_note and offer.status == 'changes_requested' %}
+    <div class="alert alert-warning text-break" role="status" data-testid="offer-change-note-{{ offer.id }}">{{ _('The brand asked for changes: %(note)s', note=offer.change_note) }}</div>
+    {% endif %}
+
+    {% if view.can_answer %}
+    <div class="d-flex gap-2 mb-3">
+        <form method="post" action="{{ url_for('main.creator_offer_answer', offer_id=offer.id, action='accept') }}" data-submit-once>
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-success" data-testid="offer-accept-{{ offer.id }}">{{ _('Accept') }}</button>
+        </form>
+        <form method="post" action="{{ url_for('main.creator_offer_answer', offer_id=offer.id, action='decline') }}" data-submit-once>
+            {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+            <button type="submit" class="btn btn-outline-secondary" data-testid="offer-decline-{{ offer.id }}">{{ _('Decline') }}</button>
+        </form>
+    </div>
+    {% elif view.can_submit %}
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-testid="offer-error-{{ offer.id }}">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.creator_offer_submit', offer_id=offer.id) }}" data-testid="offer-submit-form-{{ offer.id }}" data-submit-once>
+        {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+        <div class="mb-3">
+            <label class="form-label" for="offer-body">{{ _('Your post') }}</label>
+            <textarea class="form-control" id="offer-body" name="body" rows="3" maxlength="{{ body_max }}" required data-testid="offer-body-{{ offer.id }}">{{ body or '' }}</textarea>
+            <div class="form-text">{{ _('At most %(max)d characters. It will show "Sponsored by @%(brand)s" and you cannot remove that.', max=body_max, brand=offer.brand.username) }}</div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="offer-gif">{{ _('GIPHY link (optional)') }}</label>
+            <input class="form-control" type="url" id="offer-gif" name="gif_url" maxlength="512" value="{{ gif_url or '' }}" data-testid="offer-gif-{{ offer.id }}">
+        </div>
+        <button type="submit" class="btn btn-primary" data-testid="offer-submit-{{ offer.id }}">{{ _('Send the post') }}</button>
+    </form>
+    {% elif offer.status == 'submitted' %}
+    <p class="alert alert-info" role="status" data-testid="offer-waiting-{{ offer.id }}">{{ _('Your post is with the brand. You are paid when it approves the post.') }}</p>
+    {% elif offer.status == 'in_review' %}
+    <p class="alert alert-info" role="status" data-testid="offer-waiting-{{ offer.id }}">{{ _('An admin is reading your post before the brand sees it.') }}</p>
+    {% elif offer.post_id %}
+    <p data-testid="offer-live-{{ offer.id }}"><a href="{{ url_for('main.post_permalink', post_id=offer.post_id) }}">{{ _('See your live post') }}</a></p>
+    {% endif %}
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}
