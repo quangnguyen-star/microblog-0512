@@ -24,6 +24,9 @@ FEED_NOTICE_TEXTS = {
     'content_warning_removed': _l(
         'A content warning was removed from your post.'),
     'practice_report_ready': _l('Your practice interview report is ready.'),
+    'practice_report_failed': _l(
+        'Your practice interview report could not be scored. You can try '
+        'again.'),
 }
 
 # The kinds of the room, subscription, payment, brand, offer, list and export
