@@ -33,7 +33,14 @@ API personas print a Basic credential (dm_<persona>_basic) made from the run, so
 the conversations, messages, images, blocks and reports are made by the app's own services, and a
 conversation a web scenario fills or starts is put back by a later seed of the same run. When the app has events
 (app.events.service) it also prints the ev_* values the event scenarios start from (see seed_events),
-every row of it made by the app's own event service and job.
+every row of it made by the app's own event service and job. When the app has the creator economy
+(app.creator, app.lists, app.rooms and app.sponsor) it also prints the ce_* values the creator economy
+scenarios start from (see build_creator_economy): the JSON API personas print a Basic credential
+(ce_<persona>_basic), and the tiers, subscriptions, tips, lists, live rooms, brands, campaigns and offers are
+made by the app's own services (the profile, brands, market and offers services among them); ce_card_* is the
+test card the payment provider accepts, read from its own table, and ce_web_* are the rows of their own that the
+browser scenarios start from. A live room seeded here ends by itself 5 minutes after the seed, because the rooms
+job ends a room nobody attends, so the scenarios that start from one run first.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
 because a second call of the run finds them). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
@@ -2361,6 +2368,272 @@ def build_events(svc, run_id, login_email):
     return out
 
 
+def creator_economy_services():
+    """The creator economy services the seed drives, or None when the tree does not have them."""
+    try:
+        from app.creator import profile, subscriptions, tiers, tips
+        from app.lists import lists as list_service
+        from app.lists import members as list_members
+        from app.payments import cards, provider
+        from app.rooms import service as rooms
+        from app.sponsor import brands, budget, campaigns, market, offers
+    except ImportError:
+        return None
+    return SimpleNamespace(profile=profile, subscriptions=subscriptions, tiers=tiers, tips=tips,
+                           list_service=list_service, list_members=list_members, cards=cards,
+                           provider=provider, rooms=rooms, brands=brands, budget=budget, campaigns=campaigns,
+                           market=market, offers=offers)
+
+
+def seed_creator_economy(run_id):
+    """The ce_* values of build_creator_economy, or {} when the app has no creator economy or it fails."""
+    svc = creator_economy_services()
+    if svc is None:
+        log('the app has no creator economy: no creator economy rows')
+        return {}
+    try:
+        return build_creator_economy(svc, run_id)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the creator economy rows were not made: {error!r}')
+        return {}
+
+
+def build_creator_economy(svc, run_id):
+    """Add the rows the creator economy scenarios start from and return their ids (ce_*).
+
+    Everything another user did is done here through the app's own services: the tiers, the
+    subscription, the tip, the lists and their members, the live rooms, the brand's balance. Every
+    scenario signs in to the JSON API as a persona of its own, so no two scenarios share a user's
+    limits; each persona prints a ready `Authorization` value of a Basic sign-in (ce_<persona>_basic).
+    A part that fails leaves only its own scenarios without rows.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    out = {}
+    # The test card the app's payment provider accepts, and the expiry and code a form needs with it.
+    card_number = next(number for number, behaviour in svc.provider.CARDS.items() if behaviour == 'ok')
+    card_month, card_year, card_cvc = 12, 2099, '123'
+    out.update(ce_card_number=card_number, ce_card_month=str(card_month), ce_card_year=str(card_year),
+               ce_card_cvc=card_cvc)
+
+    def make_user(label):
+        user = new_user(label, run, nonce)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def make_creator(label):
+        user = make_user(label)
+        svc.profile.update_profile(user, is_creator=True, accept_terms=True)
+        return user
+
+    def grant_admin(user):
+        # The app has no service that makes an admin: the first user claims the role and the admin page
+        # promotes the rest by setting this flag, as seed_admin_hide does.
+        user.is_admin = True
+        db.session.flush()
+        return user
+
+    def sign_in_with(user, label):
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        db.session.flush()
+        credentials = f'{user.username}:{password}'.encode()
+        out[f'ce_{label}_basic'] = 'Basic ' + base64.b64encode(credentials).decode()
+        out[f'ce_{label}_id'] = user.id
+        out[f'ce_{label}_username'] = user.username
+
+    def persona(label):
+        user = make_user(label)
+        sign_in_with(user, label)
+        return user
+
+    def card_of(user):
+        card = svc.cards.add_card(user, card_number, card_month, card_year, card_cvc)
+        db.session.flush()
+        return card
+
+    def post_of(author, what):
+        post = Post(body=tagged_body(tag, what, nonce), author=author)
+        db.session.add(post)
+        db.session.flush()
+        return post
+
+    def tipped_creator(label, key):
+        """A creator with a post and a 10 dollar tip a giver made, so the ledger holds their earnings."""
+        creator = make_creator(label)
+        post = post_of(creator, f'{label} post')
+        giver = make_user(f'{label}giver')
+        svc.tips.tip_post(giver, post, 10, card_token=card_of(giver).token, key=f'qa-seed-{nonce}-{key}')
+        return creator
+
+    def approved_brand(label, approver, login=True):
+        """A brand an admin approved through the app's own application and approval."""
+        brand = persona(label) if login else make_user(label)
+        svc.brands.apply(brand, f'QA Brand {nonce}')
+        svc.brands.approve(approver, brand.id)
+        db.session.flush()
+        return brand
+
+    def funded_brand(label, approver, login=True):
+        brand = approved_brand(label, approver, login)
+        svc.budget.topup(brand, 10000, card_of(brand).token, f'qa-seed-{nonce}-{label}')
+        return brand
+
+    def launched_campaign(brand, name):
+        today = utcnow().date()
+        campaign = svc.campaigns.create(brand, {
+            'name': f'{name} {nonce}', 'brief': f'{tag} brief', 'topics': ['technology'],
+            'budget_cents': 10000, 'daily_cap_cents': 2000, 'starts_on': today.isoformat(),
+            'ends_on': (today + timedelta(days=7)).isoformat()})
+        svc.campaigns.launch_campaign(brand, campaign.id)
+        return campaign
+
+    def opted_in(creator, rate_cents):
+        svc.market.save_profile(creator, {'enabled': True, 'rate_cents': rate_cents, 'topics': ['technology']})
+
+    def part(name, build):
+        made = dict(out)
+        try:
+            build()
+            db.session.commit()
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            out.clear()
+            out.update(made)
+            log(f'the creator economy rows of {name} were not made: {error!r}')
+
+    def creator_mode():
+        persona('cmode')
+        sign_in_with(make_creator('tiercr'), 'tiercr')
+
+    def subscriptions():
+        creator = make_creator('subcr')
+        tier = svc.tiers.create_tier(creator, f'Supporter {nonce}', 5, description=f'{tag} tier',
+                                     perks=['badge'])
+        out['ce_sub_creator_id'] = creator.id
+        out['ce_sub_creator_username'] = creator.username
+        out['ce_sub_tier_id'] = tier.id
+        out['ce_sub_tier_name'] = tier.name
+        persona('subber')
+        persona('decl')
+        twice = persona('twice')
+        svc.subscriptions.subscribe(twice, creator.id, tier.id, card_of(twice).token)
+        web_creator = make_creator('wsubcr')
+        web_tier = svc.tiers.create_tier(web_creator, f'Web {nonce}', 7, description=f'{tag} web tier')
+        out['ce_web_sub_creator_id'] = web_creator.id
+        out['ce_web_sub_creator_username'] = web_creator.username
+        out['ce_web_sub_tier_id'] = web_tier.id
+        out['ce_web_sub_tier_name'] = web_tier.name
+
+    def tips():
+        creator = make_creator('tipcr')
+        out['ce_tip_post_id'] = post_of(creator, 'tip post').id
+        persona('tipper')
+        sign_in_with(tipped_creator('earncr', 'earned'), 'earncr')
+
+    def analytics():
+        sign_in_with(tipped_creator('anacr', 'analytics'), 'anacr')
+
+    def gated():
+        # A creator's subscriber-only post on a public list, read by one persona without a subscription
+        # and by one whose subscription is live.
+        creator = make_creator('gatecr')
+        tier = svc.tiers.create_tier(creator, f'Gate {nonce}', 5, description=f'{tag} gate tier')
+        body = tagged_body(tag, 'subscriber post', nonce)
+        db.session.add(Post(body=body, author=creator, required_tier_id=tier.id))
+        owner = make_user('gateowner')
+        shelf = svc.list_service.create_list(owner, f'QA gate list {nonce}', f'{tag} gate list', True)
+        svc.list_members.add_member(shelf, owner, creator.username)
+        subscriber = persona('gatesub')
+        svc.subscriptions.subscribe(subscriber, creator.id, tier.id, card_of(subscriber).token)
+        persona('gateout')
+        out['ce_gate_list_id'] = shelf.id
+        out['ce_gate_post_body'] = body
+
+    def lists():
+        persona('lister')
+        member = make_user('lmember')
+        out['ce_member_username'] = member.username
+        out['ce_member_id'] = member.id
+        out['ce_member_post_id'] = post_of(member, 'member post').id
+        owner = make_user('lowner')
+        shared = svc.list_service.create_list(owner, f'QA list {nonce}', f'{tag} shared list', True)
+        svc.list_members.add_member(shared, owner, member.username)
+        hidden = svc.list_service.create_list(owner, f'QA hidden {nonce}', f'{tag} private list', False)
+        out['ce_pub_list_id'] = shared.id
+        out['ce_pub_list_name'] = shared.name
+        out['ce_priv_list_id'] = hidden.id
+        for label in ('lfollower', 'lcopier', 'lreporter', 'lpeeker', 'lnamer', 'limp'):
+            persona(label)
+        out['ce_imp_member_username'] = make_user('impmember').username
+        web_list = svc.list_service.create_list(make_user('wlowner'), f'QA web list {nonce}',
+                                                f'{tag} list to follow on the web', True)
+        out['ce_web_list_id'] = web_list.id
+        out['ce_web_list_slug'] = web_list.slug
+        out['ce_web_list_name'] = web_list.name
+
+    def collections():
+        out['ce_coll_post_id'] = post_of(make_user('cauthor'), 'saved post').id
+        persona('collector')
+
+    def rooms():
+        persona('rhost')
+        persona('rend')
+        persona('rchat')
+        host = make_user('rlive')
+        out['ce_live_room_id'] = svc.rooms.start_room_now(host, f'QA {run} live {nonce}', ['qa']).id
+        persona('rjoin')
+        web_room = svc.rooms.start_room_now(make_user('whost'), f'QA {run} web {nonce}', ['qa'])
+        out['ce_web_room_id'] = web_room.id
+        out['ce_web_room_title'] = web_room.title
+
+    def brands():
+        persona('applicant')
+        admin = grant_admin(persona('bdmin'))
+        waiting = make_user('pending')
+        svc.brands.apply(waiting, f'QA Brand {nonce}')
+        out['ce_pending_brand_id'] = waiting.id
+        approved_brand('brandtop', admin)
+        funded_brand('brandfund', admin)
+        running = funded_brand('brandstat', admin)
+        out['ce_running_campaign_id'] = launched_campaign(running, 'QA campaign').id
+
+    def offers():
+        approver = grant_admin(make_user('offadmin'))
+        creator = make_creator('offcr')
+        opted_in(creator, 2500)
+        brand = funded_brand('offbrand', approver)
+        out['ce_offer_campaign_id'] = launched_campaign(brand, 'QA offer campaign').id
+        out['ce_offer_creator_id'] = creator.id
+        out['ce_offer_creator_username'] = creator.username
+        out['ce_offer_rate_cents'] = 2500
+        taker = make_creator('offtaker')
+        opted_in(taker, 2500)
+        sign_in_with(taker, 'offtaker')
+        sender = funded_brand('offsender', approver, login=False)
+        sent = svc.offers.send(sender, launched_campaign(sender, 'QA sent offer campaign').id, taker.id)
+        out['ce_accept_offer_id'] = sent.id
+
+    def link():
+        out['ce_link_url'] = f'https://example.com/qa-{nonce}'
+        body = f'{tag} read {out["ce_link_url"]}'
+        post = Post(body=body, author=make_user('linker'))
+        db.session.add(post)
+        db.session.flush()
+        out['ce_link_post_id'] = post.id
+
+    for name, build in (('creator mode', creator_mode), ('subscriptions', subscriptions), ('tips', tips),
+                        ('analytics', analytics), ('gated posts', gated), ('lists', lists),
+                        ('collections', collections), ('rooms', rooms), ('brands', brands),
+                        ('offers', offers), ('links', link)):
+        part(name, build)
+    log(f'seeded the creator economy rows for {tag}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -2436,6 +2709,7 @@ def main(args):
         out.update(seed_ai_moderation(run_id))
         out.update(seed_direct_messages(run_id, login_email))
         out.update(seed_events(run_id, login_email))
+        out.update(seed_creator_economy(run_id))
     sys.stdout.write(json.dumps(out) + '\n')
 
 
