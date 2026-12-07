@@ -189,9 +189,11 @@ again free.
 Views are served only from 08:00 up to, not including, 22:00 UTC (14 hours).
 Every campaign day has a `pacing_slot` row for each of those hours with the
 allowance `floor(daily_cap / 14 * 1.2)` (worked in integers as `cap * 12 //
-140`), and one sentinel row with `hour = 24` and the daily cap as its
-allowance. The hourly allowances add up to 1.2 times the daily cap, so the
-sentinel is what keeps a day within its cap.
+140`) and at least 1 cent, and one sentinel row with `hour = 24` and the daily
+cap as its allowance. The hourly allowances add up to 1.2 times the daily cap
+(more when the minimum applies: a cap of 1 to 11 cents would round to 0 and
+never serve), so the sentinel is what keeps a day within its cap: a cap of 5
+cents serves at most 5 views a day, one in each of 5 hours.
 
 `pacing.serve(campaign_id, post, viewer, now=None)` takes the price from the
 hour's slot and the sentinel with ONE conditional UPDATE (`spent + price <=
@@ -199,9 +201,24 @@ allowance` on each row). It needs both rows to take it (`rowcount == 2`);
 otherwise it undoes the savepoint and nothing was taken. It also refuses a view
 that would leave `campaign:<id>` holding less than the offers it owes
 (`remaining = balance - committed offers` must be at least the price), so
-views and settlements together never pass the budget. The campaign row is
-locked first and the ledger accounts after, as every offer step does. Answers:
-`'charged'`, `'repeat'` (charged earlier today) or `None` (not served).
+views and settlements together never pass the budget. Answers: `'charged'`,
+`'repeat'` (charged earlier today) or `None` (not served).
+
+A repeat view is answered before anything is locked (`servable`, a plain read of
+the campaign and the offer, then `charged_today`): it moves no money and must
+not queue behind the viewers being charged. Only the charging path takes the
+campaign row lock first and the ledger accounts after, as every offer step does,
+and it reads `servable` again under the lock. `serve` does not record an
+analytics event: the page's render hook already records the view of every post it
+shows, the promoted one included, and nothing outside the money transaction
+belongs in its savepoint.
+
+The committed offers come from `budget.committed_cents(campaign)`, read in the
+one place `pacing.remaining_cents`. That is the M0N-131 function (offers that are
+approved or posted and not yet settled). M0N-132 widens it to every open offer
+(`m0n-97-campaign-money-seams`); as long as it keeps the name and takes the
+campaign, `serve` and the stats pick the wider sum up with no change here, and if
+it changes its argument `remaining_cents` is the one call to adapt.
 
 ### The job
 
@@ -214,11 +231,24 @@ transaction of its own:
 - completes a campaign whose end date has passed or whose account is empty
   (`campaigns.complete`), which withdraws its open offers and returns what
   it does not owe (see "Budget");
-- counts: `{slots_created, completed, returned_cents, skipped, failed}`. A
-  campaign that fails is logged by exception class and left for the next run.
+- counts: `{slots_created, completed, returned_cents, skipped, failed,
+  deferred}`. A campaign that fails is logged by exception class and left for
+  the next run.
 
 It never serves, so running it twice, or at the same moment as a request,
 cannot overspend.
+
+`sponsor_pacing_job(now=None, budget=300, clock=time.monotonic)` has a
+wall-clock budget, as `digest_tick` does: it stops STARTING campaigns once
+`budget` seconds of `clock` are spent and reports the rest as `deferred`. It
+goes through the campaigns least recently paced first (the ones it never looked
+at, by id, then by the time it last did), so what one run defers comes first in
+the next and a campaign with a high id is never starved of its completion and
+its refund. The time of the last look is kept in the job's own state, one
+`job_run` row per campaign named `sponsor_pacing:<campaign id>` whose
+`last_finished_at` is the run's `now` (no migration; the row is dropped when the
+campaign is completed). A campaign that failed or was skipped is noted too, so
+one that always fails cannot keep the head of the list.
 
 ### Which posts are promoted
 
@@ -228,25 +258,44 @@ for every 10 posts on the page (`len // 10`, so a page of 9 has none) and none
 outside the serving hours. A post is a candidate when its offer is `posted`, its
 campaign is `running` and in its dates, the campaign carries a topic the viewer
 follows (`user_topic`), the post is visible, and neither the brand nor the
-creator blocked the viewer or is blocked by them. The viewer's own posts, the
-posts of their own campaigns and the posts already on the page are skipped, and
-a post the viewer has not been charged for today comes before one they have.
+creator blocked the viewer or is blocked by them. The post must also pass
+`feed_filter(viewer, strict=True, mutes=True, blocks=True)`, the filter of the
+timelines, so a creator, a word or a tag the viewer muted keeps it out and is
+never charged, and a brand the viewer muted is skipped as well. The viewer's own
+posts, the posts of their own campaigns and the posts already on the page are
+skipped.
+
+The candidates come in this order: a post the viewer has not been charged for
+today before one they have, then the campaign that has used the smaller share of
+today's cap (`spent / allowance` of its day sentinel slot; a campaign without
+today's slots counts as full), then `viewer_hash(post id, viewer id)`, a fixed
+integer mix that differs from one viewer to the next, then the newest.
+
 Each served item is committed at once, and the commit does not expire the
 page's posts (a plain commit would have the template reload each post and
 author left to show, a query apiece). `page_items` never raises: the candidates
 are chosen in one savepoint and each candidate is served in one of its own, and
 a failure in either, or in the commit, is logged by the exception's class
 alone and ends the choosing, so the page shows the items chosen before it, or
-none, and renders as usual.
+none, and renders as usual. A savepoint cannot be committed alone, so the commit
+takes whatever else the session has staged: that is why the items are chosen
+before the page renders, not while it does (below).
 
-The page asks through the template globals in `app/main/sponsor_hooks.py`:
-`promoted_after(post, posts)` (used by `_promoted_item.html`, which `index.html`
-includes after every post) answers the item that follows the 10th, 20th, ...
-post, and `sponsored_by(post)` the brand of a sponsored post.
-`post/badges/_sponsored.html` shows "Sponsored by @brand" (testid
-`sponsored-label-<post id>`) on every post that has a `sponsor_offer_id`, and a
-promoted item is wrapped in `promoted-item-<post id>`. Each charged view also
-calls `record_event('post_view', creator, post_id, actor_id)`.
+The page is served in two steps, both in `app/main/sponsor_hooks.py`. Flask's
+`before_render_template` signal runs `choose_promoted_items` for `index.html` on
+a GET of `main.index` for a signed-in user, after the view and before a single
+post is rendered: it calls `page_items`, keeps the result on `g.promoted_page`
+and adds the promoted posts to the context's `bookmarked_ids` (the view only
+looked up the posts of the page). The route and `index.html` are untouched. At
+that point the home view has staged nothing (`before_request` committed
+`last_seen`), and what the render stages after it, such as analytics events, is
+never committed by this code. Then `promoted_after(post, posts)` (used by
+`_promoted_item.html`, which `index.html` includes after every post) only reads
+`g.promoted_page` and answers the item that follows the 10th, 20th, ... post; it
+never touches the session. `sponsored_by(post)` answers the brand of a
+sponsored post. `post/badges/_sponsored.html` shows "Sponsored by @brand" (testid
+`sponsored-label-<post id>`, the name escaped) on every post that has a
+`sponsor_offer_id`, and a promoted item is wrapped in `promoted-item-<post id>`.
 
 ### The campaign figures
 
@@ -260,9 +309,15 @@ brand's campaign and an id out of range are a 404):
  "spend_by_day": [{"day": "2026-12-07", "spent_cents": 3, "views": 3}]}
 ```
 
-`spend_by_day` lists the days that had a view, oldest first. `clicks` counts the
-`link_click` analytics events on the posts of the campaign's offers.
-`cost_per_click_cents` is `spent / clicks` rounded half up, `null` while there
-is no click. `remaining_cents` is what `campaign:<id>` holds less the offers it
-owes, so it is 0 for a draft (nothing reserved) and for a campaign that ended
-(what was left went back to the brand).
+`spend_by_day` lists the days that had a view, oldest first. It is read from the
+ledger (the `promoted_view` debits of `campaign:<id>`, grouped by the day they
+were written, which is the day of the view), not from the `promoted_view` rows,
+which are deleted with their post; the ledger never changes. `clicks` counts ALL
+the `link_click` analytics events on the posts of the campaign's offers, whoever
+clicked and however they got to the post, not only the clicks that followed a
+promoted view. `cost_per_click_cents` is the spend on views (`spent_cents`)
+divided by `clicks`, rounded half up to whole cents (so a click that cost less
+than half a cent reads 0), and `null` while there is no click. `remaining_cents`
+is what `campaign:<id>` holds less the offers it owes, so it is 0 for a draft
+(nothing reserved) and for a campaign that ended (what was left went back to the
+brand).

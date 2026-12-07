@@ -2,7 +2,8 @@
 
 A promoted view costs VIEW_CENTS and is served only from 08:00 to 22:00 UTC.
 Every campaign day has one `pacing_slot` row for each of those 14 hours, with
-an allowance of floor(daily cap / 14 * 1.2), and one sentinel row with hour
+an allowance of floor(daily cap / 14 * 1.2) and at least 1 cent (a cap under 12
+cents would otherwise never serve), and one sentinel row with hour
 DAY_SLOT_HOUR whose allowance is the daily cap itself: the hour allowances add
 up to 1.2 times the daily cap, so the day cap needs a guard of its own. Serving
 takes the price from both rows with ONE conditional UPDATE (`spent + price <=
@@ -14,18 +15,21 @@ campaign's views and its settlements together never pass the budget.
 `serve` is the only code that spends. The job `sponsor_pacing_job` only
 creates slots, completes campaigns and returns what they did not spend, so
 running it again, or twice at once, cannot overspend: a slot that exists is
-never reset.
+never reset. Each run has a wall-clock budget: it stops starting campaigns
+when the budget is spent and goes through them least recently paced first, so
+the next run begins with the ones this run left.
 
 Like the rest of the package `serve` does not commit; the job commits itself,
 once per campaign.
 """
+import time
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from flask import current_app
 from app import db
-from app.analytics import events as analytics_events
-from app.models import Campaign, Offer, PacingSlot, PromotedView
+from app.feed.tags import insert_ignoring_duplicates
+from app.models import Campaign, JobRun, Offer, PacingSlot, PromotedView
 from app.moderation import utcnow
 from app.payments import PaymentError, ledger
 from app.sponsor import SponsorError, budget, campaigns
@@ -41,8 +45,12 @@ SERVE_HOURS = tuple(range(FIRST_HOUR, END_HOUR))
 # The hour of the sentinel slot that holds the daily cap.
 DAY_SLOT_HOUR = 24
 
-# The job looks at this many running or paused campaigns at a time.
-JOB_BATCH = 100
+# The job starts no campaign once it has run this many seconds.
+BUDGET_SECONDS = 300
+
+# The job_run row of a campaign is named with this and the campaign's id: its
+# last_finished_at is when the job last looked at the campaign.
+STATE_PREFIX = 'sponsor_pacing:'
 
 # What `serve` answers: the view was charged, it was charged earlier today
 # (the post is shown again at no cost) or it is not served (None).
@@ -55,8 +63,10 @@ class Refused(Exception):
 
 
 def hour_allowance(daily_cap_cents):
-    """floor(daily cap / 14 * 1.2) in whole cents, worked in integers."""
-    return daily_cap_cents * 12 // 140
+    """floor(daily cap / 14 * 1.2) in whole cents, worked in integers, and at
+    least 1: a cap of 1 to 11 cents would round to 0 and never serve. The
+    day's sentinel slot holds the cap, so a rounded-up hour cannot lift it."""
+    return max(1, daily_cap_cents * 12 // 140)
 
 
 def is_serving_hour(now):
@@ -101,8 +111,9 @@ def ensure_slots(campaign, day):
 
 def remaining_cents(campaign):
     """What the campaign can still spend on views or owe creators: its
-    account less what its approved and posted offers are owed, never below
-    0."""
+    account less `budget.committed_cents`, what its offers are owed, never
+    below 0. This is the one place the committed sum is read, so the offers
+    card widening it to the open offers needs no change here."""
     account = ledger.campaign_account(campaign.id)
     return max(ledger.balance(account) - budget.committed_cents(campaign), 0)
 
@@ -123,6 +134,19 @@ def take_slots(campaign_id, day, hour):
     return result.rowcount
 
 
+def servable(campaign_id, post, day):
+    """True when the campaign is running and in its dates on `day` and `post`
+    is the posted offer of that campaign. One plain read that takes no lock,
+    so it can answer before `serve` locks anything."""
+    return db.session.scalar(
+        sa.select(Campaign.id)
+        .join(Offer, Offer.campaign_id == Campaign.id)
+        .where(Campaign.id == campaign_id, Campaign.status == 'running',
+               Campaign.starts_on <= day, Campaign.ends_on >= day,
+               Offer.id == post.sponsor_offer_id, Offer.status == 'posted')
+    ) is not None
+
+
 def serve(campaign_id, post, viewer, now=None):
     """Charge the campaign for showing the sponsored `post` to `viewer` and
     return CHARGED, REPEAT (`viewer` was charged for this post today already,
@@ -131,25 +155,22 @@ def serve(campaign_id, post, viewer, now=None):
     or the day cap with no room, or a campaign whose account would drop below
     what its offers are owed. A view that is not served changes nothing.
 
-    The campaign row is locked first and the ledger accounts after, the order
-    every campaign move and offer step takes. The caller commits, which
-    releases the locks; call it soon after.
+    A repeat view is answered before any lock is taken: it moves no money, so
+    it must not queue behind the viewers who are being charged. Only the
+    charging path locks, the campaign row first and the ledger accounts after,
+    the order every campaign move and offer step takes; the campaign is read
+    again under its lock. The caller commits, which releases the locks; call
+    it soon after.
     """
     now = now or utcnow()
     day = now.date()
-    if not is_serving_hour(now):
-        return None
-    campaign = campaigns.locked(campaign_id)
-    if (campaign is None or campaign.status != 'running'
-            or not runs_on(campaign, day)):
-        return None
-    offer = (None if post.sponsor_offer_id is None
-             else db.session.get(Offer, post.sponsor_offer_id))
-    if (offer is None or offer.campaign_id != campaign.id
-            or offer.status != 'posted'):
+    if not is_serving_hour(now) or not servable(campaign_id, post, day):
         return None
     if charged_today(post.id, viewer.id, day):
         return REPEAT
+    campaign = campaigns.locked(campaign_id)
+    if campaign is None or not servable(campaign_id, post, day):
+        return None
     account = ledger.campaign_account(campaign.id)
     ledger.lock_accounts({account, ledger.PLATFORM})
     if remaining_cents(campaign) < VIEW_CENTS:
@@ -173,9 +194,6 @@ def serve(campaign_id, post, viewer, now=None):
         return None
     except IntegrityError:
         return REPEAT if charged_today(post.id, viewer.id, day) else None
-    analytics_events.record_event(
-        'post_view', post.user_id, post_id=post.id, actor_id=viewer.id,
-        occurred_at=now)
     return CHARGED
 
 
@@ -215,21 +233,74 @@ def pace(campaign_id, now):
     return added
 
 
-def active_ids(after):
-    """The ids of the next running or paused campaigns after `after`."""
+def active_ids():
+    """The ids of the running or paused campaigns, the one the job looked at
+    longest ago first and the ones it never looked at before all of them, then
+    by id. The order is what lets a run that ran out of budget leave the rest
+    to the next one instead of starting from the lowest id again."""
+    state = JobRun.name == sa.literal(STATE_PREFIX).concat(
+        sa.cast(Campaign.id, sa.String(20)))
     return list(db.session.scalars(
-        sa.select(Campaign.id)
-        .where(Campaign.status.in_(('running', 'paused')),
-               Campaign.id > after)
-        .order_by(Campaign.id).limit(JOB_BATCH)))
+        sa.select(Campaign.id).outerjoin(JobRun, state)
+        .where(Campaign.status.in_(('running', 'paused')))
+        .order_by(sa.case((JobRun.last_finished_at.is_(None), 0), else_=1),
+                  JobRun.last_finished_at, Campaign.id)))
 
 
-def sponsor_pacing_job(now=None):
+def note_paced(campaign_id, now, completed):
+    """Note in a commit of its own that the job looked at the campaign at
+    `now`, or drop the note of a campaign that was completed (it is not in the
+    job's list any more). A failed or skipped campaign is noted too, so one
+    that always fails cannot keep the head of the list. Never raises."""
+    name = STATE_PREFIX + str(campaign_id)
+    try:
+        if completed:
+            db.session.execute(sa.delete(JobRun).where(JobRun.name == name))
+        else:
+            insert_ignoring_duplicates(
+                db.session.connection(), JobRun.__table__, [{'name': name}],
+                ['name'])
+            db.session.execute(
+                sa.update(JobRun).where(JobRun.name == name)
+                .values(last_finished_at=now)
+                .execution_options(synchronize_session=False))
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.warning(
+            'sponsor_pacing could not note campaign %d: %s', campaign_id,
+            type(exc).__name__)
+
+
+def pace_safely(campaign_id, now):
+    """`pace` that never raises: the counts it adds, or `skipped` (another
+    request moved the campaign first) or `failed` (logged by the class of the
+    exception only, left for the next run) as one."""
+    try:
+        return pace(campaign_id, now)
+    except SponsorError:
+        db.session.rollback()
+        return {'skipped': 1}
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.warning(
+            'sponsor_pacing failed for campaign %d: %s', campaign_id,
+            type(exc).__name__)
+        return {'failed': 1}
+
+
+def sponsor_pacing_job(now=None, budget=BUDGET_SECONDS, clock=time.monotonic):
     """Create today's pacing slots for the running campaigns, complete the
     campaigns that are over (see `is_over`) and give back what they did not
     spend. Returns a dict of counts: the slots created, the campaigns
     completed, the cents returned to brands, the campaigns skipped (another
-    request moved them first) and the campaigns that failed.
+    request moved them first), the campaigns that failed and the campaigns
+    deferred (not started because `budget` seconds of `clock` were spent).
+
+    The campaigns go in the order of `active_ids`, the least recently paced
+    first, and a campaign is noted as paced when it was looked at, so what a
+    run defers comes first in the next one and a campaign with a high id is
+    never starved of its completion and its refund.
 
     It never spends and never resets a slot that exists, so it is safe to run
     again at any moment, or twice at once: a slot is created once (UNIQUE
@@ -237,26 +308,17 @@ def sponsor_pacing_job(now=None):
     A campaign that fails is logged by exception class and left for the next
     run.
     """
+    started = clock()
     now = now or utcnow()
     counts = {'slots_created': 0, 'completed': 0, 'returned_cents': 0,
-              'skipped': 0, 'failed': 0}
-    after = 0
-    while True:
-        campaign_ids = active_ids(after)
-        if not campaign_ids:
+              'skipped': 0, 'failed': 0, 'deferred': 0}
+    campaign_ids = active_ids()
+    for index, campaign_id in enumerate(campaign_ids):
+        if clock() - started >= budget:
+            counts['deferred'] = len(campaign_ids) - index
             break
-        for campaign_id in campaign_ids:
-            after = campaign_id
-            try:
-                for name, added in pace(campaign_id, now).items():
-                    counts[name] += added
-            except SponsorError:
-                db.session.rollback()
-                counts['skipped'] += 1
-            except Exception as exc:
-                db.session.rollback()
-                current_app.logger.warning(
-                    'sponsor_pacing failed for campaign %d: %s', campaign_id,
-                    type(exc).__name__)
-                counts['failed'] += 1
+        added = pace_safely(campaign_id, now)
+        for name, number in added.items():
+            counts[name] += number
+        note_paced(campaign_id, now, bool(added.get('completed')))
     return counts
