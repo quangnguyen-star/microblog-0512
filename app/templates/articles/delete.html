@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1 class="text-break">{{ _('Delete %(title)s?', title=article.title) }}</h1>
+    <p data-testid="article-delete-warning">{{ _('This deletes the article, its revisions and its addresses for good. It cannot be undone.') }}</p>
+    <form method="post" action="{{ url_for('main.article_delete', article_id=article.id) }}" data-submit-once data-testid="article-delete-form">
+        {{ form.hidden_tag() }}
+        <input type="hidden" name="confirm" value="yes">
+        <button type="submit" class="btn btn-danger" data-testid="article-delete-confirm">{{ _('Delete for good') }}</button>
+        <a class="btn btn-link" href="{{ url_for('main.article_edit', article_id=article.id) }}" data-testid="article-delete-cancel">{{ _('Keep the article') }}</a>
+    </form>
+    <script src="{{ url_for('static', filename='submit_once.js') }}" defer></script>
+{% endblock %}
