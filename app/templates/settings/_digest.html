@@ -1,0 +1,28 @@
+{% set digest = digest_form() %}
+<h2 class="h4">{{ _('Weekly digest') }}</h2>
+<p class="text-body-secondary">{{ _('One email a week with the posts you would most like to read, and a short summary of them. It arrives at 9:00 in your time zone on the day you choose.') }}</p>
+
+<form method="post" action="{{ url_for('main.settings_digest') }}" data-testid="digest-form">
+    {{ bookmark_form.csrf_token(id=False) if bookmark_form.csrf_token }}
+    <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" id="digest-enabled" name="enabled" value="y" data-testid="digest-enabled"{{ ' checked' if digest.enabled }}>
+        <label class="form-check-label" for="digest-enabled">{{ _('Email me the weekly digest') }}</label>
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="digest-day">{{ _('Day of the week') }}</label>
+        <select class="form-select" id="digest-day" name="day" data-testid="digest-day">
+            {% for number, name in digest.days %}
+            <option value="{{ number }}"{{ ' selected' if number == digest.day }}>{{ name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="digest-timezone">{{ _('Time zone') }}</label>
+        <select class="form-select" id="digest-timezone" name="timezone" data-testid="digest-timezone">
+            {% for zone in digest.timezones %}
+            <option value="{{ zone }}"{{ ' selected' if zone == digest.timezone }}>{{ zone }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <button type="submit" class="btn btn-primary" data-testid="digest-save">{{ _('Save digest settings') }}</button>
+</form>

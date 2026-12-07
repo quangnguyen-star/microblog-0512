@@ -17,6 +17,7 @@ QUEUE = '/moderation'
 NO_OPEN_REPORTS = 'This post has no open reports to decide on.'
 ALREADY_DECIDED = 'This appeal has already been decided.'
 NAV_LINK = re.compile(r'<a class="nav-link"([^>]*)>(.*?)</a>', re.S)
+NAVBAR = re.compile(r'<nav class="navbar.*?</nav>', re.S)
 
 
 class TestConfig(Config):
@@ -584,8 +585,38 @@ class NavCase(ModerationWebCase):
             }
 
     def testids(self, html):
+        """The navigation bar's links by testid. Only the <nav> element is
+        read: the feed tabs on the home page use the same link markup but are
+        not part of the bar, and a bar link is not left out for the name of
+        its testid."""
+        bar = NAVBAR.search(html)
+        self.assertIsNotNone(bar, 'no navigation bar')
         return {testid: (text, href)
-                for text, href, testid in nav_links(html) if testid}
+                for text, href, testid in nav_links(bar.group(0)) if testid}
+
+    def test_the_feed_tabs_are_not_read_as_bar_links(self):
+        html = self.get_html('pat', '/index')
+        self.assertIn('data-testid="tab-for-you"', html)
+        found = self.testids(html)
+        self.assertNotIn('tab-for-you', found)
+        self.assertNotIn('tab-lists', found)
+        self.assertEqual(sorted(found), [
+            'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
+            'nav-events', 'nav-lists', 'nav-live', 'nav-notifications',
+            'nav-practice', 'nav-settings', 'nav-transparency',
+            'nav-trending'])
+
+    def test_the_digest_link_is_for_an_admin_only(self):
+        for name in ('pat', 'mona', 'alice'):
+            with self.subTest(viewer=name):
+                html = self.get_html(name, '/index')
+                self.assertNotIn('nav-admin-digest', self.testids(html))
+                self.assertNotIn('/admin/digest', html)
+        signed_out = self.app.test_client().get('/auth/login').get_data(
+            as_text=True)
+        self.assertNotIn('/admin/digest', signed_out)
+        self.assertIn('nav-admin-digest',
+                      self.testids(self.get_html('ada', '/index')))
 
     def test_signed_out_visitors_see_transparency_only(self):
         html = self.app.test_client().get('/auth/login').get_data(
@@ -657,7 +688,8 @@ class NavCase(ModerationWebCase):
         # dashboard to open, so it is not among them.
         found = self.testids(self.get_html('ada', '/index'))
         self.assertEqual(sorted(found), [
-            'nav-agents', 'nav-ai-calibration', 'nav-ai-rubric',
+            'nav-admin-digest', 'nav-admin-tags', 'nav-agents',
+            'nav-ai-calibration', 'nav-ai-rubric',
             'nav-articles', 'nav-audit', 'nav-brand', 'nav-creator',
             'nav-events', 'nav-list-reports', 'nav-lists', 'nav-live',
             'nav-message-reports', 'nav-moderation', 'nav-notifications',
@@ -667,6 +699,8 @@ class NavCase(ModerationWebCase):
         self.assert_feed_and_creator_links(found, urls)
         self.assertEqual(found['nav-users'], ('Users', urls['users']))
         self.assertEqual(found['nav-audit'], ('Audit log', urls['audit']))
+        self.assertEqual(found['nav-admin-digest'],
+                         ('Digest', '/admin/digest'))
         self.assertEqual(found['nav-message-reports'],
                          ('Message reports', urls['message_reports']))
         self.assertEqual(found['nav-ai-rubric'],

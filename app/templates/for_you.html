@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <div class="row">
+    <div class="col-lg-8">
+    <h1>{{ _('For you') }}</h1>{% include '_feed_tabs.html' %}
+    <p class="text-body-secondary">{{ _('Posts picked for you from the people, tags and posts you like. Each one says why it is here.') }}</p>
+    {% for post in posts %}
+    <div data-testid="for-you-item-{{ post.id }}">
+        {% include '_post.html' %}
+    </div>
+    {% else %}
+    <p data-testid="for-you-empty">{{ _('Nothing to show here yet. Follow people and tags, and like or bookmark posts, and this feed will learn what you want to read.') }}
+        <a href="{{ url_for('main.explore') }}">{{ _('Browse Explore') }}</a></p>
+    {% endfor %}
+    {% if posts or prev_url or next_url %}
+    {% with newer_label=_('Back to the top') %}{% include '_pagination.html' %}{% endwith %}
+    {% endif %}
+    </div>
+    </div>
+{% endblock %}

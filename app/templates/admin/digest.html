@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Weekly digest') }}</h1>
+    <p class="text-body-secondary">{{ _('What happened to the digests of one ISO week, counted from the stored records. Opened and clicked count each digest once; a click counts only in the first 30 days after the digest was sent.') }}</p>
+
+    {% if error %}
+    <p class="alert alert-danger" role="alert" data-testid="digest-week-error">{{ error }}</p>
+    {% endif %}
+    <form class="row g-2 align-items-end mb-3" method="get" action="{{ url_for('main.admin_digest') }}" data-testid="digest-week-form">
+        <div class="col-auto">
+            <label class="form-label" for="digest-week">{{ _('ISO week') }}</label>
+            <input class="form-control" type="text" id="digest-week" name="week" value="{{ report.week }}" placeholder="{{ this_week }}" maxlength="8" pattern="[0-9]{4}-W[0-9]{2}" required>
+        </div>
+        <div class="col-auto">
+            <button type="submit" class="btn btn-primary" data-testid="digest-week-show">{{ _('Show week') }}</button>
+        </div>
+        <div class="col-auto">
+            {% if previous_week %}<a class="btn btn-outline-secondary" href="{{ url_for('main.admin_digest', week=previous_week) }}" data-testid="digest-week-previous">{{ _('Previous week') }}</a>{% endif %}
+            {% if next_week %}<a class="btn btn-outline-secondary" href="{{ url_for('main.admin_digest', week=next_week) }}" data-testid="digest-week-next">{{ _('Next week') }}</a>{% endif %}
+        </div>
+    </form>
+
+    <h2 class="h4" data-testid="digest-week-title">{{ _('Week %(week)s', week=report.week) }}</h2>
+    <table class="table table-sm w-auto" data-testid="digest-figures">
+        <tbody>
+            <tr><th scope="row">{{ _('Sent') }}</th><td data-testid="digest-sent">{{ report.sent }}</td></tr>
+            <tr><th scope="row">{{ _('Opened (unique)') }}</th><td data-testid="digest-opened">{{ report.opened }}</td></tr>
+            <tr><th scope="row">{{ _('Clicked (unique)') }}</th><td data-testid="digest-clicked">{{ report.clicked }}</td></tr>
+            <tr><th scope="row">{{ _('Clicks') }}</th><td data-testid="digest-clicks">{{ report.clicks }}</td></tr>
+            <tr><th scope="row">{{ _('Unsubscribes') }}</th><td data-testid="digest-unsubscribes">{{ report.unsubscribes }}</td></tr>
+            <tr><th scope="row">{{ _('Summaries dropped') }}</th><td data-testid="digest-summaries-dropped">{{ report.summaries_dropped }}</td></tr>
+            <tr><th scope="row">{{ _('Summaries failed') }}</th><td data-testid="digest-summaries-failed">{{ report.summaries_failed }}</td></tr>
+            <tr><th scope="row">{{ _('Failed sends') }}</th><td data-testid="digest-failed">{{ report.failed }}</td></tr>
+            <tr><th scope="row">{{ _('Skipped') }}</th><td data-testid="digest-skipped">{{ report.skipped }}</td></tr>
+        </tbody>
+    </table>
+
+    <h2 class="h4">{{ _('Click-through by link position') }}</h2>
+    <p class="text-body-secondary">{{ _('Positions 1 to 5 are the posts in the order they were listed. The link to the For you page comes after the last post of a digest, however many posts it has, and has a row of its own. Click-through is the share of sent digests with a click on that link.') }}</p>
+    <table class="table table-sm w-auto" data-testid="digest-positions">
+        <thead>
+            <tr>
+                <th scope="col">{{ _('Link position') }}</th>
+                <th scope="col">{{ _('Digests clicked') }}</th>
+                <th scope="col">{{ _('Clicks') }}</th>
+                <th scope="col">{{ _('Click-through') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for position in report.positions %}
+            <tr data-testid="digest-position-{{ position.n }}">
+                <th scope="row">{{ position.n }}</th>
+                <td data-testid="digest-position-{{ position.n }}-clicked">{{ position.clicked }}</td>
+                <td data-testid="digest-position-{{ position.n }}-clicks">{{ position.clicks }}</td>
+                <td data-testid="digest-position-{{ position.n }}-rate">{% if position.click_through is none %}{{ _('No digests sent') }}{% else %}{{ position.click_through }}%{% endif %}</td>
+            </tr>
+            {% endfor %}
+            <tr data-testid="digest-for-you">
+                <th scope="row">{{ _('For you page') }}</th>
+                <td data-testid="digest-for-you-clicked">{{ report.for_you.clicked }}</td>
+                <td data-testid="digest-for-you-clicks">{{ report.for_you.clicks }}</td>
+                <td data-testid="digest-for-you-rate">{% if report.for_you.click_through is none %}{{ _('No digests sent') }}{% else %}{{ report.for_you.click_through }}%{% endif %}</td>
+            </tr>
+        </tbody>
+    </table>
+{% endblock %}

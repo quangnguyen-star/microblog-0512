@@ -1,5 +1,8 @@
 <ul class="nav nav-pills mb-3" data-testid="feed-tabs">
     <li class="nav-item">
+        <a class="nav-link{{ ' active' if request.endpoint == 'main.for_you' }}" href="{{ url_for('main.for_you') }}" data-testid="tab-for-you"{{ ' aria-current="page"'|safe if request.endpoint == 'main.for_you' }}>{{ _('For you') }}</a>
+    </li>
+    <li class="nav-item">
         <a class="nav-link" href="{{ url_for('main.lists') }}" data-testid="tab-lists">{{ _('Lists') }}</a>
     </li>
 </ul>
