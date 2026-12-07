@@ -225,7 +225,18 @@ legitimate retry fails.
   depends on the clock. Recomputed on the retry it is a different amount under
   the same key, a 409. Store the prorated amount (on the pending change or the
   subscription) or pin the instant it is computed from before the first
-  `provider.charge`, and charge that stored figure every time.
+  `provider.charge`, and charge that stored figure every time. Subscriptions
+  (`docs/subscriptions.md`) key the charge as
+  `change:<subscription>:<from>:<to>:<period start>:<Idempotency-Key header or
+  auto>`; with the test-mode provider the `payment` row shares the transaction
+  of the change, so a crash rolls everything back and the repeat starts clean,
+  but a real provider would need the amount pinned first.
+- **An initial subscription charge is keyed by the intent, not by a row id.**
+  The subscription row has no id before the charge and a rolled back attempt's
+  id is not the retry's, so the key is `initial:<subscriber>:<creator>:<n>`,
+  `n` being the number of subscriptions that pair has had before (cancelled
+  ones included): a retry replays and a subscribe after a cancel is a new
+  charge.
 - The ledger group key of an event follows the same rule: a repeat must build
   the same rows, so derive the group key from what identifies the event and
   take the amounts from the stored record, never from a recomputation.

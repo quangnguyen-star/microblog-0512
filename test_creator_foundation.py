@@ -26,6 +26,7 @@ from app.analytics import AnalyticsError
 from app.creator import CreatorError
 from app.lists import ListError
 from app.payments import PaymentError
+from app.practice import PracticeError
 from app.feed.serialize import post_dicts
 from app.post_view import post_json, post_view
 from app.rooms import RoomError
@@ -165,14 +166,11 @@ FAMILIES = ('room_', 'sub_', 'payment_', 'brand_', 'offer_', 'list_',
             'export_')
 WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
-             ('get', '/moderation/lists'), ('get', '/out/1/1'))
+             ('get', '/out/1/1'))
 API_STUBS = (
     ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
-    ('get', '/api/subscriptions'), ('post', '/api/subscriptions/1/retry'),
-    ('get', '/api/me/earnings'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
-    ('get', '/api/me/analytics'), ('get', '/api/me/exports'),
-    ('post', '/api/lists/1/suggestions'))
+    ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
 STUB_MODULES = (
     'app.storage', 'app.rooms.service', 'app.rooms.rules', 'app.rooms.jobs',
     'app.rooms.chat', 'app.rooms.signal', 'app.rooms.recap',
@@ -206,8 +204,6 @@ STUB_MODULES = (
 JOB_FUNCTIONS = (
     ('app.rooms.recap', 'room_recaps_job'),
     ('app.rooms.chat', 'chat_purge_job'),
-    ('app.creator.jobs', 'renewals_job'),
-    ('app.creator.payouts', 'payouts_job'),
     ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
     ('app.sponsor.pacing', 'sponsor_pacing_job'),
     ('app.analytics.rollup', 'rollup_job'),
@@ -987,7 +983,7 @@ class RoleTests(ModelCase):
 class ErrorTests(ModelCase):
     def test_each_part_has_its_own_error_with_a_retry_after(self):
         for error in (RoomError, PaymentError, CreatorError, SponsorError,
-                      AnalyticsError, ListError):
+                      AnalyticsError, ListError, PracticeError):
             self.assertTrue(issubclass(error, RetryableError), error)
             raised = error(429, 'Slow down', retry_after=5)
             self.assertEqual((raised.status, raised.message,

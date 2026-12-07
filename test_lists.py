@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 from datetime import datetime, timedelta
 import json
-import unicodedata
 import unittest
 from unittest import mock
 import sqlalchemy as sa
@@ -15,9 +14,11 @@ from app.lists.lists import (
     create_list, delete_list, get_list, get_list_by_slug, get_owned_list,
     list_dict, list_dicts, update_list)
 from app.lists.members import (
-    add_member, is_member, leave_list, members_query, remove_member)
+    USERNAME_MAX, add_member, get_list_to_leave, is_member, leave_list,
+    members_query, remove_member)
 from app.lists.share import (
-    copy_list, followed_lists_query, follow_list, list_page, unfollow_list)
+    copy_list, followed_lists_query, follow_list, get_list_to_unfollow,
+    list_page, unfollow_list)
 from app.lists.text import has_override, is_plain
 from app.lists.timeline import followed_posts_query, list_posts_query
 from app.models import (
@@ -88,6 +89,12 @@ class ListCase(unittest.TestCase):
             function(*args, **kwargs)
         self.assertEqual(caught.exception.status, status)
         return caught.exception
+
+    def longest_walked(self, *checks):
+        """The length of the longest value that any of the mocked is_plain
+        `checks` was called with."""
+        return max((len(call.args[0]) for check in checks
+                    for call in check.call_args_list), default=0)
 
     def ids(self, query):
         return [post.id for post in db.session.scalars(query)]
@@ -868,6 +875,27 @@ class TextTests(ListCase):
         self.assertEqual(user_list.name, name)
         self.assertRegex(user_list.slug, r'^cafe-[0-9a-f]{8}$')
 
+    def test_a_name_may_hold_emoji_and_joined_sequences(self):
+        # a woman technologist, a family, a heart with its variation
+        # selector and a rainbow flag: all joined by U+200D or selected by
+        # U+FE0F, which are format characters and not controls
+        names = ('Team \U0001f469\u200d\U0001f4bb',
+                 '\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d'
+                 '\U0001f466',
+                 'Heart \u2764\ufe0f',
+                 'Flag \U0001f3f3\ufe0f\u200d\U0001f308')
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(is_plain(name))
+                self.assertFalse(has_override(name))
+                user_list = self.make_list(name=name)
+                self.assertEqual(user_list.name, name)
+                self.assertRegex(user_list.slug, r'^[a-z0-9-]+-[0-9a-f]{8}$')
+                update_list(user_list, self.alice, name=name + '!',
+                            description=name)
+                self.assertEqual(user_list.name, name + '!')
+                self.assertEqual(user_list.description, name)
+
     def test_a_description_refuses_control_characters_and_surrogates(self):
         user_list = self.make_list()
         for bad in self.DESCRIPTIONS:
@@ -885,6 +913,43 @@ class TextTests(ListCase):
         update_list(user_list, self.alice, description='\n  other\n')
         self.assertEqual(user_list.description, 'other')
 
+    def test_a_value_far_over_its_limit_is_refused_before_it_is_walked(self):
+        user_list = self.make_list()
+        name = 'x' * (NAME_MAX * 10 + 1)
+        description = 'd' * (DESCRIPTION_MAX * 10 + 1)
+        username = 'u' * (USERNAME_MAX * 10 + 1)
+        with mock.patch('app.lists.lists.is_plain',
+                        wraps=is_plain) as in_lists, \
+                mock.patch('app.lists.members.is_plain',
+                           wraps=is_plain) as in_members:
+            self.refused(400, create_list, self.alice, name)
+            self.refused(400, update_list, user_list, self.alice, name=name)
+            self.refused(400, create_list, self.alice, 'Friends', description)
+            self.refused(400, update_list, user_list, self.alice,
+                         description=description)
+            self.refused(400, add_member, user_list, self.alice, username)
+            self.refused(400, remove_member, user_list, self.alice, username)
+        self.assertLessEqual(self.longest_walked(in_lists, in_members),
+                             NAME_MAX)
+        self.assertEqual(self.count(UserList), 1)
+
+    def test_a_value_at_ten_times_its_limit_is_still_checked_and_trimmed(self):
+        padded = ' ' * (NAME_MAX * 10 - 7) + 'Friends'
+        self.assertEqual(self.make_list(name=padded).name, 'Friends')
+        self.refused(400, create_list, self.alice, ' ' + padded)
+        padded = ' ' * (DESCRIPTION_MAX * 10 - 4) + 'text'
+        self.assertEqual(
+            self.make_list(description=padded).description, 'text')
+        self.refused(400, create_list, self.alice, 'Friends', ' ' + padded)
+        user_list = self.make_list()
+        padded = ' ' * (USERNAME_MAX * 10 - 3) + 'bob'
+        row, created = add_member(user_list, self.alice, padded)
+        self.assertEqual((row.user_id, created), (self.bob.id, True))
+        self.refused(400, add_member, user_list, self.alice, ' ' + padded)
+        self.refused(400, create_list, self.alice,
+                     'x' * (NAME_MAX * 10 - 1) + '\x00')
+        self.assertEqual(self.count(UserList), 3)
+
     def test_a_username_target_with_such_a_character_is_a_400(self):
         user_list = self.make_list()
         add_member(user_list, self.alice, self.bob)
@@ -897,12 +962,18 @@ class TextTests(ListCase):
         self.assertTrue(is_member(user_list, self.bob))
 
     def test_the_check_follows_the_unicode_categories(self):
-        codes = list(range(0x100)) + [
-            0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 0xfeff, 0x10ffff]
-        for code in codes:
-            char = chr(code)
-            expected = unicodedata.category(char) not in ('Cc', 'Cs')
-            self.assertEqual(is_plain(char), expected, hex(code))
+        # Cc is U+0000 to U+001F and U+007F to U+009F; Cs is U+D800 to U+DFFF
+        refused = (list(range(0x20)) + list(range(0x7f, 0xa0))
+                   + [0xd800, 0xdbff, 0xdc00, 0xdfff])
+        # the rest is text, the format characters (Cf: the soft hyphen, the
+        # zero width joiner, the byte order mark) and an unassigned code point
+        # (Cn: U+10FFFF) included
+        accepted = (list(range(0x20, 0x7f)) + list(range(0xa0, 0x100))
+                    + [0x200d, 0xd7ff, 0xe000, 0xfeff, 0x10ffff])
+        for code in refused:
+            self.assertFalse(is_plain(chr(code)), hex(code))
+        for code in accepted:
+            self.assertTrue(is_plain(chr(code)), hex(code))
         self.assertTrue(is_plain('\n\t', allow='\n\t'))
         self.assertFalse(is_plain('\n\r', allow='\n\t'))
         self.assertTrue(has_override('x\u202ey'))
@@ -965,7 +1036,26 @@ class CsvTextTests(ListCase):
                      '"bo\nb"\ncarol')
         self.refused(400, csvio.import_csv, user_list, self.alice,
                      '"bob\ncarol\ndave')
+        self.refused(400, csvio.import_csv, user_list, self.alice,
+                     '"bo\rb"')
         self.assertEqual(self.count(ListMember), 0)
+
+
+    def test_the_export_leaves_out_a_name_the_import_would_refuse(self):
+        user_list = self.make_list()
+        odd = [self.add_user(name) for name in (
+            'bel\x07l', 'two\nlines', 'del\x7f', 'next\x85line', 'tab\there',
+            'cr\rname')]
+        db.session.commit()
+        for user in [self.bob] + odd + [self.carol]:
+            add_member(user_list, self.alice, user)
+        self.assertEqual(len(self.usernames(user_list)), 8)
+        text = csvio.export_csv(user_list, self.alice)
+        self.assertEqual(text, 'bob\ncarol\n')
+        other = self.make_list(name='Other')
+        result = csvio.import_csv(other, self.alice, text)
+        self.assertEqual((result.added, result.rejected), (2, []))
+        self.assertEqual(len(self.usernames(user_list)), 8)
 
 
 class CsvInjectionTests(ListCase):
@@ -1168,6 +1258,73 @@ class BlockVisibilityTests(ListCase):
         self.assertEqual(
             self.ids(list_posts_query(self.user_list, self.alice)),
             [by_bob.id])
+
+    def test_a_follower_in_a_block_can_still_unfollow(self):
+        follow_list(self.bob, self.user_list)
+        follow_list(self.dave, self.user_list)
+        self.block(self.alice, self.bob)
+        self.block(self.dave, self.alice)
+        self.assertEqual(list_service.follower_count(self.user_list), 2)
+        for follower in (self.bob, self.dave):
+            with self.subTest(follower=follower.username):
+                self.refused(404, get_list, self.user_list.id, follower)
+                found = get_list_to_unfollow(self.user_list.id, follower)
+                self.assertEqual(found.id, self.user_list.id)
+                self.assertTrue(unfollow_list(follower, found))
+        self.assertEqual(list_service.follower_count(self.user_list), 0)
+        self.assertEqual(self.count(ListFollow), 0)
+
+    def test_without_a_follow_a_viewer_in_a_block_still_gets_a_404(self):
+        self.block(self.alice, self.bob)
+        follow_list(self.dave, self.user_list)
+        self.refused(404, get_list_to_unfollow, self.user_list.id, self.bob)
+        self.refused(404, get_list, self.user_list.id, self.bob)
+        self.assertEqual(get_list_to_unfollow(
+            self.user_list.id, self.dave).id, self.user_list.id)
+        self.assertEqual(list_service.follower_count(self.user_list), 1)
+
+    def test_a_follower_can_unfollow_a_private_or_removed_list(self):
+        follow_list(self.bob, self.user_list)
+        update_list(self.user_list, self.alice, is_public=False)
+        self.refused(404, get_list, self.user_list.id, self.bob)
+        found = get_list_to_unfollow(self.user_list.id, self.bob)
+        self.assertTrue(unfollow_list(self.bob, found))
+        self.refused(404, get_list_to_unfollow, self.user_list.id, self.bob)
+        update_list(self.user_list, self.alice, is_public=True)
+        follow_list(self.carol, self.user_list)
+        self.user_list.moderation_status = 'removed'
+        db.session.commit()
+        found = get_list_to_unfollow(self.user_list.id, self.carol)
+        self.assertTrue(unfollow_list(self.carol, found))
+        self.assertEqual(self.count(ListFollow), 0)
+        self.refused(404, get_list_to_unfollow, 2 ** 63, self.carol)
+
+    def test_a_member_in_a_block_can_still_leave(self):
+        add_member(self.user_list, self.alice, self.bob)
+        add_member(self.user_list, self.alice, self.dave)
+        self.block(self.alice, self.bob)
+        self.block(self.dave, self.alice)
+        for member in (self.bob, self.dave):
+            with self.subTest(member=member.username):
+                self.refused(404, get_list, self.user_list.id, member)
+                found = get_list_to_leave(self.user_list.id, member)
+                self.assertEqual(found.id, self.user_list.id)
+                leave_list(found, member)
+                self.assertFalse(is_member(self.user_list, member))
+                row = db.session.get(ListMember,
+                                     (self.user_list.id, member.id))
+                self.assertIsNotNone(row.left_by_self_at)
+                self.refused(404, get_list_to_leave, self.user_list.id,
+                             member)
+
+    def test_a_viewer_who_is_not_a_member_gets_a_404_when_leaving(self):
+        add_member(self.user_list, self.alice, self.carol)
+        self.block(self.alice, self.bob)
+        self.refused(404, get_list_to_leave, self.user_list.id, self.bob)
+        update_list(self.user_list, self.alice, is_public=False)
+        self.refused(404, get_list_to_leave, self.user_list.id, self.dave)
+        self.assertEqual(get_list_to_leave(
+            self.user_list.id, self.carol).id, self.user_list.id)
 
 
 class ApiCase(ListCase):
@@ -1523,7 +1680,6 @@ class ApiShareTests(ApiCase):
                 ('get', self.base), ('get', self.base + '/members'),
                 ('get', self.base + '/timeline'),
                 ('post', self.base + '/follow'),
-                ('delete', self.base + '/follow'),
                 ('post', self.base + '/copy')):
             response = getattr(self.client, method)(url, headers=self.bob_h)
             self.assertEqual(response.status_code, 404, url)
@@ -1544,6 +1700,27 @@ class ApiShareTests(ApiCase):
         following = self.client.get('/api/lists/following',
                                     headers=self.bob_h)
         self.assertEqual(len(following.get_json()['items']), 1)
+
+    def test_a_follower_can_unfollow_while_the_list_is_private(self):
+        self.client.post(self.base + '/follow', headers=self.bob_h)
+        self.client.put(self.base, headers=self.alice_h,
+                        json={'is_public': False})
+        self.assertEqual(self.client.get(
+            self.base, headers=self.bob_h).status_code, 404)
+        response = self.client.delete(self.base + '/follow',
+                                      headers=self.bob_h)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {'following': False})
+        self.assertEqual(self.count(ListFollow), 0)
+        for headers in (self.bob_h, self.carol_h):
+            response = self.client.delete(self.base + '/follow',
+                                          headers=headers)
+            self.assertEqual(response.status_code, 404)
+        self.client.put(self.base, headers=self.alice_h,
+                        json={'is_public': True})
+        read = self.client.get(self.base, headers=self.bob_h).get_json()
+        self.assertEqual((read['following'], read['follower_count']),
+                         (False, 0))
 
     def test_copy_a_public_list(self):
         self.client.post(self.base + '/members', json={'username': 'carol'},
@@ -1583,6 +1760,37 @@ class ApiCsvTests(ApiCase):
         self.assertIn('attachment', response.headers['Content-Disposition'])
         self.assertEqual(sorted(response.get_data(as_text=True).split()),
                          ['bob', 'carol'])
+
+    def test_export_leaves_out_a_name_the_import_would_refuse(self):
+        odd = self.add_user('bel\x07l')
+        db.session.commit()
+        for target in ({'username': 'bob'}, {'user_id': odd.id},
+                       {'username': 'carol'}):
+            response = self.client.post(self.base + '/members', json=target,
+                                        headers=self.alice_h)
+            self.assertEqual(response.status_code, 201)
+        response = self.client.get(self.base + '/export',
+                                   headers=self.alice_h)
+        self.assertEqual(response.get_data(as_text=True), 'bob\ncarol\n')
+        members = self.client.get(self.base + '/members',
+                                  headers=self.alice_h).get_json()
+        self.assertEqual(members['_meta']['total_items'], 3)
+
+    def test_a_handle_broken_over_lines_says_that_and_nothing_else(self):
+        for text in ('"bo\nb"\ncarol', '"bo\rb"', 'carol\n"bob,\nx"'):
+            response = self.client.post(
+                self.base + '/import', headers=self.alice_h,
+                json={'csv': text})
+            self.assertEqual(response.status_code, 400, text)
+            self.assertEqual(response.get_json()['message'],
+                             'A handle cannot contain a line break.')
+        response = self.client.post(
+            self.base + '/import', headers=self.alice_h,
+            json={'csv': 'bob\x07'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Only line breaks are allowed',
+                      response.get_json()['message'])
+        self.assertEqual(self.count(ListMember), 0)
 
     def test_import_json(self):
         db.session.add(UserBlock(blocker_id=self.dave.id,
@@ -1635,18 +1843,48 @@ class ApiPagingTests(ApiCase):
             event.remove(db.engine, 'before_cursor_execute', record)
         return response, len(statements)
 
-    def test_per_page_is_clamped_to_between_1_and_100(self):
+    def seed_101_of_each(self):
+        """alice owns 101 public lists, bob follows all of them, the first has
+        101 members and each of them has posted once. Returns its URL."""
         data = self.create(is_public=True).get_json()
-        base = '/api/lists/%d' % data['id']
-        for url in ('/api/lists', '/api/lists/following', base + '/members',
-                    base + '/timeline'):
+        lists = [db.session.get(UserList, data['id'])]
+        lists += [UserList(owner_id=self.alice.id, name='List %d' % number,
+                           slug='bulk-%d' % number, is_public=True)
+                  for number in range(100)]
+        db.session.add_all(lists[1:])
+        members = self.add_users(101, 'member')
+        db.session.add_all(
+            [ListMember(list_id=lists[0].id, user_id=user.id, added_at=NOW)
+             for user in members]
+            + [Post(body='post %d' % number, author=user,
+                    timestamp=NOW - timedelta(minutes=number))
+               for number, user in enumerate(members)])
+        db.session.flush()
+        db.session.add_all([ListFollow(user_id=self.bob.id, list_id=item.id)
+                            for item in lists])
+        db.session.commit()
+        return '/api/lists/%d' % data['id']
+
+    def test_per_page_is_clamped_to_between_1_and_100(self):
+        base = self.seed_101_of_each()
+        for url, headers in (
+                ('/api/lists', self.alice_h),
+                ('/api/lists/following', self.bob_h),
+                (base + '/members', self.alice_h),
+                (base + '/timeline', self.alice_h)):
             for asked, used in (('1000', 100), ('101', 100), ('100', 100),
                                 ('0', 1), ('-5', 1)):
                 response = self.client.get(
-                    '%s?per_page=%s' % (url, asked), headers=self.alice_h)
+                    '%s?per_page=%s' % (url, asked), headers=headers)
                 self.assertEqual(response.status_code, 200, url)
-                self.assertEqual(response.get_json()['_meta']['per_page'],
-                                 used, '%s %s' % (url, asked))
+                data = response.get_json()
+                label = '%s %s' % (url, asked)
+                self.assertEqual(data['_meta']['per_page'], used, label)
+                self.assertEqual(len(data['items']), used, label)
+                self.assertEqual(data['_meta']['total_items'], 101, label)
+            rest = self.client.get(url + '?per_page=1000&page=2',
+                                   headers=headers).get_json()
+            self.assertEqual(len(rest['items']), 1, url)
 
     def test_posts_with_the_same_timestamp_page_in_a_fixed_order(self):
         data = self.create(is_public=True).get_json()
@@ -1773,6 +2011,34 @@ class ApiTextTests(ApiCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.get_json()['description'], 'a\nb\tc')
 
+    def test_a_huge_name_description_or_username_is_a_400_with_a_message(self):
+        data = self.create().get_json()
+        base = '/api/lists/%d' % data['id']
+        huge = 'x' * 1_000_000
+        with mock.patch('app.lists.lists.is_plain',
+                        wraps=is_plain) as in_lists, \
+                mock.patch('app.lists.members.is_plain',
+                           wraps=is_plain) as in_members:
+            for method, url, body, message in (
+                    ('post', '/api/lists', {'name': huge},
+                     'A list name is at most 40 characters.'),
+                    ('post', '/api/lists',
+                     {'name': 'ok', 'description': huge},
+                     'A list description is at most 200 characters.'),
+                    ('put', base, {'name': huge},
+                     'A list name is at most 40 characters.'),
+                    ('put', base, {'description': huge},
+                     'A list description is at most 200 characters.'),
+                    ('post', base + '/members', {'username': huge},
+                     'A username is at most 64 characters.')):
+                response = getattr(self.client, method)(
+                    url, json=body, headers=self.alice_h)
+                self.assertEqual(response.status_code, 400, url)
+                self.assertEqual(response.get_json()['message'], message)
+        self.assertLessEqual(self.longest_walked(in_lists, in_members),
+                             NAME_MAX)
+        self.assertEqual(self.count(UserList), 1)
+
     def test_a_change_with_such_a_character_is_a_400(self):
         data = self.create().get_json()
         base = '/api/lists/%d' % data['id']
@@ -1839,6 +2105,90 @@ class ApiBlockTests(ApiCase):
         self.unblock_all()
         self.assertEqual(self.client.post(
             self.base + '/copy', headers=self.bob_h).status_code, 201)
+
+    def follower_count_seen_by_owner(self):
+        read = self.client.get(self.base, headers=self.alice_h)
+        return read.get_json()['follower_count']
+
+    def test_a_follower_in_a_block_can_still_unfollow(self):
+        for headers in (self.bob_h, self.dave_h):
+            self.client.post(self.base + '/follow', headers=headers)
+        self.block(self.alice, self.bob)
+        self.block(self.dave, self.alice)
+        self.assertEqual(self.follower_count_seen_by_owner(), 2)
+        for headers in (self.bob_h, self.dave_h):
+            self.assertEqual(self.client.get(
+                self.base, headers=headers).status_code, 404)
+            response = self.client.delete(self.base + '/follow',
+                                          headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {'following': False})
+        self.assertEqual(self.count(ListFollow), 0)
+        self.assertEqual(self.follower_count_seen_by_owner(), 0)
+
+    def test_a_blocked_viewer_cannot_follow_and_has_nothing_to_unfollow(self):
+        self.block(self.alice, self.bob)
+        self.block(self.dave, self.alice)
+        for headers in (self.bob_h, self.dave_h):
+            for method in ('post', 'delete'):
+                response = getattr(self.client, method)(
+                    self.base + '/follow', headers=headers)
+                self.assertEqual(response.status_code, 404, method)
+        self.assertEqual(self.count(ListFollow), 0)
+
+    def test_a_follower_in_a_block_gets_the_404_once_the_follow_is_gone(self):
+        self.client.post(self.base + '/follow', headers=self.bob_h)
+        self.block(self.alice, self.bob)
+        self.assertEqual(self.client.delete(
+            self.base + '/follow', headers=self.bob_h).status_code, 200)
+        self.assertEqual(self.client.delete(
+            self.base + '/follow', headers=self.bob_h).status_code, 404)
+        self.assertEqual(self.client.post(
+            self.base + '/follow', headers=self.bob_h).status_code, 404)
+        self.unblock_all()
+        self.assertEqual(self.client.post(
+            self.base + '/follow', headers=self.bob_h).status_code, 200)
+        self.assertEqual(self.follower_count_seen_by_owner(), 1)
+
+    def test_a_member_in_a_block_can_still_leave(self):
+        for name in ('bob', 'dave'):
+            self.client.post(self.base + '/members', json={'username': name},
+                             headers=self.alice_h)
+        self.block(self.alice, self.bob)
+        self.block(self.dave, self.alice)
+        for user, headers in ((self.bob, self.bob_h),
+                              (self.dave, self.dave_h)):
+            url = self.base + '/members/%d' % user.id
+            self.assertEqual(self.client.get(
+                self.base + '/members', headers=headers).status_code, 404)
+            self.assertEqual(self.client.delete(
+                url, headers=headers).status_code, 204)
+            self.assertEqual(self.client.delete(
+                url, headers=headers).status_code, 404)
+            left = db.session.scalar(sa.select(ListMember.left_by_self_at)
+                                     .where(ListMember.user_id == user.id))
+            self.assertIsNotNone(left)
+        members = self.client.get(self.base + '/members',
+                                  headers=self.alice_h).get_json()
+        self.assertEqual([item['username'] for item in members['items']],
+                         ['carol'])
+
+    def test_a_blocked_member_still_cannot_remove_someone_else(self):
+        self.client.post(self.base + '/members', json={'username': 'bob'},
+                         headers=self.alice_h)
+        self.block(self.alice, self.bob)
+        response = self.client.delete(
+            self.base + '/members/%d' % self.carol.id, headers=self.bob_h)
+        self.assertEqual(response.status_code, 404)
+        members = self.client.get(self.base + '/members',
+                                  headers=self.alice_h).get_json()
+        self.assertEqual(members['_meta']['total_items'], 2)
+
+    def test_a_blocked_viewer_who_is_not_a_member_cannot_leave(self):
+        self.block(self.alice, self.bob)
+        response = self.client.delete(
+            self.base + '/members/%d' % self.bob.id, headers=self.bob_h)
+        self.assertEqual(response.status_code, 404)
 
     def test_a_follower_who_blocks_the_owner_loses_the_list_until_it_ends(
             self):

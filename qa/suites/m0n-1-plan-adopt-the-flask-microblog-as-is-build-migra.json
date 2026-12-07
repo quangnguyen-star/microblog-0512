@@ -1,5 +1,5 @@
 {
-  "_about": "Epic suite for M0N-1 (adopt the Flask microblog as-is). Tags carry the cards that built each feature: M0N-4 (container, start path, seed data) and M0N-5 (run manifest, env). QA_SEED_CMD CONTRACT: the hook must print one JSON object with these single-line keys (read here as {{secret:QA_SEED_<KEY>}}): test_username and test_password = the documented seed test user (seed.py defaults testuser / testpass123), which must exist with a real password hash and follow a user; test_feed_post = body of a post written by a user that test user follows, unique per call; other_username = a user the QA_LOGIN_EMAIL session user does not follow yet, and other_post = that user's one post, unique per call; message_body = body of a direct message already sent to the QA_LOGIN_EMAIL session user and not yet read, unique per call, with message_id, message_conversation_id and message_sender_username naming it; the sender and message_target_username (a user with no conversation yet) follow the session user and are followed back, so their profiles show the Message button. The hook must also create the QA_LOGIN_EMAIL user when missing, because the message is addressed to it. Session scenarios use QA_LOGIN_CMD; the password reset scenario asks for a reset for the QA_LOGIN_EMAIL account. AC-1.1 and AC-1.2 are listed under _untested: QA's own deploy builds the image, migrates the empty database and probes /auth/login before any scenario runs.",
+  "_about": "Epic suite for M0N-1 (adopt the Flask microblog as-is). Tags carry the cards that built each feature: M0N-4 (container, start path, seed data) and M0N-5 (run manifest, env). QA_SEED_CMD CONTRACT: the hook must print one JSON object with these single-line keys (read here as {{secret:QA_SEED_<KEY>}}): test_username and test_password = the documented seed test user (seed.py defaults testuser / testpass123), which must exist with a real password hash and follow a user; test_feed_post = body of a post written by a user that test user follows, unique per call; other_username = a user the QA_LOGIN_EMAIL session user does not follow yet, and other_post = that user's one post, unique per call; message_body = body of a direct message already sent to the QA_LOGIN_EMAIL session user and not yet read, unique per call, with message_id, message_conversation_id and message_sender_username naming it; the sender and message_target_username (a user with no conversation yet) follow the session user and are followed back, so their profiles show the Message button. The hook must also create the QA_LOGIN_EMAIL user when missing, because the message is addressed to it. Session scenarios use QA_LOGIN_CMD; the password reset scenario asks for a reset for the QA_LOGIN_EMAIL account. AC-1.1 and AC-1.2 are listed under _untested: QA's own deploy builds the image, migrates the empty database and probes /auth/login before any scenario runs. bm_message_* and ah_message_* (body, id, conversation_id, sender_username) are the same four values for a received message of their own, read by the copies of the unread message scenario in the M0N-8 and M0N-23 suites, because opening a conversation marks it read for every scenario of the shard.",
   "schema_version": "1.1.0",
   "run_id": "m0n-1-adopt-microblog",
   "config": {
@@ -397,7 +397,7 @@
             "name": "Say something",
             "exact": true
           },
-          "value": "QA post {{run_id}}"
+          "value": "QA post {{run_id}} m0n-1"
         },
         {
           "kind": "action",
@@ -416,7 +416,7 @@
           "intent": "the new post appears on the home timeline",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-1"
           }
         },
         {
@@ -445,7 +445,7 @@
           "intent": "the new post appears on Explore",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-1"
           }
         },
         {
@@ -474,7 +474,7 @@
           "intent": "the new post appears on the user's profile",
           "expected": {
             "kind": "text_present",
-            "text": "QA post {{run_id}}"
+            "text": "QA post {{run_id}} m0n-1"
           }
         },
         {
@@ -790,7 +790,7 @@
             "by": "testid",
             "name": "message-compose"
           },
-          "value": "QA message {{run_id}}"
+          "value": "QA message {{run_id}} m0n-1"
         },
         {
           "kind": "action",
@@ -807,7 +807,7 @@
           "intent": "the sent message is in the thread, tagged with our run",
           "expected": {
             "kind": "text_present",
-            "text": "QA message {{run_id}}"
+            "text": "QA message {{run_id}} m0n-1"
           }
         },
         {
@@ -1311,11 +1311,21 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "find the seeded test user's id in the list",
+          "intent": "reduce the users list to yes or no",
           "from_capture": "users",
-          "expr": "[.[] | select(.username == \"{{secret:QA_SEED_TEST_USERNAME}}\")] | .[0].id",
+          "expr": "if length > 0 then \"yes\" else \"no\" end",
           "capture": {
-            "test_user_id": "$"
+            "lists_users": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the users list holds users",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "lists_users",
+            "value": "yes"
           }
         },
         {
@@ -1323,7 +1333,7 @@
           "op": "api",
           "intent": "read the seeded test user",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },
@@ -1347,7 +1357,7 @@
           "op": "api",
           "intent": "read who the seeded test user follows",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}/following",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/following",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },
@@ -1381,7 +1391,7 @@
           "op": "api",
           "intent": "read the seeded test user's followers",
           "method": "GET",
-          "api_path": "/api/users/{{test_user_id}}/followers",
+          "api_path": "/api/users/{{secret:QA_SEED_TEST_USER_ID}}/followers",
           "headers": {
             "Authorization": "Bearer {{api_token}}"
           },

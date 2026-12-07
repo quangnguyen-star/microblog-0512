@@ -99,16 +99,14 @@ STUB_MODULES = (
 PART_ERRORS = (
     ('app.feed', 'FeedError'), ('app.digest', 'DigestError'),
     ('app.articles', 'ArticleError'), ('app.agents', 'AgentError'),
-    ('app.posts_ext', 'PostExtError'), ('app.practice', 'PracticeError'))
+    ('app.posts_ext', 'PostExtError'))
 WEB_STUBS = (
     ('get', '/for-you'),
-    ('get', '/d/token/1'), ('get', '/articles'),
-    ('get', '/article/some-slug'), ('get', '/plan'), ('get', '/analytics'),
-    ('get', '/agents'), ('get', '/practice'))
+    ('get', '/d/token/1'), ('get', '/plan'), ('get', '/analytics'),
+    ('get', '/practice'))
 API_STUBS = (
     ('get', '/api/feed/for-you'), ('get', '/api/digest'),
-    ('get', '/api/articles'), ('get', '/api/content-plans'),
-    ('get', '/api/articles/1/stats'), ('get', '/api/agents'),
+    ('get', '/api/content-plans'), ('get', '/api/articles/1/stats'),
     ('get', '/api/rooms'), ('get', '/api/practice/quota'))
 
 # post/actions/_like.html belongs to the likes card, post/actions/_translate.html
@@ -921,14 +919,6 @@ class SeamTests(unittest.TestCase):
     def test_every_stub_module_imports(self):
         for name in STUB_MODULES:
             importlib.import_module(name)
-
-    def test_stub_functions_raise_not_implemented(self):
-        from app.practice.jobs import practice_job
-        from app.practice.scoring import score_pending
-        calls = [practice_job, score_pending]
-        for call in calls:
-            with self.assertRaises(NotImplementedError):
-                call()
 
     def test_the_scheduler_start_is_a_harmless_no_op(self):
         from app import jobs

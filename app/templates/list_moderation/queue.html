@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('List and collection reports') }}</h1>
+    {% if rows %}
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{ _('Type') }}</th>
+                    <th scope="col">{{ _('Name') }}</th>
+                    <th scope="col">{{ _('Owner') }}</th>
+                    <th scope="col">{{ _('Reasons') }}</th>
+                    <th scope="col">{{ _('Reports') }}</th>
+                    <th scope="col">{{ _('Oldest report') }}</th>
+                    <th scope="col"><span class="visually-hidden">{{ _('Actions') }}</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr data-testid="list-report-row-{{ row.kind }}-{{ row.target.id }}">
+                    <td>{{ _('List') if row.kind == 'list' else _('Collection') }}</td>
+                    <td>
+                        <div class="text-truncate" style="max-width: 20rem;" title="{{ row.target.name }}">{{ row.target.name }}</div>
+                    </td>
+                    <td><a href="{{ url_for('main.user', username=row.owner_name) }}">{{ row.owner_name }}</a></td>
+                    <td>
+                        {% for reason, count in row.reasons.most_common() %}
+                        <span class="badge text-bg-light border">{{ reason_labels.get(reason, reason) }} ({{ count }})</span>
+                        {% endfor %}
+                    </td>
+                    <td data-testid="list-report-count-{{ row.kind }}-{{ row.target.id }}">{{ row.count }}</td>
+                    <td data-testid="list-report-age-{{ row.kind }}-{{ row.target.id }}">{{ _('%(hours)s h', hours=row.age_hours) }}</td>
+                    <td class="text-end">
+                        <a class="btn btn-sm btn-primary" href="{{ url_for('main.moderation_list_report', kind=row.kind, target_id=row.target.id) }}" data-testid="list-report-review-{{ row.kind }}-{{ row.target.id }}">{{ _('Review') }}</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if prev_url or next_url %}
+    {% include '_pagination.html' %}
+    {% endif %}
+    {% else %}
+    <p data-testid="list-report-queue-empty">{{ _('No reported lists or collections.') }}</p>
+    {% endif %}
+{% endblock %}

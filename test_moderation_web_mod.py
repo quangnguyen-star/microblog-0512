@@ -580,6 +580,7 @@ class NavCase(ModerationWebCase):
                 'brand': url_for('main.brand'),
                 'creator_analytics': url_for('main.creator_analytics'),
                 'lists': url_for('main.lists'),
+                'list_reports': url_for('main.moderation_lists'),
             }
 
     def testids(self, html):
@@ -641,12 +642,14 @@ class NavCase(ModerationWebCase):
         found = self.testids(self.get_html('mona', '/index'))
         self.assertEqual(sorted(found), [
             'nav-agents', 'nav-articles', 'nav-brand', 'nav-creator',
-            'nav-events', 'nav-lists', 'nav-live', 'nav-moderation',
-            'nav-notifications', 'nav-practice', 'nav-settings',
-            'nav-transparency', 'nav-trending'])
+            'nav-events', 'nav-list-reports', 'nav-lists', 'nav-live',
+            'nav-moderation', 'nav-notifications', 'nav-practice',
+            'nav-settings', 'nav-transparency', 'nav-trending'])
         urls = self.urls('mona')
         self.assertEqual(found['nav-moderation'],
                          ('Moderation', urls['moderation']))
+        self.assertEqual(found['nav-list-reports'],
+                         ('List reports', urls['list_reports']))
         self.assert_feed_and_creator_links(found, urls)
 
     def test_an_admin_sees_every_link(self):
@@ -656,7 +659,7 @@ class NavCase(ModerationWebCase):
         self.assertEqual(sorted(found), [
             'nav-agents', 'nav-ai-calibration', 'nav-ai-rubric',
             'nav-articles', 'nav-audit', 'nav-brand', 'nav-creator',
-            'nav-events', 'nav-lists', 'nav-live',
+            'nav-events', 'nav-list-reports', 'nav-lists', 'nav-live',
             'nav-message-reports', 'nav-moderation', 'nav-notifications',
             'nav-practice', 'nav-settings', 'nav-transparency',
             'nav-trending', 'nav-users'])
