@@ -12,7 +12,7 @@ from flask_login import current_user, login_required
 import sqlalchemy as sa
 import sqlalchemy.orm as so
 from app import db
-from app.agents import AgentError, audit
+from app.agents import AgentError
 from app.agents import service as agent_service
 from app.agents.activity import activity
 from app.agents.checks import TEXT_MAX, json_list, normalize_newlines
