@@ -168,7 +168,6 @@ WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/out/1/1'))
 API_STUBS = (
     ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
-    ('get', '/api/me/earnings'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
     ('get', '/api/me/analytics'), ('get', '/api/me/exports'))
 STUB_MODULES = (
@@ -204,7 +203,6 @@ STUB_MODULES = (
 JOB_FUNCTIONS = (
     ('app.rooms.recap', 'room_recaps_job'),
     ('app.rooms.chat', 'chat_purge_job'),
-    ('app.creator.payouts', 'payouts_job'),
     ('app.sponsor.offer_jobs', 'sponsor_offers_job'),
     ('app.sponsor.pacing', 'sponsor_pacing_job'),
     ('app.analytics.rollup', 'rollup_job'),
