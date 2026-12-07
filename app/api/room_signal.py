@@ -4,7 +4,8 @@
 an id above `since` and the caller's join token; `POST` sends one. A call can
 present the join token in the `X-Room-Token` header (a POST also in a `token`
 field), and one that presents a token that is not the caller's is a 403, as is
-every call about a room that has ended.
+every call about a room that has ended. Too many messages are a 429 with a
+Retry-After, through the handler of RetryableError.
 """
 import json
 from flask import request
@@ -12,6 +13,7 @@ from app.api import bp
 from app.api.audio_rooms import when
 from app.api.auth import token_auth
 from app.api.room_chat import json_object, number_argument
+from app.models import AudioRoomSignal
 from app.rooms import signal
 
 
@@ -28,7 +30,8 @@ def read_messages(viewer, id):
         viewer, id, since, request.headers.get('X-Room-Token'))
     return {'token': token,
             'items': [signal_item(message) for message in messages],
-            'last_id': messages[-1].id if messages else since}
+            'last_id': (messages[-1].id if messages
+                        else signal.clamp_id(AudioRoomSignal, since))}
 
 
 def send_message(viewer, id):

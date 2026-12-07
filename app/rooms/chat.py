@@ -11,6 +11,7 @@ requests of one user, in this room or another, cannot both pass the limit.
 from datetime import timedelta
 import math
 import unicodedata
+from flask import current_app
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
 from app import db
@@ -88,16 +89,18 @@ def post_line(user, room_id, body, now=None):
 
 def lines_of(viewer, room_id, since=None, limit=LIST_DEFAULT):
     """The (line, author) pairs of a room's chat that `viewer` can see, oldest
-    first, without the deleted lines. With `since` (a line id) the lines after
-    it, at most `limit`; without it the last `limit` lines. Anyone who may see
-    the room may read its chat, which stays readable after the room ends, for
-    30 days."""
+    first, without the deleted lines and without the lines of an author who is
+    in a block with `viewer` (whichever of the two made it). With `since` (a
+    line id) the lines after it, at most `limit`; without it the last `limit`
+    lines. Anyone who may see the room may read its chat, which stays readable
+    after the room ends, for 30 days."""
     room = service.get_room_for(viewer, room_id)
     limit = min(max(limit, 1), LIST_MAX)
     query = (sa.select(AudioRoomChat, User)
              .join(User, User.id == AudioRoomChat.user_id)
              .where(AudioRoomChat.room_id == room.id,
-                    AudioRoomChat.deleted_at.is_(None)))
+                    AudioRoomChat.deleted_at.is_(None),
+                    ~signal.in_block(viewer.id, AudioRoomChat.user_id)))
     if since is None:
         rows = db.session.execute(
             query.order_by(AudioRoomChat.id.desc()).limit(limit)).all()
@@ -127,14 +130,9 @@ def delete_line(actor, room_id, line_id, now=None):
     return line
 
 
-def chat_purge_job(now=None):
-    """Delete the chat lines more than 30 days old (and, with them, the
-    signalling messages a day old, which nobody can use any more), in batches
-    that are committed one by one. Returns a dict of counts: the lines and
-    the signals deleted.
-
-    Safe to run again at any moment: a deleted line is not found again."""
-    now = now or utcnow()
+def purge_lines(now):
+    """Delete the chat lines created before `now - CHAT_KEEP`, in batches that
+    are committed one by one. Returns how many."""
     cutoff = now - CHAT_KEEP
     deleted = 0
     while True:
@@ -151,4 +149,31 @@ def chat_purge_job(now=None):
         deleted += len(ids)
         if len(ids) < PURGE_BATCH:
             break
-    return {'deleted': deleted, 'signals': signal.purge_signals(now)}
+    return deleted
+
+
+def chat_purge_job(now=None):
+    """Delete the chat lines more than 30 days old and, with them, the
+    signalling messages a day old (the ones of a room that ended go sooner,
+    with `rooms_tick`), in batches that are committed one by one. Returns a
+    dict of counts: the lines and the signals deleted.
+
+    The two halves do not depend on each other: one that raises is logged by
+    exception class and the other still runs, and then the first exception is
+    raised, so that the job's run is noted as failed. Safe to run again at any
+    moment: a deleted line is not found again."""
+    now = now or utcnow()
+    counts = {'deleted': 0, 'signals': 0}
+    failure = None
+    for key, purge in (('deleted', purge_lines),
+                       ('signals', signal.purge_signals)):
+        try:
+            counts[key] = purge(now)
+        except Exception as exc:
+            db.session.rollback()
+            current_app.logger.error('chat_purge %s failed: %s', key,
+                                     type(exc).__name__)
+            failure = failure or exc
+    if failure is not None:
+        raise failure
+    return counts

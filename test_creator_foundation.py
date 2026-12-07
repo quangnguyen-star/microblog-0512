@@ -167,7 +167,6 @@ WEB_STUBS = (('get', '/live'), ('get', '/creator'), ('get', '/brand'),
              ('get', '/creator/analytics'), ('get', '/lists'),
              ('get', '/moderation/lists'), ('get', '/out/1/1'))
 API_STUBS = (
-    ('get', '/api/audio-rooms/1/chat'), ('get', '/api/audio-rooms/1/signal'),
     ('get', '/api/subscriptions'), ('post', '/api/subscriptions/1/retry'),
     ('get', '/api/me/earnings'),
     ('get', '/api/offers'), ('get', '/api/brand/campaigns/1/stats'),
@@ -204,8 +203,6 @@ STUB_MODULES = (
 # The job entry points the platform registers (app/jobs.py), each in the
 # module that will own it.
 JOB_FUNCTIONS = (
-    ('app.rooms.recap', 'room_recaps_job'),
-    ('app.rooms.chat', 'chat_purge_job'),
     ('app.creator.jobs', 'renewals_job'),
     ('app.creator.payouts', 'payouts_job'),
     ('app.sponsor.offer_jobs', 'sponsor_offers_job'),

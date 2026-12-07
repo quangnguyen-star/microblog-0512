@@ -9,7 +9,8 @@ from flask import current_app, request
 from app.api import bp
 from app.api.audio_rooms import user_ref, when
 from app.api.auth import token_auth
-from app.rooms import RoomError, chat, recap
+from app.models import AudioRoomChat
+from app.rooms import RoomError, chat, recap, signal
 
 # A whole number of at most 19 digits, as in app/api/audio_rooms.py.
 NUMBER_ARGUMENT = re.compile(r'[0-9]{1,19}')
@@ -46,13 +47,15 @@ def number_argument(name, default=None):
 def list_lines(viewer, id):
     """The chat, oldest first: the last `limit` lines (50 by default, 100 at
     most), or the lines after the id `since`. `last_id` is the id to ask
-    after next."""
+    after next: the newest line returned, else `since` (no higher than the
+    newest line there is)."""
     since = number_argument('since')
     limit = number_argument('limit', chat.LIST_DEFAULT)
     pairs = chat.lines_of(viewer, id, since, limit)
     items = [line_item(line, author) for line, author in pairs]
     return {'items': items,
-            'last_id': items[-1]['id'] if items else (since or 0)}
+            'last_id': (items[-1]['id'] if items
+                        else signal.clamp_id(AudioRoomChat, since or 0))}
 
 
 def add_line(viewer, id):
