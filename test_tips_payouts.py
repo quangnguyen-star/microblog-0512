@@ -2,16 +2,18 @@
 import csv
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta
+import inspect
 import io
 import json
+import time
 import unittest
 from unittest import mock
 import sqlalchemy as sa
 from app import create_app, db, jobs, usage
 from app.creator import CreatorError, earnings, payouts, refunds, tips
 from app.models import (
-    AuditLog, LedgerAccount, LedgerEntry, Notice, Payment, Post, Tip,
-    UsageCounter, User)
+    AuditLog, LedgerAccount, LedgerEntry, Notice, Payment, PaymentMethod, Post,
+    Tip, UsageCounter, User, UserBlock)
 from app.moderation import utcnow
 from app.payments import cards, ledger, provider
 from app.post_view import post_json
@@ -27,7 +29,9 @@ CAP_NOW = datetime(2026, 12, 6, 10, 30, 15)
 SECONDS_TO_MIDNIGHT = 24 * 3600 - (10 * 3600 + 30 * 60 + 15)
 CLOCK = ('app.usage.utcnow', 'app.creator.helper.utcnow')
 BAD_AMOUNTS = (0, 201, -1, 2.5, 5.0, '5', True, False, None, [], {}, 10 ** 30)
-ZERO = {'due': 0, 'paid': 0, 'paid_cents': 0, 'skipped': 0, 'failed': 0}
+ZERO = {'due': 0, 'paid': 0, 'paid_cents': 0, 'skipped': 0, 'failed': 0,
+        'deferred': 0}
+DECLINE_CARD = '4000 0000 0000 0002'
 
 
 class TestConfig(Config):
@@ -68,6 +72,7 @@ class Case(unittest.TestCase):
         self.card_tokens = {}
         self.earned = 0
         self.subscriptions = 0
+        self.tips_made = 0
 
     def tearDown(self):
         db.session.remove()
@@ -95,9 +100,18 @@ class Case(unittest.TestCase):
         return self.card_tokens[user.username]
 
     def tip(self, amount=5, tipper=None, post=None, **fields):
+        """A tip with a key of its own, unless the test names one: a tip with
+        no key is a 400."""
         tipper = tipper or self.fan
         fields.setdefault('card_token', self.card_token(tipper))
+        if 'key' not in fields:
+            self.tips_made += 1
+            fields['key'] = 'auto-%d' % self.tips_made
         return tips.tip_post(tipper, post or self.post, amount, **fields)[0]
+
+    def block(self, blocker, blocked):
+        db.session.add(UserBlock(blocker_id=blocker.id, blocked_id=blocked.id))
+        db.session.commit()
 
     def count(self, model, *conditions):
         return db.session.scalar(
@@ -216,12 +230,14 @@ class TipTests(Case):
             self.assertEqual(status, 400, note)
         self.assertNothingWritten()
 
-    def test_a_malformed_key_is_a_400(self):
-        for key in ('', 'x' * 65, 'a b', 'é', 5, ['k'], 'a\nb'):
+    def test_a_missing_or_malformed_key_is_a_400(self):
+        for key in (None, '', ' ', 'x' * 49, 'k' * 64, 'a b', 'é', 5, ['k'],
+                    'a\nb', 'a\x00b', 'k\n'):
             status, _ = self.refusal(self.tip, key=key)
             self.assertEqual(status, 400, key)
         self.assertNothingWritten()
-        self.assertEqual(self.tip(key='k' * 64).amount_cents, 500)
+        self.assertEqual(self.tip(key='k' * 48).amount_cents, 500)
+        self.assertEqual(self.tip(key='a.B_c:1-2').amount_cents, 500)
 
     def test_a_tip_needs_one_of_the_tippers_own_cards(self):
         others = self.card_token(self.other)
@@ -248,14 +264,6 @@ class TipTests(Case):
             status, _ = self.refusal(self.tip)
         self.assertEqual(status, 404)
         self.assertNothingWritten()
-
-    def test_a_declined_charge_is_a_402_and_writes_no_tip(self):
-        declined = provider.ChargeResult('declined', None)
-        with mock.patch.object(provider, 'charge', return_value=declined):
-            status, _ = self.refusal(self.tip)
-        self.assertEqual(status, 402)
-        for model in (Tip, LedgerEntry, Notice):
-            self.assertEqual(self.count(model), 0, model.__name__)
 
 
 class TipLedgerTests(Case):
@@ -360,10 +368,84 @@ class TipKeyTests(Case):
         self.assertEqual(self.count(Tip), 2)
         self.assertEqual(self.count(Payment), 2)
 
-    def test_no_key_gives_every_tip_a_fresh_one(self):
-        self.tip()
-        self.tip()
-        self.assertEqual(self.count(Tip), 2)
+    def test_a_tip_with_no_key_is_a_400_and_charges_nothing(self):
+        token = self.card_token(self.fan)
+        status, message = self.refusal(
+            tips.tip_post, self.fan, self.post, 5, card_token=token)
+        self.assertEqual(status, 400)
+        self.assertIn('Idempotency-Key', message)
+        self.assertNothingWritten()
+        self.assertEqual(usage.used('tip', self.fan.id, 'day'), 0)
+
+    def test_a_double_click_with_one_key_is_one_charge(self):
+        for _ in range(3):
+            self.tip_with('click')
+        self.assertEqual(self.count(Tip), 1)
+        self.assertEqual(self.count(Payment), 1)
+        self.assertEqual(self.count(LedgerEntry), 4)
+        self.assertEqual(usage.used('tip', self.fan.id, 'day'), 1)
+
+
+class TipBlockTests(Case):
+    def assert_not_found(self):
+        with mock.patch.object(provider, 'charge') as charge:
+            status, message = self.refusal(self.tip)
+        self.assertEqual((status, message), (404, 'Post not found.'))
+        charge.assert_not_called()
+        self.assertNothingWritten()
+
+    def test_a_tipper_who_blocked_the_creator_gets_a_404(self):
+        self.block(self.fan, self.cora)
+        self.assert_not_found()
+
+    def test_a_tipper_the_creator_blocked_gets_a_404(self):
+        self.block(self.cora, self.fan)
+        self.assert_not_found()
+
+    def test_a_block_is_refused_before_the_cap_and_a_slot_is_never_taken(self):
+        with at(CAP_NOW):
+            for _ in range(20):
+                self.tip(1)
+            self.block(self.cora, self.fan)
+            status, _ = self.refusal(self.tip, 1)
+            self.assertEqual(usage.used('tip', self.fan.id, 'day'), 20)
+        self.assertEqual(status, 404)
+        self.assertEqual(self.count(Tip), 20)
+
+    def test_a_block_between_other_users_changes_nothing(self):
+        self.block(self.other, self.cora)
+        self.block(self.fan, self.dana)
+        self.assertEqual(self.tip().amount_cents, 500)
+
+
+class TipEventTests(Case):
+    def test_a_failing_analytics_event_never_breaks_the_tip(self):
+        with mock.patch('app.analytics.events.record_event',
+                        side_effect=RuntimeError('secret detail')), \
+                self.assertLogs(self.app.logger, 'WARNING') as logs:
+            tip = self.tip(5, key='k1')
+        self.assertEqual(tip.amount_cents, 500)
+        self.assertIn('RuntimeError', logs.output[0])
+        self.assertNotIn('secret detail', logs.output[0])
+        self.assertEqual(self.count(Tip), 1)
+        self.assertEqual(self.count(LedgerEntry), 4)
+        self.assertEqual(self.count(Notice), 1)
+        self.assertEqual(tips.tip_count(self.post.id), 1)
+        self.assertEqual(ledger.balance(self.account(self.cora)), 450)
+
+    def test_what_a_failing_event_had_staged_is_dropped_with_it(self):
+        def stage_then_fail(*args, **kwargs):
+            db.session.add(UsageCounter(scope='stray', subject_id=1,
+                                        bucket='x', count=1))
+            db.session.flush()
+            raise RuntimeError('boom')
+        with mock.patch('app.analytics.events.record_event',
+                        side_effect=stage_then_fail), \
+                self.assertLogs(self.app.logger, 'WARNING'):
+            self.tip(5)
+        self.assertEqual(self.count(Tip), 1)
+        self.assertEqual(
+            self.count(UsageCounter, UsageCounter.scope == 'stray'), 0)
 
 
 class DailyCapTests(Case):
@@ -406,6 +488,66 @@ class DailyCapTests(Case):
                 self.tip(1)
             status, _ = self.refusal(self.tip, 1)
         self.assertEqual(status, 429)
+
+    def card_removed_after_lookup(self):
+        """The way a tip's charge is really declined: the card the tipper
+        named is removed between the lookup and the charge, and the provider
+        declines a removed card."""
+        real = cards.card_for
+
+        def lookup(user, token):
+            card = real(user, token)
+            card.deleted_at = utcnow()
+            db.session.flush()
+            return card
+        return mock.patch.object(cards, 'card_for', lookup)
+
+    def test_the_decline_test_card_is_refused_when_added_so_it_cannot_tip(
+            self):
+        status, _ = self.refusal(
+            cards.add_card, self.fan, DECLINE_CARD, *expiry(), CVC)
+        self.assertEqual(status, 402)
+        self.assertEqual(self.count(PaymentMethod), 0)
+        status, _ = self.refusal(self.tip, card_token='tok_ok_' + '0' * 24)
+        self.assertEqual(status, 404)
+        self.assertEqual(usage.used('tip', self.fan.id, 'day'), 0)
+        self.assertNothingWritten()
+
+    def test_a_declined_charge_uses_the_slot_and_keeps_the_declined_payment(
+            self):
+        with at(CAP_NOW), self.card_removed_after_lookup():
+            status, _ = self.refusal(self.tip, 5, key='k1')
+            self.assertEqual(usage.used('tip', self.fan.id, 'day'), 1)
+        self.assertEqual(status, 402)
+        payment = provider.payment_for('tip:%d:k1' % self.fan.id)
+        self.assertEqual(
+            (payment.kind, payment.status, payment.error, payment.provider_ref,
+             payment.amount_cents),
+            ('tip', 'declined', 'card_removed', None, 500))
+        for model in (Tip, LedgerEntry, Notice):
+            self.assertEqual(self.count(model), 0, model.__name__)
+        self.assertEqual(ledger.balance(self.account(self.cora)), 0)
+
+    def test_declined_cards_run_down_the_day_like_any_other_try(self):
+        declined = provider.ChargeResult('declined', None)
+        with at(CAP_NOW), mock.patch.object(
+                provider, 'charge', return_value=declined):
+            for _ in range(20):
+                status, _ = self.refusal(self.tip, 1)
+                self.assertEqual(status, 402)
+            status, _ = self.refusal(self.tip, 1)
+            self.assertEqual(usage.used('tip', self.fan.id, 'day'), 20)
+        self.assertEqual(status, 429)
+
+    def test_any_other_failure_after_the_slot_is_taken_keeps_the_slot(self):
+        with at(CAP_NOW), mock.patch.object(
+                provider, 'charge', side_effect=RuntimeError('provider down')):
+            with self.assertRaises(RuntimeError):
+                self.tip(1)
+            db.session.rollback()
+            self.assertEqual(usage.used('tip', self.fan.id, 'day'), 1)
+        for model in (Payment, Tip, LedgerEntry, Notice):
+            self.assertEqual(self.count(model), 0, model.__name__)
 
     def test_a_repeat_of_a_key_uses_no_slot_even_at_the_cap(self):
         token = self.card_token(self.fan)
@@ -686,16 +828,146 @@ class EarningsTests(Case):
             earnings.weeks_csv(self.fan.id, NOW),
             'week,week_start,earned_cents,refunded_cents,paid_out_cents\n')
 
+    def reference(self, creator, now):
+        """The figures of `earnings.summary` as they were first computed:
+        every row of the account read into Python and added up one by one."""
+        account = ledger.user_account(creator.id)
+        rows = db.session.execute(
+            sa.select(LedgerEntry.created_at, LedgerEntry.type,
+                      LedgerEntry.amount_cents, LedgerEntry.provider_ref,
+                      LedgerEntry.group_key)
+            .where(LedgerEntry.account == account,
+                   LedgerEntry.type.in_(('earning', 'fee', 'refund',
+                                         'payout')))
+            .order_by(LedgerEntry.id)).all()
+        cutoff = now - timedelta(days=7)
+        recent = [(ref, group) for created_at, kind, _, ref, group in rows
+                  if kind == 'earning' and created_at > cutoff]
+        recent_refs = {ref for ref, _ in recent if ref is not None}
+        recent_groups = {group for _, group in recent}
+        earned = paid_out = pending = 0
+        weeks = {}
+        for created_at, kind, amount, ref, group in rows:
+            week = weeks.setdefault(earnings.week_start(created_at),
+                                    earnings.empty_week())
+            if kind == 'payout':
+                paid_out -= amount
+                week['paid_out_cents'] -= amount
+                continue
+            earned += amount
+            if kind == 'refund':
+                week['refunded_cents'] -= amount
+                if ref in recent_refs:
+                    pending += amount
+            else:
+                week['earned_cents'] += amount
+                if group in recent_groups:
+                    pending += amount
+        balance = ledger.balance(account)
+        pending = max(0, pending)
+        return {
+            'balance_cents': balance, 'earned_cents': earned,
+            'pending_cents': pending,
+            'available_cents': max(
+                0, min(balance, earned - paid_out) - pending),
+            'paid_out_cents': paid_out,
+            'weeks': [
+                {'week': earnings.week_label(start),
+                 'week_start': start.date(), **week,
+                 'net_cents': week['earned_cents'] - week['refunded_cents']}
+                for start, week in sorted(weeks.items(), reverse=True)]}
+
+    def test_the_sql_figures_equal_the_per_row_computation_on_a_mixed_ledger(
+            self):
+        old = self.tip(10, key='old')
+        recent = self.tip(10, tipper=self.other, key='recent')
+        kept = self.tip(5, tipper=self.other, key='kept')
+        self.age_tip(old, NOW - timedelta(days=40))
+        self.age_tip(recent, NOW - timedelta(days=1))
+        self.age_tip(kept, datetime(2026, 11, 29, 23, 59, 59))
+        self.earn(1000, NOW - timedelta(days=60))
+        self.earn(700, datetime(2026, 11, 30, 0, 0, 0))
+        self.earn(2000, NOW - timedelta(days=2))
+        for tip, when in ((old, NOW - timedelta(days=2)),
+                          (recent, NOW - timedelta(hours=12))):
+            refunds.refund_payment(self.cora, tip.payment_id)
+            self.stamp_ledger(when, LedgerEntry.group_key
+                              == 'refund:%d' % tip.payment_id)
+        ledger.post_payout('po:1', self.cora.id, 1000)
+        ledger.post_topup('top:1', self.cora.id, 5000)
+        db.session.commit()
+        self.stamp_ledger(NOW - timedelta(days=3),
+                          LedgerEntry.group_key == 'po:1')
+        self.stamp_ledger(NOW - timedelta(days=20),
+                          LedgerEntry.group_key == 'top:1')
+        found = earnings.summary(self.cora.id, NOW, weeks=300)
+        self.assertEqual(found['pending_cents'], 1800)
+        self.assertEqual(found['paid_out_cents'], 1000)
+        self.assertGreater(found['available_cents'], 0)
+        self.assertEqual(len(found['weeks']), 4)
+        for now in (NOW, NOW + timedelta(days=5), NOW + timedelta(days=30)):
+            for creator in (self.cora, self.dana, self.fan, self.other):
+                self.assertEqual(
+                    earnings.summary(creator.id, now, weeks=300),
+                    self.reference(creator, now), (creator.username, now))
+        self.check_books()
+
+    def test_the_overview_has_52_weeks_and_the_csv_104_but_totals_cover_all(
+            self):
+        self.earn(1000, datetime(2025, 12, 15, 0, 0, 0))
+        self.earn(2000, datetime(2025, 12, 14, 23, 59, 59))
+        self.earn(3000, datetime(2024, 12, 16, 0, 0, 0))
+        self.earn(4000, datetime(2024, 12, 15, 23, 59, 59))
+        overview = earnings.overview(self.cora.id, NOW)
+        self.assertEqual([week['week_start'] for week in overview['weeks']],
+                         [date(2025, 12, 15)])
+        rows = list(csv.DictReader(io.StringIO(
+            earnings.weeks_csv(self.cora.id, NOW))))
+        self.assertEqual([row['week_start'] for row in rows],
+                         ['2025-12-15', '2025-12-08', '2024-12-16'])
+        self.assertEqual([row['earned_cents'] for row in rows],
+                         ['900', '1800', '2700'])
+        everything = earnings.summary(self.cora.id, NOW, weeks=300)
+        self.assertEqual(len(everything['weeks']), 4)
+        for found in (overview, earnings.summary(self.cora.id, NOW, weeks=0),
+                      everything):
+            self.assertEqual(
+                (found['balance_cents'], found['earned_cents'],
+                 found['pending_cents'], found['available_cents']),
+                (9000, 9000, 0, 9000))
+        self.assertEqual(earnings.summary(self.cora.id, NOW, weeks=0)['weeks'],
+                         [])
+
+    def test_the_week_is_grouped_in_the_database_on_postgresql_too(self):
+        from sqlalchemy.dialects import postgresql
+        bind = mock.Mock()
+        bind.dialect.name = 'postgresql'
+        with mock.patch.object(db.session, 'get_bind', return_value=bind):
+            expression = earnings.week_column()
+        text = str(expression.compile(dialect=postgresql.dialect()))
+        self.assertIn("date_trunc('week', ledger_entry.created_at)", text)
+        self.assertIn('AS DATE', text)
+
 
 class PayoutTests(Case):
-    def job(self, now=NOW):
-        return payouts.payouts_job(now)
+    def job(self, now=NOW, **limits):
+        return payouts.payouts_job(now, **limits)
+
+    def add_creators(self, count):
+        """`count` more creators with 25 dollars each, old enough to be
+        available, in creation order."""
+        found = []
+        for number in range(count):
+            creator = self.add_user('extra%d' % number, is_creator=True)
+            self.earn(2500, NOW - timedelta(days=8), creator)
+            found.append(creator)
+        return found
 
     def test_a_creator_with_20_dollars_available_is_paid_all_of_it(self):
         self.earn(2500, NOW - timedelta(days=8))
         counts = self.job()
         self.assertEqual(counts, {'due': 1, 'paid': 1, 'paid_cents': 2250,
-                                  'skipped': 0, 'failed': 0})
+                                  'skipped': 0, 'failed': 0, 'deferred': 0})
         key = 'payout:%d:%s' % (self.cora.id, WEEK)
         payment = provider.payment_for(key)
         self.assertEqual(
@@ -741,7 +1013,7 @@ class PayoutTests(Case):
         self.earn(2221, NOW - timedelta(days=8))
         self.assertEqual(
             self.job(), {'due': 1, 'paid': 0, 'paid_cents': 0, 'skipped': 1,
-                         'failed': 0})
+                         'failed': 0, 'deferred': 0})
         self.assertEqual(self.count(Payment), 0)
         self.assertEqual(ledger.balance(self.account(self.cora)), 1999)
 
@@ -772,7 +1044,7 @@ class PayoutTests(Case):
         week_two = self.job(NOW + timedelta(days=7))
         self.assertEqual(
             week_two, {'due': 1, 'paid': 0, 'paid_cents': 0, 'skipped': 1,
-                       'failed': 0})
+                       'failed': 0, 'deferred': 0})
         self.assertEqual(ledger.balance(creator), 1800)
         self.earn(500, NOW - timedelta(days=8))
         week_three = self.job(NOW + timedelta(days=14))
@@ -790,13 +1062,30 @@ class PayoutTests(Case):
         self.stamp_ledger(NOW - timedelta(days=30),
                           LedgerEntry.group_key == 'top:1')
         self.assertEqual(
-            self.job(), {'due': 1, 'paid': 0, 'paid_cents': 0, 'skipped': 1,
-                         'failed': 0})
+            self.job(), {'due': 1, 'paid': 0, 'paid_cents': 0, 'skipped': 0,
+                         'failed': 0, 'deferred': 0})
         self.assertEqual(self.payout_payments(), 0)
         self.earn(2500, NOW - timedelta(days=8))
         counts = self.job(NOW + timedelta(days=7))
         self.assertEqual((counts['paid'], counts['paid_cents']), (1, 2250))
         self.assertEqual(ledger.balance(self.account(self.cora)), 10000)
+
+    def test_only_users_with_earning_rows_are_candidates(self):
+        bucket = 'week:' + WEEK
+        ledger.post_topup('top:1', self.fan.id, 500000)
+        ledger.post_topup('top:2', self.cora.id, 10000)
+        db.session.commit()
+        self.assertEqual(payouts.candidate_ids(bucket, 10), [])
+        self.assertEqual(payouts.remaining(bucket), 0)
+        self.earn(2500, NOW - timedelta(days=8), self.cora)
+        self.earn(2500, NOW - timedelta(days=8), self.dana)
+        self.assertEqual(payouts.candidate_ids(bucket, 10),
+                         [self.cora.id, self.dana.id])
+        self.assertEqual(payouts.remaining(bucket), 2)
+        counts = self.job()
+        self.assertEqual((counts['paid'], counts['skipped']), (2, 0))
+        self.assertEqual(ledger.balance(self.account(self.fan)), 500000)
+        self.assertEqual(self.payout_payments(), 2)
 
     def test_a_creator_is_paid_once_per_week_even_if_asked_again(self):
         self.earn(2500, NOW - timedelta(days=8))
@@ -824,16 +1113,96 @@ class PayoutTests(Case):
                 self.assertLogs(self.app.logger, 'ERROR') as logs:
             counts = self.job()
         self.assertEqual(counts, {'due': 1, 'paid': 1, 'paid_cents': 2250,
-                                  'skipped': 0, 'failed': 1})
+                                  'skipped': 0, 'failed': 1, 'deferred': 0})
         self.assertIn('ValueError', logs.output[0])
         self.assertNotIn('boom', logs.output[0])
         self.assertEqual(self.payout_payments(), 1)
         self.assertEqual(
             self.job(), {'due': 1, 'paid': 1, 'paid_cents': 2250,
-                         'skipped': 0, 'failed': 0})
+                         'skipped': 0, 'failed': 0, 'deferred': 0})
         self.assertEqual(self.payout_payments(), 2)
         self.assertEqual(self.job(), ZERO)
         self.check_books()
+
+    def test_a_failing_creator_never_blocks_the_rest_and_is_tried_again(self):
+        creators = self.add_creators(3)
+        failing = creators[0].id
+        real = ledger.post_payout
+
+        def flaky(key, creator_id, *args, **kwargs):
+            if creator_id == failing:
+                raise ValueError('boom')
+            return real(key, creator_id, *args, **kwargs)
+        with mock.patch.object(ledger, 'post_payout', flaky), \
+                self.assertLogs(self.app.logger, 'ERROR'):
+            counts = self.job(limit=10)
+        self.assertEqual((counts['paid'], counts['failed']), (2, 1))
+        self.assertFalse(payouts.week_done('week:' + WEEK))
+        self.assertEqual(payouts.candidate_ids('week:' + WEEK, 10), [failing])
+        self.assertEqual(self.job()['paid'], 1)
+        self.assertEqual(self.payout_payments(), 3)
+
+    def test_a_run_stops_at_its_creator_limit_and_the_next_one_finishes(self):
+        creators = self.add_creators(3)
+        bucket = 'week:' + WEEK
+        first = self.job(limit=2)
+        self.assertEqual(
+            (first['due'], first['paid'], first['paid_cents'],
+             first['failed'], first['deferred']), (1, 2, 4500, 0, 1))
+        self.assertFalse(payouts.week_done(bucket))
+        self.assertEqual(payouts.candidate_ids(bucket, 10), [creators[2].id])
+        paid = [creator.id for creator in creators if
+                provider.payment_for('payout:%d:%s' % (creator.id, WEEK))]
+        self.assertEqual(paid, [creators[0].id, creators[1].id])
+        second = self.job(limit=2)
+        self.assertEqual((second['paid'], second['deferred']), (1, 0))
+        self.assertTrue(payouts.week_done(bucket))
+        self.assertEqual(self.payout_payments(), 3)
+        self.assertEqual(self.job(), ZERO)
+        self.assertEqual(self.payout_payments(), 3)
+        self.check_books()
+
+    def test_a_run_stops_cleanly_when_its_time_is_up_and_nobody_is_paid_twice(
+            self):
+        creators = self.add_creators(4)
+        bucket = 'week:' + WEEK
+        ticks = iter([0, 10, 100, 299, 300, 9999])
+
+        def clock():
+            return next(ticks)
+        first = self.job(clock=clock, seconds=300)
+        self.assertEqual((first['paid'], first['failed'], first['deferred']),
+                         (3, 0, 1))
+        self.assertFalse(payouts.week_done(bucket))
+        self.assertEqual(self.payout_payments(), 3)
+        self.assertEqual(payouts.candidate_ids(bucket, 10), [creators[3].id])
+        second = self.job(clock=lambda: 0.0)
+        self.assertEqual((second['paid'], second['deferred']), (1, 0))
+        self.assertTrue(payouts.week_done(bucket))
+        self.assertEqual(self.payout_payments(), 4)
+        for creator in creators:
+            self.assertEqual(ledger.balance(self.account(creator)), 0)
+        self.assertEqual(self.job(clock=lambda: 0.0), ZERO)
+        self.assertEqual(self.payout_payments(), 4)
+
+    def test_a_run_that_is_out_of_time_at_once_pays_nobody_and_marks_nothing(
+            self):
+        self.add_creators(2)
+        ticks = iter([0, 500])
+        counts = self.job(clock=lambda: next(ticks), seconds=300)
+        self.assertEqual((counts['due'], counts['paid'], counts['deferred']),
+                         (1, 0, 2))
+        self.assertFalse(payouts.week_done('week:' + WEEK))
+        self.assertEqual(self.payout_payments(), 0)
+        self.assertEqual(self.job()['paid'], 2)
+
+    def test_a_run_is_bounded_by_200_creators_and_300_seconds(self):
+        parameters = inspect.signature(payouts.payouts_job).parameters
+        self.assertEqual(parameters['limit'].default, 200)
+        self.assertEqual(parameters['seconds'].default, 300)
+        self.assertIs(parameters['clock'].default, time.monotonic)
+        self.assertEqual((payouts.RUN_LIMIT, payouts.RUN_SECONDS),
+                         (200, 300))
 
     def test_the_job_is_registered_and_run_job_returns_its_counts(self):
         self.assertIn('payouts', jobs.list_jobs())
@@ -847,11 +1216,13 @@ class ApiTests(unittest.TestCase):
         self.client = self.app.test_client()
         self.ids = {}
         self.tokens = {}
+        self.tips_sent = 0
         with self.app.app_context():
             db.create_all()
             users = {}
             for name, fields in (
-                    ('cora', {'is_creator': True}), ('fan', {}),
+                    ('cora', {'is_creator': True}),
+                    ('dana', {'is_creator': True}), ('fan', {}),
                     ('other', {}), ('admin', {'is_admin': True})):
                 users[name] = User(username=name, email=name + '@example.com',
                                    **fields)
@@ -891,8 +1262,22 @@ class ApiTests(unittest.TestCase):
         return '/api/posts/%d/tips' % self.ids['post:' + post]
 
     def tip(self, user='fan', post='post', **fields):
-        body = {'amount': 5, 'card_token': self.card, **fields}
+        """A tip with a key of its own, unless the test names one: a tip with
+        no key is a 400."""
+        self.tips_sent += 1
+        body = {'amount': 5, 'card_token': self.card,
+                'idempotency_key': 'k%d' % self.tips_sent, **fields}
         return self.send('post', self.tip_url(post), user, json=body)
+
+    def block(self, blocker, blocked):
+        with self.app.app_context():
+            db.session.add(UserBlock(blocker_id=self.ids[blocker],
+                                     blocked_id=self.ids[blocked]))
+            db.session.commit()
+
+    def used(self, user):
+        with self.app.app_context():
+            return usage.used('tip', self.ids[user], 'day')
 
     def count(self, model):
         with self.app.app_context():
@@ -901,14 +1286,15 @@ class ApiTests(unittest.TestCase):
 
     def test_every_endpoint_needs_a_token(self):
         for method, url in (
-                ('post', self.tip_url()), ('post', '/api/payments/1/refund'),
+                ('post', self.tip_url()), ('get', self.tip_url()),
+                ('post', '/api/payments/1/refund'),
                 ('get', '/api/me/earnings'), ('get', '/api/me/earnings.csv'),
                 ('get', '/api/admin/ledger?user=1')):
             response = self.send(method, url, None)
             self.assertEqual(response.status_code, 401, url)
 
     def test_a_tip_answers_201_and_a_repeat_of_its_key_200(self):
-        response = self.tip(note='nice', key='k1')
+        response = self.tip(note='nice', idempotency_key='k1')
         self.assertEqual(response.status_code, 201, response.get_json())
         body = response.get_json()
         self.assertEqual(
@@ -918,13 +1304,13 @@ class ApiTests(unittest.TestCase):
             (body['post_id'], body['amount'], body['amount_cents'],
              body['note'], body['tip_count']),
             (self.ids['post:post'], 5, 500, 'nice', 1))
-        again = self.tip(note='nice', key='k1')
+        again = self.tip(note='nice', idempotency_key='k1')
         self.assertEqual(again.status_code, 200)
         self.assertEqual(again.get_json()['id'], body['id'])
         self.assertEqual(again.get_json()['tip_count'], 1)
         self.assertEqual(self.count(Tip), 1)
 
-    def test_the_idempotency_key_header_works_like_the_key_field(self):
+    def test_the_idempotency_key_header_works_like_the_body_field(self):
         headers = {'Idempotency-Key': 'hk'}
         first = self.send('post', self.tip_url(), json={
             'amount': 3, 'card_token': self.card}, headers=headers)
@@ -932,7 +1318,43 @@ class ApiTests(unittest.TestCase):
             'amount': 3, 'card_token': self.card}, headers=headers)
         self.assertEqual((first.status_code, second.status_code), (201, 200))
         self.assertEqual(first.get_json()['id'], second.get_json()['id'])
+        third = self.send('post', self.tip_url(), json={
+            'amount': 3, 'card_token': self.card, 'idempotency_key': 'bk'})
+        fourth = self.send('post', self.tip_url(), json={
+            'amount': 3, 'card_token': self.card, 'idempotency_key': 'bk'})
+        self.assertEqual((third.status_code, fourth.status_code), (201, 200))
+        self.assertEqual(self.count(Tip), 2)
+        self.assertEqual(self.count(Payment), 2)
+
+    def test_a_tip_needs_a_key_and_a_double_click_is_one_charge(self):
+        body = {'amount': 5, 'card_token': self.card}
+        refused = (
+            self.send('post', self.tip_url(), json=body),
+            self.send('post', self.tip_url(), json={**body, 'key': 'old'}),
+            self.send('post', self.tip_url(), json=body,
+                      headers={'Idempotency-Key': ''}),
+            self.send('post', self.tip_url(), json=body,
+                      headers={'Idempotency-Key': 'k' * 49}),
+            self.send('post', self.tip_url(), json=body,
+                      headers={'Idempotency-Key': 'a b'}),
+            self.send('post', self.tip_url(), json={
+                **body, 'idempotency_key': ''}),
+            self.send('post', self.tip_url(), json={
+                **body, 'idempotency_key': 'a\u0000b'}),
+            self.send('post', self.tip_url(), json={
+                **body, 'idempotency_key': 5}))
+        for response in refused:
+            self.assertEqual(response.status_code, 400, response.get_json())
+        self.assertIn('Idempotency-Key', refused[0].get_json()['message'])
+        for model in (Tip, Payment, LedgerEntry, UsageCounter):
+            self.assertEqual(self.count(model), 0, model.__name__)
+        sent = [self.send('post', self.tip_url(), json={
+            **body, 'idempotency_key': 'k' * 48}) for _ in range(3)]
+        self.assertEqual([r.status_code for r in sent], [201, 200, 200])
         self.assertEqual(self.count(Tip), 1)
+        self.assertEqual(self.count(Payment), 1)
+        self.assertEqual(self.count(LedgerEntry), 4)
+        self.assertEqual(self.used('fan'), 1)
 
     def test_a_refused_tip_writes_nothing(self):
         cases = (
@@ -956,6 +1378,46 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.count(Tip), 0)
         self.assertEqual(self.count(Payment), 0)
         self.assertEqual(self.count(LedgerEntry), 0)
+
+    def test_a_post_in_a_block_with_the_tipper_is_a_404_either_way(self):
+        for blocker, blocked in (('fan', 'cora'), ('cora', 'fan')):
+            self.block(blocker, blocked)
+            response = self.tip()
+            self.assertEqual(response.status_code, 404, (blocker, blocked))
+            with self.app.app_context():
+                db.session.execute(sa.delete(UserBlock))
+                db.session.commit()
+        for model in (Tip, Payment, LedgerEntry, UsageCounter):
+            self.assertEqual(self.count(model), 0, model.__name__)
+        self.assertEqual(self.tip().status_code, 201)
+
+    def test_a_declined_charge_is_a_402_that_uses_the_slot(self):
+        real = cards.card_for
+
+        def lookup(user, token):
+            card = real(user, token)
+            card.deleted_at = utcnow()
+            db.session.flush()
+            return card
+        with mock.patch.object(cards, 'card_for', lookup):
+            response = self.tip(idempotency_key='k1')
+        self.assertEqual(response.status_code, 402, response.get_json())
+        self.assertEqual(self.used('fan'), 1)
+        with self.app.app_context():
+            payment = provider.payment_for('tip:%d:k1' % self.ids['fan'])
+            self.assertEqual((payment.status, payment.error),
+                             ('declined', 'card_removed'))
+        self.assertEqual(self.count(Payment), 1)
+        for model in (Tip, LedgerEntry, Notice):
+            self.assertEqual(self.count(model), 0, model.__name__)
+
+    def test_the_decline_test_card_cannot_be_added(self):
+        month, year = expiry()
+        response = self.send('post', '/api/payments/cards', json={
+            'number': DECLINE_CARD, 'exp_month': month, 'exp_year': year,
+            'cvc': CVC})
+        self.assertEqual(response.status_code, 402, response.get_json())
+        self.assertEqual(self.used('fan'), 0)
 
     def test_the_21st_tip_of_a_day_is_a_429_with_retry_after(self):
         with at(CAP_NOW):
@@ -1024,11 +1486,62 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((rows[0]['earned_cents'], rows[0]['refunded_cents'],
                           rows[0]['paid_out_cents']), ('900', '0', '0'))
 
-    def test_someone_who_never_earned_sees_zeros(self):
-        body = self.send('get', '/api/me/earnings', 'other').get_json()
+    def test_a_creator_who_never_earned_sees_zeros(self):
+        body = self.send('get', '/api/me/earnings', 'dana').get_json()
         self.assertEqual(
             (body['balance_cents'], body['available_cents'], body['weeks'],
              body['payments']), (0, 0, [], []))
+        response = self.send('get', '/api/me/earnings.csv', 'dana')
+        self.assertEqual(response.get_data(as_text=True),
+                         'week,week_start,earned_cents,refunded_cents,'
+                         'paid_out_cents\n')
+
+    def test_the_earnings_are_for_creators_only(self):
+        with self.app.app_context():
+            ledger.post_topup('top:1', self.ids['other'], 10000)
+            db.session.commit()
+        for url in ('/api/me/earnings', '/api/me/earnings.csv'):
+            for user in ('fan', 'other', 'admin'):
+                response = self.send('get', url, user)
+                self.assertEqual(response.status_code, 403, (url, user))
+                self.assertNotIn(b'balance_cents', response.data)
+            self.assertEqual(self.send('get', url, 'cora').status_code, 200)
+
+    def test_a_post_shows_its_tip_count_and_never_an_amount(self):
+        url = self.tip_url()
+        body = self.send('get', url, 'other').get_json()
+        self.assertEqual(body, {'tip_count': 0})
+        self.tip()
+        refunded = self.tip(user='other', card_token=self.other_card,
+                            amount=200)
+        self.assertEqual(self.send('get', url, 'other').get_json(),
+                         {'tip_count': 2})
+        self.assertEqual(self.send('get', url, 'cora').get_json(),
+                         {'tip_count': 2})
+        payment_id = refunded.get_json()['payment_id']
+        self.assertEqual(self.send(
+            'post', '/api/payments/%d/refund' % payment_id,
+            'cora').status_code, 200)
+        response = self.send('get', url, 'fan')
+        self.assertEqual(response.get_json(), {'tip_count': 1})
+        self.assertNotIn(b'amount', response.data)
+        self.assertEqual(
+            self.send('get', self.tip_url('plain'), 'other').get_json(),
+            {'tip_count': 0})
+
+    def test_the_tip_count_of_a_post_that_is_not_visible_is_a_404(self):
+        self.assertEqual(
+            self.send('get', self.tip_url('hidden'), 'fan').status_code, 404)
+        self.assertEqual(
+            self.send('get', self.tip_url('hidden'), 'admin').status_code,
+            200)
+        with mock.patch('app.creator.gating.locked_for', return_value=True):
+            self.assertEqual(
+                self.send('get', self.tip_url(), 'fan').status_code, 404)
+        for post_id in (0, 999999, 2 ** 31, 2 ** 63, 10 ** 30):
+            response = self.send('get', '/api/posts/%d/tips' % post_id, 'fan')
+            self.assertEqual(response.status_code, 404, post_id)
+        self.assertEqual(self.send('get', self.tip_url()).status_code, 401)
 
     def test_the_admin_ledger_is_for_admins_and_rows_sum_to_the_balance(self):
         self.tip(amount=10)

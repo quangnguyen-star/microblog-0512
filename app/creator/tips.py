@@ -9,26 +9,34 @@ never what they were (`tip_count`).
 A tipper may tip at most DAILY_CAP times in a UTC day. The slot is counted
 (usage.reserve, which commits) only after everything that can be refused for
 a plain reason has been, and never for a repeat of a request that already
-went through.
+went through. Once it is counted it is spent: a declined card, a provider
+error or any other failure after that point does not give it back, which is
+what stops a script from trying card after card.
 
-The payment key makes a tip happen once. The client sends a `key` of its own
-(or none, for a fresh one); the provider and the ledger group both use
-`tip:<tipper id>:<key>`, so another user's key never collides with it. Sending
-the same key again answers with the first tip and charges nothing; the same
-key with another amount, card or post is a 409.
+The payment key makes a tip happen once, so a client must send one: a tip with
+no key, or a blank, long or malformed one, is a 400 and charges nothing (a
+double click must never be two charges). The provider and the ledger group both
+use `tip:<tipper id>:<key>`, so another user's key never collides with it.
+Sending the same key again answers with the first tip and charges nothing; the
+same key with another amount, card or post is a 409.
+
+A post whose author and the tipper have blocked each other, in either
+direction, is a 404 like a post the tipper may not read, before a slot is
+taken or a card is charged.
 
 Messages use lazy_gettext, because service code runs without a request, so
 str() them only inside one. The text of a notice is plain, because it is
 stored.
 """
 import re
-import secrets
+from flask import current_app
 from flask_babel import lazy_gettext as _l
 import sqlalchemy as sa
 from app import db, usage
 from app.analytics import events as analytics_events
 from app.creator import CreatorError, gating, tiers
 from app.creator.helper import seconds_until_reset
+from app.messaging.service import is_blocked_either_way
 from app.models import Notice, Post, Tip, User
 from app.payments import cards, errors, ledger, provider
 
@@ -37,7 +45,8 @@ MAX_AMOUNT = 200
 NOTE_MAX = 140
 DAILY_CAP = 20
 USAGE_SCOPE = 'tip'
-KEY_PATTERN = re.compile(r'[A-Za-z0-9_.:-]{1,64}')
+KEY_MAX = 48
+KEY_PATTERN = re.compile(r'[A-Za-z0-9_.:-]{1,%d}' % KEY_MAX)
 TOO_MANY = _l('You can tip up to %(cap)d times a day. Try again tomorrow.',
               cap=DAILY_CAP)
 
@@ -68,12 +77,15 @@ def clean_note(note):
 
 
 def clean_key(key):
-    """The client's payment key, or a fresh one when it sent none."""
-    if key is None:
-        return secrets.token_hex(16)
+    """The client's payment key. A tip must carry one, so that a double click
+    is one charge: a missing or blank key, one over KEY_MAX characters or one
+    with a character other than a letter, a digit or `._:-` (a NUL character
+    included) is a 400. A client that wants a second identical tip sends a new
+    key."""
     if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
         raise CreatorError(400, _l(
-            'The key is 1 to 64 letters, digits and . _ : -'))
+            'An Idempotency-Key is required: 1 to %(limit)d letters, digits '
+            'or ._:- characters. Send a new one for each tip.', limit=KEY_MAX))
     return key
 
 
@@ -103,23 +115,38 @@ def tip_count(post_id):
     return tip_counts([post_id])[post_id]
 
 
+def record_tip_event(creator_id, post_id, tipper_id):
+    """Tell analytics about a tip without letting it fail the tip: the call
+    runs in a savepoint, so what it staged is dropped when it raises, and
+    only the class of the exception is logged."""
+    try:
+        with db.session.begin_nested():
+            analytics_events.record_event(
+                'tip', creator_id, post_id=post_id, actor_id=tipper_id)
+    except Exception as exc:
+        current_app.logger.warning('tip analytics event failed: %s',
+                                   type(exc).__name__)
+
+
 def tip_post(tipper, post, amount, note=None, card_token=None, key=None):
     """Tip `post` `amount` whole dollars from the tipper's card `card_token`
     and return (tip, created): created is False when the key already made
     this tip and nothing was done again.
 
-    A bad amount, note or key is a 400, the tipper's own post a 403, a post
-    they may not read a 404, an author who is not a creator a 409, a card that
-    is not theirs a 404, a tip past the daily cap a 429 and a declined card a
-    402. The charge, the four ledger rows, the tip and the notice stand or
-    fall together in one commit."""
+    A bad amount, note or key (no key at all included) is a 400, the tipper's
+    own post a 403, a post they may not read or whose author is in a block
+    with them a 404, an author who is not a creator a 409, a card that is not
+    theirs a 404, a tip past the daily cap a 429 and a declined card a 402.
+    The charge, the four ledger rows, the tip and the notice stand or fall
+    together in one commit."""
     cents = clean_amount(amount)
     note = clean_note(note)
     key = clean_key(key)
     tipper_id, post_id, creator_id = tipper.id, post.id, post.user_id
     if creator_id == tipper_id:
         raise CreatorError(403, _l('You cannot tip your own post.'))
-    if gating.locked_for(post, tipper):
+    if (gating.locked_for(post, tipper)
+            or is_blocked_either_way(tipper, post.author)):
         raise CreatorError(404, _l('Post not found.'))
     if not post.author.is_creator:
         raise CreatorError(409, _l('This author does not take tips.'))
@@ -147,8 +174,7 @@ def tip_post(tipper, post, amount, note=None, card_token=None, key=None):
               amount_cents=cents, note=note, payment_id=payment.id)
     db.session.add(tip)
     db.session.flush()
-    analytics_events.record_event('tip', creator_id, post_id=post_id,
-                                  actor_id=tipper_id)
+    record_tip_event(creator_id, post_id, tipper_id)
     Notice.send(db.session.get(User, creator_id), 'payment_tip_received',
                 post=db.session.get(Post, post_id),
                 text='Your post received a tip.', url='/post/%d' % post_id,

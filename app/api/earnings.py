@@ -7,9 +7,10 @@ from app.api.auth import token_auth
 from app.api.bookmarks import get_visible_post_or_404
 from app.api.errors import bad_request
 from app.api.moderation import iso, json_object
-from app.creator import earnings, refunds, tips
+from app.creator import earnings, gating, refunds, tips
 from app.models import LedgerEntry, User
 from app.payments import ledger
+from app.roles import creator_required
 
 MAX_PER_PAGE = 100
 
@@ -60,21 +61,37 @@ def ledger_item(entry):
 @bp.route('/posts/<int:id>/tips', methods=['POST'])
 @token_auth.login_required
 def tip_post(id):
-    """Tip a post from {amount, card_token, note?, key?}: `amount` is whole
-    dollars, 1 to 200. 201 for a new tip, 200 for a repeat of a key that
-    already made it."""
+    """Tip a post from {amount, card_token, note?}: `amount` is whole dollars,
+    1 to 200. An Idempotency-Key header (or an `idempotency_key` in the body)
+    is required, a 400 without one: a repeat of the request with the same key
+    charges once, and a second tip sends a new key. 201 for a new tip, 200 for
+    a repeat of a key that already made it."""
     if not 0 < id <= ledger.MAX_ROW_ID:
         abort(404)
     tipper = token_auth.current_user()
     post = get_visible_post_or_404(id, tipper)
     data = json_object()
-    key = data.get('key')
+    key = request.headers.get('Idempotency-Key')
     if key is None:
-        key = request.headers.get('Idempotency-Key')
+        key = data.get('idempotency_key')
     tip, created = tips.tip_post(
         tipper, post, data.get('amount'), note=data.get('note'),
         card_token=data.get('card_token'), key=key)
     return tip_item(tip, tips.tip_count(tip.post_id)), 201 if created else 200
+
+
+@bp.route('/posts/<int:id>/tips', methods=['GET'])
+@token_auth.login_required
+def get_post_tips(id):
+    """How many tips a post has: {tip_count}, paid tips only and never an
+    amount. A post the viewer cannot see is a 404, as for a tip."""
+    if not 0 < id <= ledger.MAX_ROW_ID:
+        abort(404)
+    viewer = token_auth.current_user()
+    post = get_visible_post_or_404(id, viewer)
+    if gating.locked_for(post, viewer):
+        abort(404)
+    return {'tip_count': tips.tip_count(post.id)}
 
 
 @bp.route('/payments/<int:id>/refund', methods=['POST'])
@@ -89,13 +106,13 @@ def refund_payment(id):
 
 
 @bp.route('/me/earnings', methods=['GET'])
-@token_auth.login_required
+@creator_required
 def my_earnings():
     return earnings_item(earnings.overview(token_auth.current_user().id))
 
 
 @bp.route('/me/earnings.csv', methods=['GET'])
-@token_auth.login_required
+@creator_required
 def my_earnings_csv():
     return Response(
         earnings.weeks_csv(token_auth.current_user().id), mimetype='text/csv',

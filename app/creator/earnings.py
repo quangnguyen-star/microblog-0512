@@ -21,12 +21,17 @@ tip that was still pending takes it out of pending and does not also eat into
 the older money that is available. A refund of an older charge is not in
 pending: it lowers the balance and so lowers what is available.
 
-The weeks are ISO weeks in UTC, Monday to Sunday.
+The weeks are ISO weeks in UTC, Monday to Sunday. Nothing here reads an
+account's rows into Python: the totals, the pending sum and the weekly figures
+are grouped sums in the database, the weekly list is cut to the last 52 weeks
+(104 for the CSV) in SQL, and the totals that available is made of always
+cover the whole history.
 """
 import csv
 from datetime import timedelta
 import io
 import sqlalchemy as sa
+import sqlalchemy.orm as so
 from app import db
 from app.models import LedgerEntry, Payment
 from app.moderation import utcnow
@@ -37,7 +42,9 @@ PENDING_DAYS = 7
 PAYOUT_HOUR = 6
 RECENT_PAYMENTS = 20
 WEEKS_SHOWN = 52
+CSV_WEEKS = 104
 EARNED_TYPES = (ledger.EARNING, ledger.FEE)
+ROW_TYPES = EARNED_TYPES + (ledger.REFUND, ledger.PAYOUT)
 CSV_COLUMNS = ('week', 'week_start', 'earned_cents', 'refunded_cents',
                'paid_out_cents')
 
@@ -68,60 +75,103 @@ def next_payout_at(now):
     return due if now < due else due + timedelta(days=7)
 
 
-def account_rows(account):
-    """(created_at, type, amount_cents, provider_ref, group_key) of every
-    row of `account` that counts toward earnings or payouts, oldest first."""
-    return db.session.execute(
-        sa.select(LedgerEntry.created_at, LedgerEntry.type,
-                  LedgerEntry.amount_cents, LedgerEntry.provider_ref,
-                  LedgerEntry.group_key)
-        .where(LedgerEntry.account == account,
-               LedgerEntry.type.in_(
-                   EARNED_TYPES + (ledger.REFUND, ledger.PAYOUT)))
-        .order_by(LedgerEntry.id)).all()
-
-
 def empty_week():
     return {'earned_cents': 0, 'refunded_cents': 0, 'paid_out_cents': 0}
 
 
-def summary(creator_id, now=None):
+def week_column():
+    """SQL for the Monday (a date) of the ISO week a ledger row was written
+    in, so the database groups by week. The constants are literal columns, not
+    bound values, so the select list and the GROUP BY are the same text for a
+    driver that binds on the server."""
+    created = LedgerEntry.created_at
+    if db.session.get_bind().dialect.name == 'postgresql':
+        return sa.cast(
+            sa.func.date_trunc(sa.literal_column("'week'"), created), sa.Date)
+    return sa.func.date(created, sa.literal_column("'-6 days'"),
+                        sa.literal_column("'weekday 1'"), type_=sa.Date)
+
+
+def type_totals(account):
+    """The sum of every earnings-related row of `account` for all time, by row
+    type: one grouped query, never the rows."""
+    return {kind: int(total) for kind, total in db.session.execute(
+        sa.select(LedgerEntry.type, sa.func.sum(LedgerEntry.amount_cents))
+        .where(LedgerEntry.account == account,
+               LedgerEntry.type.in_(ROW_TYPES))
+        .group_by(LedgerEntry.type)).all()}
+
+
+def pending_cents(account, cutoff):
+    """The net earnings credited after `cutoff` and still held: the `earning`
+    and `fee` rows of the groups whose `earning` row is newer than that, and
+    the `refund` rows of those same charges (they share the charge's
+    provider_ref). One aggregate over the account's rows, in the database."""
+    recent = so.aliased(LedgerEntry)
+    fresh = (recent.account == account, recent.type == ledger.EARNING,
+             recent.created_at > cutoff)
+    groups = sa.select(recent.group_key).where(*fresh)
+    refs = sa.select(recent.provider_ref).where(
+        *fresh, recent.provider_ref.is_not(None))
+    total = db.session.scalar(
+        sa.select(sa.func.coalesce(sa.func.sum(LedgerEntry.amount_cents), 0))
+        .where(LedgerEntry.account == account,
+               sa.or_(sa.and_(LedgerEntry.type.in_(EARNED_TYPES),
+                              LedgerEntry.group_key.in_(groups)),
+                      sa.and_(LedgerEntry.type == ledger.REFUND,
+                              LedgerEntry.provider_ref.in_(refs)))))
+    return max(0, int(total))
+
+
+def weekly_figures(account, now, weeks):
+    """One dict per ISO week of the last `weeks` weeks (this one included) that
+    has a row, newest first: the week's label and Monday, what was earned
+    (net of the fee, before refunds), what was refunded and what was paid out.
+    The rows are summed by week and type in the database and the older weeks
+    are cut off in SQL, so the work does not grow with the account's
+    history."""
+    if weeks <= 0:
+        return []
+    since = week_start(now) - timedelta(weeks=weeks - 1)
+    week = week_column()
+    found = {}
+    for start, kind, total in db.session.execute(
+            sa.select(week, LedgerEntry.type,
+                      sa.func.sum(LedgerEntry.amount_cents))
+            .where(LedgerEntry.account == account,
+                   LedgerEntry.type.in_(ROW_TYPES),
+                   LedgerEntry.created_at >= since)
+            .group_by(week, LedgerEntry.type)).all():
+        figures = found.setdefault(start, empty_week())
+        if kind == ledger.PAYOUT:
+            figures['paid_out_cents'] -= int(total)
+        elif kind == ledger.REFUND:
+            figures['refunded_cents'] -= int(total)
+        else:
+            figures['earned_cents'] += int(total)
+    return [{'week': week_label(start), 'week_start': start, **figures,
+             'net_cents': figures['earned_cents'] - figures['refunded_cents']}
+            for start, figures in sorted(found.items(), reverse=True)]
+
+
+def summary(creator_id, now=None, weeks=WEEKS_SHOWN):
     """The earnings of the creator `creator_id` at `now` (now when None):
     balance, earned, pending, available and paid out in cents, and `weeks`,
-    one dict per ISO week that had a row, newest first, with the week's
-    label, its Monday, what was earned (net of the fee, before refunds), what
-    was refunded and what was paid out.
+    the weekly figures of the last `weeks` ISO weeks (none for 0, which is
+    all a payout needs). The totals cover the whole history whatever `weeks`
+    is: only the weekly list is cut.
 
     `balance_cents` is the ledger account's own balance; it equals the sum of
     all its rows, which also holds the top-ups and campaign money that are
     not earnings."""
     now = now or utcnow()
     account = ledger.user_account(creator_id)
-    cutoff = now - timedelta(days=PENDING_DAYS)
-    rows = account_rows(account)
-    recent = [(ref, group) for created_at, kind, _, ref, group in rows
-              if kind == ledger.EARNING and created_at > cutoff]
-    recent_refs = {ref for ref, _ in recent if ref is not None}
-    recent_groups = {group for _, group in recent}
-    earned = paid_out = pending = 0
-    weeks = {}
-    for created_at, kind, amount, ref, group in rows:
-        week = weeks.setdefault(week_start(created_at), empty_week())
-        if kind == ledger.PAYOUT:
-            paid_out -= amount
-            week['paid_out_cents'] -= amount
-            continue
-        earned += amount
-        if kind == ledger.REFUND:
-            week['refunded_cents'] -= amount
-            if ref in recent_refs:
-                pending += amount
-        else:
-            week['earned_cents'] += amount
-            if group in recent_groups:
-                pending += amount
+    totals = type_totals(account)
+    earned = sum(totals.get(kind, 0)
+                 for kind in EARNED_TYPES + (ledger.REFUND,))
+    paid_out = -totals.get(ledger.PAYOUT, 0)
+    pending = pending_cents(account, now - timedelta(days=PENDING_DAYS))
     balance = ledger.balance(account)
-    pending = max(0, pending)
     available = max(0, min(balance, earned - paid_out) - pending)
     return {
         'balance_cents': balance,
@@ -129,11 +179,7 @@ def summary(creator_id, now=None):
         'pending_cents': pending,
         'available_cents': available,
         'paid_out_cents': paid_out,
-        'weeks': [
-            {'week': week_label(start), 'week_start': start.date(),
-             **week, 'net_cents': week['earned_cents']
-             - week['refunded_cents']}
-            for start, week in sorted(weeks.items(), reverse=True)]}
+        'weeks': weekly_figures(account, now, weeks)}
 
 
 def recent_payments(creator_id, limit=RECENT_PAYMENTS):
@@ -159,11 +205,10 @@ def recent_payments(creator_id, limit=RECENT_PAYMENTS):
 
 def overview(creator_id, now=None):
     """What the Earnings page and GET /api/me/earnings show: the summary with
-    the newest WEEKS_SHOWN weeks, when the next payout is due, the minimum
+    the last WEEKS_SHOWN weeks, when the next payout is due, the minimum
     payout and the recent charges."""
     now = now or utcnow()
-    figures = summary(creator_id, now)
-    figures['weeks'] = figures['weeks'][:WEEKS_SHOWN]
+    figures = summary(creator_id, now, WEEKS_SHOWN)
     figures['min_payout_cents'] = MIN_PAYOUT_CENTS
     figures['next_payout_at'] = next_payout_at(now)
     figures['payments'] = recent_payments(creator_id)
@@ -171,13 +216,13 @@ def overview(creator_id, now=None):
 
 
 def weeks_csv(creator_id, now=None):
-    """The weekly figures of the creator, every week there is a row for, as
-    CSV text with a header: the same numbers as `summary`. The cells are
-    numbers and week labels only, never text a person typed."""
+    """The weekly figures of the creator for the last CSV_WEEKS weeks that
+    have a row, as CSV text with a header: the same numbers as `summary`. The
+    cells are numbers and week labels only, never text a person typed."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator='\n')
     writer.writerow(CSV_COLUMNS)
-    for week in summary(creator_id, now)['weeks']:
+    for week in summary(creator_id, now, CSV_WEEKS)['weeks']:
         writer.writerow([week['week'], week['week_start'].isoformat(),
                          week['earned_cents'], week['refunded_cents'],
                          week['paid_out_cents']])
