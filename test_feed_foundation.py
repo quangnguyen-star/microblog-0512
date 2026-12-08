@@ -110,7 +110,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
                 <a href="{{ url_for('main.user', username=post.author.username) }}" aria-hidden="true" tabindex="-1">
-                    <img src="{{ post.author.avatar(70) }}" alt="" />
+                    <img src="{{ post.author.avatar(70) }}" width="70" height="70" alt="" />
                 </a>
             </td>
             <td>
@@ -1052,6 +1052,14 @@ class NotificationPollTests(WebCase):
             db.session.commit()
             self.assertEqual(alice.latest_notification_timestamp(), 200.25)
         self.assertIn('let since = 200.25;', self.get_html('/index'))
+
+    def test_a_post_reserves_room_for_its_avatar_before_it_loads(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            db.session.add(Post(body='hello there', author=alice))
+            db.session.commit()
+        html = self.get_html('/index')
+        self.assertIn('width="70" height="70" alt=""', html)
 
 
 class PostFormTests(WebCase):
