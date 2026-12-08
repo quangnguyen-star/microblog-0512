@@ -5,6 +5,7 @@ import re
 import unittest
 from unittest import mock
 from flask_babel import lazy_gettext as _l
+from flask import url_for
 from flask_login import AnonymousUserMixin
 import sqlalchemy as sa
 from app import create_app, db
@@ -19,17 +20,20 @@ from app.feed.tags import (
     backfill_tags, followed_tags, follow_tag, get_tag, is_following_tag,
     parse_tags, sync_post_tags, tag_ids_named, tag_name_of, unfollow_tag,
     write_post_tags)
-from app.feed.timelines import explore_query, home_query, tag_posts_query
+from app.feed.timelines import (
+    explore_query, home_query, tag_posts_query, with_authors)
 from app.feed.trending import (
     SHOWN, STORED, block_tag, trending_for, trending_job, unblock_tag)
 from app.models import (
-    Affinity, Article, AuditLog, JobRun, MutedTerm, Post, PostTag, Tag,
+    Affinity, Article, AuditLog, Event, JobRun, MutedTerm, Post, PostTag, Tag,
     TagFollow, TrendingEntry, User, UserMute)
 from config import Config
 
 NOW = datetime(2026, 12, 7, 12, 0, 0)
 # a statement that reads or writes the tag or the post_tag table
 TAG_STATEMENT = re.compile(r'\b(post_)?tag\b')
+# the statement that counts every post a select matches (CountlessPage.total)
+POST_COUNT = re.compile(r'count\(\*\) AS count_1\s+FROM \(SELECT post\.')
 
 
 class TestConfig(Config):
@@ -746,6 +750,201 @@ class HomeQueryTests(FeedCase):
                                companion_post_id=post.id))
         db.session.commit()
         self.assertEqual(self.home(self.alice), [])
+
+    def test_a_post_that_names_an_unpublished_article_is_left_out(self):
+        draft = Article(author_id=self.alice.id, title='Draft', slug='draft',
+                        status='draft')
+        live = Article(author_id=self.alice.id, title='Live', slug='live',
+                       status='published')
+        db.session.add_all([draft, live])
+        db.session.commit()
+        self.add_post(self.alice, 'Draft', hours_old=2, article_id=draft.id)
+        shown = self.add_post(self.alice, 'Live', hours_old=1,
+                              article_id=live.id)
+        plain = self.add_post(self.alice, 'Plain')
+        self.assertEqual(self.home(self.alice), [plain.id, shown.id])
+
+    def test_a_page_loads_the_authors_of_its_posts_in_one_query(self):
+        self.alice.follow(self.bob)
+        self.alice.follow(self.carol)
+        db.session.commit()
+        self.add_post(self.alice, 'mine', hours_old=3)
+        self.add_post(self.bob, 'bobs', hours_old=2)
+        self.add_post(self.carol, 'carols', hours_old=1)
+        alice_id = self.alice.id
+        db.session.expunge_all()
+        viewer = db.session.get(User, alice_id)
+        seen = []
+
+        def record(connection, cursor, statement, parameters, context,
+                   executemany):
+            if re.search(r'\bFROM "?user"?(\s|$)', statement):
+                seen.append(statement)
+
+        sa.event.listen(db.engine, 'before_cursor_execute', record)
+        try:
+            posts = db.session.scalars(
+                with_authors(home_query(viewer))).all()
+            names = [post.author.username for post in posts]
+        finally:
+            sa.event.remove(db.engine, 'before_cursor_execute', record)
+        self.assertEqual(names, ['carol', 'bob', 'alice'])
+        self.assertEqual(len(seen), 1, seen)
+
+
+class HomePagingTests(unittest.TestCase):
+    """GET /index reads a page of the home timeline without counting the
+    posts behind it, and counts them only to send a page past the end to the
+    last one."""
+
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        with self.app.app_context():
+            db.create_all()
+            alice = User(username='alice', email='alice@example.com')
+            alice.set_password('cat')
+            db.session.add(alice)
+            db.session.commit()
+            self.alice_id = alice.id
+        self.writers = 0
+        self.client = self.app.test_client()
+        response = self.client.post(
+            '/auth/login', data={'username': 'alice', 'password': 'cat'})
+        self.assertEqual(response.status_code, 302)
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def make_posts(self, count):
+        """`count` more posts of alice's own, which her home timeline lists."""
+        started = datetime(2026, 1, 1)
+        with self.app.app_context():
+            db.session.add_all([
+                Post(body='post %02d' % n, user_id=self.alice_id,
+                     language='en', timestamp=started + timedelta(minutes=n))
+                for n in range(count)])
+            db.session.commit()
+
+    def follow_writers(self, count):
+        """`count` more users that alice follows, each with one post that
+        names an event of their own."""
+        starts_at = datetime(2026, 12, 20, 18, 0)
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            for _ in range(count):
+                self.writers += 1
+                name = 'writer%02d' % self.writers
+                writer = User(username=name, email=name + '@example.com')
+                event = Event(creator=writer, title='Meetup ' + name,
+                              place='The roof', starts_at=starts_at,
+                              ends_at=starts_at + timedelta(hours=2),
+                              status='published')
+                db.session.add_all([writer, event])
+                db.session.flush()
+                db.session.add(Post(body='post of ' + name, author=writer,
+                                    language='en', event_id=event.id,
+                                    timestamp=datetime(2026, 1, 2)))
+                alice.follow(writer)
+            db.session.commit()
+
+    def url(self, page=None):
+        with self.app.test_request_context():
+            return url_for('main.index', page=page)
+
+    def fetch(self, url, status=200):
+        """The response to a GET of `url` and the SQL it ran."""
+        statements = []
+
+        def record(connection, cursor, statement, *args):
+            statements.append(statement)
+
+        with self.app.app_context():
+            sa.event.listen(db.engine, 'before_cursor_execute', record)
+            try:
+                response = self.client.get(url)
+            finally:
+                sa.event.remove(db.engine, 'before_cursor_execute', record)
+        self.assertEqual(response.status_code, status)
+        return response, statements
+
+    def shown(self, response):
+        """The ids of the posts a page lists, and the target of its Older
+        and Newer links (None for a link that is not there)."""
+        body = response.get_data(as_text=True)
+        return (
+            [int(post_id) for post_id in
+             re.findall(r'<span id="post(\d+)">', body)],
+            {label: self.pager_href(body, label)
+             for label in ('Older posts', 'Newer posts')})
+
+    def pager_href(self, body, label):
+        match = re.search(
+            r'<a class="page-link" href="([^"]*)">\s*'
+            r'(?:<span[^>]*>[^<]*</span>)?\s*%s' % label, body)
+        return match.group(1) if match else None
+
+    def counts_of(self, statements):
+        return len([statement for statement in statements
+                    if POST_COUNT.search(statement)])
+
+    def test_a_page_that_is_exactly_full_has_no_older_link(self):
+        self.make_posts(25)
+        response, statements = self.fetch(self.url())
+        ids, links = self.shown(response)
+        self.assertEqual(len(ids), 25)
+        self.assertEqual(links, {'Older posts': None, 'Newer posts': None})
+        self.assertEqual(self.counts_of(statements), 0)
+
+    def test_one_post_more_than_a_page_goes_on_a_second_page(self):
+        self.make_posts(26)
+        first, statements = self.fetch(self.url())
+        first_ids, links = self.shown(first)
+        self.assertEqual(len(first_ids), 25)
+        self.assertEqual(links, {'Older posts': self.url(2),
+                                 'Newer posts': None})
+        self.assertEqual(self.counts_of(statements), 0)
+        second, statements = self.fetch(self.url(2))
+        second_ids, links = self.shown(second)
+        self.assertEqual(len(second_ids), 1)
+        self.assertTrue(set(first_ids).isdisjoint(second_ids))
+        self.assertEqual(links, {'Older posts': None,
+                                 'Newer posts': self.url(1)})
+        self.assertEqual(self.counts_of(statements), 0)
+
+    def test_an_empty_feed_is_one_page_with_no_links(self):
+        response, statements = self.fetch(self.url())
+        ids, links = self.shown(response)
+        self.assertEqual(ids, [])
+        self.assertEqual(links, {'Older posts': None, 'Newer posts': None})
+        self.assertEqual(self.counts_of(statements), 0)
+
+    def test_a_page_past_the_end_redirects_to_the_last_page(self):
+        # (posts added first, page asked for, last page): an empty feed, a
+        # feed of exactly one full page, one post more, and a far page
+        for added, past, last in ((0, 2, 1), (25, 2, 1), (1, 3, 2),
+                                  (0, 999, 2)):
+            with self.subTest(posts_added=added, page=past):
+                self.make_posts(added)
+                response, statements = self.fetch(self.url(past), 302)
+                self.assertEqual(response.headers['Location'],
+                                 self.url(last))
+                self.assertEqual(self.counts_of(statements), 1)
+
+    def test_queries_do_not_grow_with_the_authors_and_events_on_the_page(self):
+        # nine posts or fewer, so the page has no room for a promoted item
+        # and the same statements run whatever the hour
+        self.make_posts(1)
+        self.follow_writers(1)
+        url = self.url()
+        self.fetch(url)
+        _, with_one_writer = self.fetch(url)
+        self.follow_writers(7)
+        self.fetch(url)
+        response, with_many_writers = self.fetch(url)
+        self.assertEqual(len(self.shown(response)[0]), 9)
+        self.assertEqual(len(with_many_writers), len(with_one_writer))
 
 
 class TagPostsQueryTests(FeedCase):

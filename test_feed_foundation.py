@@ -3,11 +3,13 @@ from datetime import datetime
 import importlib
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import urlsplit
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from flask_babel import lazy_gettext as _l
@@ -662,6 +664,30 @@ class FeedFilterTests(ModelCase):
         self.assertEqual(self.listed(self.alice, mutes=False),
                          [tagged.id, untagged.id, elsewhere.id])
 
+    def filter_sql(self, viewer, **kwargs):
+        return str(sa.select(Post.id).where(*feed_filter(viewer, **kwargs)))
+
+    def test_a_viewer_with_no_muted_terms_gets_no_word_or_tag_subquery(self):
+        sql = self.filter_sql(self.alice)
+        self.assertNotIn('muted_term', sql)
+        self.assertIn('user_mute', sql)
+
+    def test_only_the_kind_of_term_the_viewer_muted_is_filtered(self):
+        self.mute(self.alice, 'word', 'python')
+        word_only = self.filter_sql(self.alice)
+        self.assertIn('muted_term', word_only)
+        self.assertNotIn('post_tag', word_only)
+        self.mute(self.bob, 'tag', 'cats')
+        tag_only = self.filter_sql(self.bob)
+        self.assertIn('post_tag', tag_only)
+        self.assertNotIn('length(', tag_only)
+
+    def test_a_mute_added_later_is_filtered_by_the_next_listing(self):
+        post = self.add_post(self.bob, 'python tips')
+        self.assertEqual(self.listed(self.alice), [post.id])
+        self.mute(self.alice, 'word', 'python')
+        self.assertEqual(self.listed(self.alice), [])
+
     def test_a_muted_user_hides_their_posts(self):
         db.session.add(UserMute(user_id=self.alice.id,
                                 muted_user_id=self.bob.id))
@@ -1066,6 +1092,45 @@ class NotificationPollTests(WebCase):
             db.session.commit()
         html = self.get_html('/index')
         self.assertIn('width="70" height="70" alt=""', html)
+
+    def fallback_script(self):
+        path = os.path.join(ROOT, 'app', 'static', 'image_fallback.js')
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+
+    def test_an_avatar_still_loading_gets_the_fallback_at_a_deadline(self):
+        script = self.fallback_script()
+        self.assertIn('const AVATAR_DEADLINE_MS = 5000;', script)
+        self.assertIn(
+            "isAvatar(image) && image.loading !== 'lazy' && !image.complete",
+            script)
+
+    def test_the_deadline_does_not_reach_images_that_are_not_avatars(self):
+        script = self.fallback_script()
+        deadline = script[script.index('const AVATAR_DEADLINE_MS'):]
+        self.assertEqual(deadline.count('swap(image)'), 1)
+        self.assertNotIn("if (image.loading !== 'lazy' && !image.complete)",
+                         script)
+
+    def test_the_script_recognises_the_address_the_model_gives_an_avatar(self):
+        script = self.fallback_script()
+        with self.app.app_context():
+            address = urlsplit(db.session.get(User, self.alice_id).avatar(70))
+        self.assertIn("const AVATAR_HOST = 'gravatar.com';", script)
+        self.assertIn("const AVATAR_PATH = '/avatar/';", script)
+        self.assertTrue(address.hostname.endswith('gravatar.com'))
+        self.assertTrue(address.path.startswith('/avatar/'))
+
+    def test_a_post_image_stays_lazy_so_the_deadline_never_meets_it(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            db.session.add(Post(body='hello there', author=alice,
+                                gif_url='https://media.example.com/a.gif'))
+            db.session.commit()
+        html = self.get_html('/index')
+        gif = re.search(r'<img[^>]*data-testid="post-gif-[^>]*>', html)
+        self.assertIsNotNone(gif)
+        self.assertIn('loading="lazy"', gif.group(0))
 
 
 class PostFormTests(WebCase):

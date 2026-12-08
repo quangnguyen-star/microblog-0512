@@ -1,5 +1,6 @@
 """The one place that decides which posts a viewer's listings may show."""
 import sqlalchemy as sa
+from app import db
 from app.models import (
     Article, MutedTerm, Post, PostTag, Tag, UserBlock, UserMute)
 
@@ -11,14 +12,29 @@ def viewer_id_of(viewer):
     return viewer.id
 
 
-def is_unpublished_companion():
-    """The post an article was announced with, while the article is not
-    published: the article page is the only place it may show. Either link
-    says so: the post names the article, or the article names the post."""
-    return sa.exists().where(
-        Article.status != 'published',
-        sa.or_(Article.id == Post.article_id,
-               Article.companion_post_id == Post.id))
+def not_unpublished_companion():
+    """The conditions that leave out the post an article was announced with,
+    while the article is not published: the article page is the only place it
+    may show. Either link says so: the post names the article, or the article
+    names the post. Each link is a NOT EXISTS of its own, not one with an OR
+    between the two, so that the database can anti-join the unpublished
+    articles once instead of searching them again for every post it counts."""
+    unpublished = Article.status != 'published'
+    return [
+        ~sa.exists().where(unpublished, Article.id == Post.article_id),
+        ~sa.exists().where(unpublished, Article.companion_post_id == Post.id),
+    ]
+
+
+def muted_kinds(viewer_id):
+    """The kinds of term ('word', 'tag') the user `viewer_id` has muted, in one
+    lookup on the user's own rows. A listing needs the word and tag filters
+    only for a kind the viewer holds: each runs as a subquery for every post
+    the listing scans, the count of a page included, and with no term of its
+    kind it can only say no."""
+    return set(db.session.scalars(
+        sa.select(MutedTerm.kind).where(MutedTerm.user_id == viewer_id)
+        .distinct()))
 
 
 def has_muted_word(viewer_id):
@@ -64,18 +80,20 @@ def feed_filter(viewer, *, strict=True, mutes=True, blocks=False):
     """
     conditions = [
         Post.hidden == False if strict else Post.visible_to(viewer),
-        ~is_unpublished_companion(),
+        *not_unpublished_companion(),
     ]
     viewer_id = viewer_id_of(viewer)
     if viewer_id is None:
         return conditions
     if mutes:
-        conditions += [
-            ~has_muted_word(viewer_id),
-            ~has_muted_tag(viewer_id),
+        held = muted_kinds(viewer_id)
+        if 'word' in held:
+            conditions.append(~has_muted_word(viewer_id))
+        if 'tag' in held:
+            conditions.append(~has_muted_tag(viewer_id))
+        conditions.append(
             Post.user_id.not_in(sa.select(UserMute.muted_user_id).where(
-                UserMute.user_id == viewer_id)),
-        ]
+                UserMute.user_id == viewer_id)))
     if blocks:
         conditions += [
             Post.user_id.not_in(sa.select(UserBlock.blocked_id).where(
