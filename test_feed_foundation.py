@@ -1039,7 +1039,7 @@ class NotificationPollTests(WebCase):
             self.assertEqual(alice.latest_notification_timestamp(), 0)
         html = self.get_html('/index')
         self.assertIn('let since = 0;', html)
-        self.assertIn('const POLL_MS = 10000;', html)
+        self.assertIn('const POLL_MS = 30000;', html)
         self.assertNotIn('setInterval(async', html)
 
     def test_the_page_starts_polling_after_its_newest_notification(self):
