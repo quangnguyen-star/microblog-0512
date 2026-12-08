@@ -245,6 +245,19 @@ class UserModelCase(unittest.TestCase):
             }
         })
 
+    def test_latest_notification_time(self):
+        u = User(username='john', email='john@example.com')
+        db.session.add(u)
+        db.session.commit()
+        self.assertEqual(u.latest_notification_time(), 0.0)
+        u.add_notification('unread_message_count', 2)
+        db.session.commit()
+        first = u.latest_notification_time()
+        self.assertGreater(first, 0.0)
+        u.add_notification('unread_message_count', 3)
+        db.session.commit()
+        self.assertGreaterEqual(u.latest_notification_time(), first)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

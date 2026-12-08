@@ -395,6 +395,14 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         )
         return db.session.scalar(query)
 
+    def latest_notification_time(self):
+        """When this user's newest notification was stored, 0 when they have
+        none. A page shows the message count and the task progress itself, so
+        its poll asks only for the notifications newer than this."""
+        query = sa.select(sa.func.max(Notification.timestamp)).where(
+            Notification.user_id == self.id)
+        return db.session.scalar(query) or 0.0
+
     def add_notification(self, name, data):
         db.session.execute(self.notifications.delete().where(
             Notification.name == name))
