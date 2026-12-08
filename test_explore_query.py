@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 """What GET /explore lists, pinned on one small dataset that has mutes, hidden
 posts, subscriber-only posts and the companions of articles that are not
-published: the posts, their order, the page counts and the redirect past the
-last page. A change to how the explore query is written, as feed_filter splits
-a condition or a join is added, has to leave all of it as it is."""
+published: the posts, their order, the paging and the redirect past the last
+page. A change to how the explore query is written, as feed_filter drops a
+subquery or splits a condition, or to how the route pages it, has to leave all
+of it as it is."""
 from datetime import datetime, timedelta
 import re
 import unittest
@@ -12,6 +13,7 @@ from app.feed.mutes import add_mute, mute_user
 from app.feed.timelines import explore_query
 from app.models import Article, Post, Subscription, Tier, User
 from app.moderation import utcnow
+from app.pagination import CountlessPage
 from config import Config
 
 NOW = datetime(2026, 12, 7, 12, 0, 0)
@@ -166,30 +168,29 @@ class ExploreQueryPinTests(ExploreCase):
                     self.labels(post.id for post in posts), expected,
                     username)
 
-    def test_a_page_and_its_count_are_the_same_for_a_viewer_with_mutes(self):
-        expected = LISTED['bob']
+    def test_the_page_the_route_reads_is_the_page_db_paginate_would_give(self):
         with self.app.app_context(), self.app.test_request_context():
-            query = explore_query(self.viewer('bob'))
-            first = db.paginate(query, page=1, per_page=PER_PAGE,
-                                error_out=False)
-            second = db.paginate(query, page=2, per_page=PER_PAGE,
-                                 error_out=False)
-            past = db.paginate(query, page=3, per_page=PER_PAGE,
-                               error_out=False)
-            self.assertEqual(first.total, len(expected))
-            self.assertEqual(first.pages, 2)
-            self.assertEqual(
-                self.labels(post.id for post in first.items),
-                expected[:PER_PAGE])
-            self.assertEqual(
-                self.labels(post.id for post in second.items),
-                expected[PER_PAGE:])
-            self.assertTrue(first.has_next)
-            self.assertFalse(first.has_prev)
-            self.assertFalse(second.has_next)
-            self.assertTrue(second.has_prev)
-            self.assertEqual(past.items, [])
-            self.assertEqual(past.total, len(expected))
+            for username, expected in LISTED.items():
+                query = explore_query(self.viewer(username))
+                for page in (1, 2, 3, 4):
+                    counted = db.paginate(query, page=page,
+                                          per_page=PER_PAGE, error_out=False)
+                    seen = CountlessPage(query, page, PER_PAGE)
+                    with self.subTest(viewer=username, page=page):
+                        self.assertEqual(
+                            self.labels(post.id for post in seen.items),
+                            expected[(page - 1) * PER_PAGE:page * PER_PAGE])
+                        self.assertEqual(
+                            [post.id for post in seen.items],
+                            [post.id for post in counted.items])
+                        self.assertEqual(seen.has_next, counted.has_next)
+                        self.assertEqual(seen.has_prev, counted.has_prev)
+                        self.assertEqual(seen.next_num, counted.next_num)
+                        self.assertEqual(seen.prev_num, counted.prev_num)
+                        self.assertEqual(seen.total, counted.total)
+                        self.assertEqual(seen.total, len(expected))
+                        self.assertEqual(seen.past_the_end,
+                                         page > max(counted.pages, 1))
 
 
 class ExplorePageTests(ExploreCase):
