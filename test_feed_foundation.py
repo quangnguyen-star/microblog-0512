@@ -1040,6 +1040,8 @@ class NotificationPollTests(WebCase):
         html = self.get_html('/index')
         self.assertIn('let since = 0;', html)
         self.assertIn('const POLL_MS = 10000;', html)
+        self.assertIn('const FIRST_POLL_MS = 20000;', html)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
         self.assertNotIn('setInterval(async', html)
 
     def test_the_page_starts_polling_after_its_newest_notification(self):

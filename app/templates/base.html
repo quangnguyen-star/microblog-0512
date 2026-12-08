@@ -292,6 +292,10 @@
       {% if current_user.is_authenticated %}
       function initialize_notifications() {
         const POLL_MS = 10000;
+        // The page is rendered from the current state, so the first check
+        // waits until the page has settled instead of running in its first
+        // seconds.
+        const FIRST_POLL_MS = 20000;
         let since = {{ notification_cursor|tojson }};
         async function poll() {
           try {
@@ -319,7 +323,7 @@
             setTimeout(poll, POLL_MS);
           }
         }
-        setTimeout(poll, POLL_MS);
+        setTimeout(poll, FIRST_POLL_MS);
       }
       document.addEventListener('DOMContentLoaded', initialize_notifications);
       {% endif %}
