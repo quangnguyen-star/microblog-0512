@@ -125,7 +125,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
                 {% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ post.body }}</span>
                 {% if post.gif_url %}
                 <div class="mt-2">
-                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
+                    <img src="{{ post.gif_url }}" alt="GIF" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}
@@ -1040,6 +1040,8 @@ class NotificationPollTests(WebCase):
         html = self.get_html('/index')
         self.assertIn('let since = 0;', html)
         self.assertIn('const POLL_MS = 10000;', html)
+        self.assertIn('const FIRST_POLL_MS = 20000;', html)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
         self.assertNotIn('setInterval(async', html)
 
     def test_the_page_starts_polling_after_its_newest_notification(self):
