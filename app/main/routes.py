@@ -5,18 +5,19 @@ from flask import render_template, flash, redirect, url_for, request, g, \
 from flask_login import current_user, login_required
 from flask_babel import _, get_locale
 import sqlalchemy as sa
+import sqlalchemy.orm as so
 from langdetect import detect, LangDetectException
 from app import db
 from app.analytics import hooks as analytics_hooks
 from app.countries import country_name, flag_emoji, get_countries
 from app.feed.listing import listed_for
-from app.feed.timelines import explore_query, home_query
+from app.feed.timelines import explore_query, home_query, with_authors
 from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
     SearchForm
 from app.messaging.blocks import is_blocking
 from app.models import User, Post, Notification
 from app.moderation.author import MODERATED_STATUSES, moderation_views
-from app.pagination import requested_page, last_page_redirect
+from app.pagination import CountlessPage, requested_page, last_page_redirect
 from app.translate import translate
 from app.main import bp
 
@@ -122,10 +123,12 @@ def create_post_from_form(form):
 
 
 def home_posts_page(page):
-    """One page of the posts the home feed shows the current user."""
-    return db.paginate(
-        home_query(current_user), page=page,
-        per_page=current_app.config['POSTS_PER_PAGE'], error_out=False)
+    """One page of the posts the home feed shows the current user, with their
+    authors loaded in one query. The feed is not counted for it (see
+    CountlessPage)."""
+    return CountlessPage(
+        with_authors(home_query(current_user)), page,
+        current_app.config['POSTS_PER_PAGE'])
 
 
 @bp.route('/', methods=['GET', 'POST'])
@@ -143,7 +146,8 @@ def index():
         return redirect(url_for('main.index'))
     page = requested_page()
     posts = home_posts_page(page)
-    out_of_range = last_page_redirect('main.index', page, posts.total)
+    out_of_range = posts.past_the_end and last_page_redirect(
+        'main.index', page, posts.total)
     if out_of_range:
         return out_of_range
     next_url = url_for('main.index', page=posts.next_num) \
@@ -161,10 +165,15 @@ def index():
 @login_required
 def explore():
     page = requested_page()
-    posts = db.paginate(explore_query(current_user), page=page,
-                        per_page=current_app.config['POSTS_PER_PAGE'],
-                        error_out=False)
-    out_of_range = last_page_redirect('main.explore', page, posts.total)
+    # The explore timeline is every post the site has, so it is paged without
+    # counting them all, and each page loads its authors and events in one
+    # query apiece rather than one per post.
+    posts = CountlessPage(
+        explore_query(current_user).options(
+            so.selectinload(Post.author), so.selectinload(Post.event)),
+        page, current_app.config['POSTS_PER_PAGE'])
+    out_of_range = posts.past_the_end and last_page_redirect(
+        'main.explore', page, posts.total)
     if out_of_range:
         return out_of_range
     next_url = url_for('main.explore', page=posts.next_num) \

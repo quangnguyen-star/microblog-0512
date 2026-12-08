@@ -59,12 +59,27 @@ passwords (seed_events prints them as ready Basic authorization values), are pri
 
 The QA runner gives the whole call 60 seconds and runs up to four calls at once on one database, so a call
 does as little as it can: the schema is migrated only when it is not current (and under a lock then), the
-generated personas get a cheap password hash, and the app's For-you job is never run (the seed rebuilds
-the lists of its own viewers instead). The af_* and ce_* parts must not leave a value out: when one fails,
-its traceback goes to stderr, the last line of stderr names the part, and the call exits 1 with nothing on
-stdout. Stdout is otherwise the JSON object and nothing else; everything else goes to stderr, with a
-`[part] n values in s seconds` line for each part.
+generated personas get a cheap password hash, the app's For-you job is never run (the seed rebuilds
+the lists of its own viewers instead), a commit does not wait for the database to flush its log to disk
+(see commit_without_waiting_for_disk), and the locks that make calls take turns on the rows of one run
+hold back only the calls of that run, because the shards of an epic's QA run (`<run>-p1`, `<run>-p2`, ...)
+make rows of their own and must not queue behind each other (see run_lock; the one lock that guards a
+day shared by every run, the AI calibration day, stays database wide). The parts are made by up to four
+worker processes at the same time, each part by one of them (see PART_NAMES and WORKER_GROUPS; the
+environment variable QA_SEED_WORKERS=1 makes them one after the other in this process, as they were
+made before), and a call that has not finished after SEED_BUDGET_SECONDS stops its workers and names the
+parts that were still running, which the runner cannot do when it stops the call itself. The af_* and ce_*
+parts must not leave a value out: when one fails, its traceback goes to stderr, the last line of stderr
+names the part, and the call exits 1 with nothing on stdout. Stdout is otherwise the JSON object and
+nothing else; everything else goes to stderr, with a `[part] n values in s seconds, n statements` line for
+each part.
 """
+import time
+
+# The runner's 60 seconds run from the start of this process, and importing the app is a good part of them: the
+# budget of SEED_BUDGET_SECONDS counts from here, before any of that.
+PROCESS_STARTED = time.monotonic()
+
 import base64
 import contextlib
 import csv
@@ -74,10 +89,13 @@ import json
 import os
 import re
 import secrets
+import select
+import signal
 import sys
 import tempfile
-import time
 import traceback
+import warnings
+import zlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -330,6 +348,19 @@ def ensure_login_user(email):
     return user
 
 
+def put_login_username_back(user):
+    """Give the QA login user the username ensure_login_user made it with, its email, when it holds another.
+
+    The edit-profile scenarios change the capitalisation of that username and restore it, so a user seeded
+    again can hold a different one. The `rows` part puts it back, and the `events` part names the user by it
+    to make it a co-host: make_parts_in_workers puts it back before any worker starts, so that no part reads
+    the username while another one rewrites it.
+    """
+    username = fit_username(user.email, user.email)
+    if user.username != username:
+        user.username = username
+
+
 def ensure_test_user():
     """The documented seed test user, with a password that works. seed.py makes it when missing."""
     username = os.environ.get('SEED_USERNAME') or 'testuser'
@@ -495,7 +526,7 @@ def seed_first_use(run_id, run, nonce, login_user):
     spanish_post = Post(body=tagged_body(tag, 'esta es una publicacion de prueba', nonce),
                         author=login_user, language='es',
                         timestamp=now - timedelta(minutes=2))
-    login_user.username = login_user.email
+    put_login_username_back(login_user)
     db.session.add_all([pager, empty, taken, resetter, signed_in_resetter, *page_posts,
                         spanish_post])
     db.session.flush()
@@ -597,7 +628,7 @@ def seed_message_pager(run_id, run, login_user):
     per_page = current_app.config['POSTS_PER_PAGE']
     base = utcnow() - timedelta(minutes=MESSAGE_PAGER_MINUTES_AGO)
     oldest = None
-    with run_lock(MESSAGE_LOCK_KEY):
+    with run_lock(MESSAGE_LOCK_KEY, run_id):
         for number in range(per_page + 1):
             peer = ensure_peer(f'page{number}', run)
             follow_each_other(login_user, peer)
@@ -911,21 +942,31 @@ def moderation_services():
 
 
 @contextlib.contextmanager
-def run_lock(key=MODERATION_LOCK_KEY):
-    """Make parallel seed calls of one QA run take turns on the rows only one scenario reads.
+def run_lock(key=MODERATION_LOCK_KEY, run_id=None):
+    """Make parallel seed calls take turns on the rows only one scenario reads.
 
     A Postgres advisory lock, held on a connection of its own for as long as the block runs: the
     services commit, so a lock tied to the seed's own transaction would not last. SQLite needs none.
+
+    With a `run_id` the lock is the pair (key, hash of the run id): it holds back only the other calls
+    of that run. The parallel shards of an epic's QA run have run ids of their own and make every row
+    of such a block for themselves, so they must not queue behind each other: the runner gives the whole
+    call 60 seconds. Without a `run_id` the lock is database wide, for the rows every call shares.
     """
     if db.engine.dialect.name != 'postgresql':
         yield
         return
+    if run_id is None:
+        lock, unlock, values = 'pg_advisory_lock(:key)', 'pg_advisory_unlock(:key)', {'key': key}
+    else:
+        lock, unlock = 'pg_advisory_lock(:key, :run)', 'pg_advisory_unlock(:key, :run)'
+        values = {'key': key, 'run': zlib.crc32(run_id.encode()) - 2 ** 31}
     with db.engine.connect() as connection:
-        connection.execute(sa.text('SELECT pg_advisory_lock(:key)'), {'key': key})
+        connection.execute(sa.text(f'SELECT {lock}'), values)
         try:
             yield
         finally:
-            connection.execute(sa.text('SELECT pg_advisory_unlock(:key)'), {'key': key})
+            connection.execute(sa.text(f'SELECT {unlock}'), values)
             connection.commit()
 
 
@@ -1315,7 +1356,7 @@ def build_moderation(svc, run_id, login_email):
                 'mo_au_report_action': actions(reporter)[0]}
 
     out = {}
-    with run_lock():
+    with run_lock(run_id=run_id):
         out.update(run_part('the shared personas', shared_personas))
     for name, part in (('the report scenario', w1_reporter), ('the user list', w3_roles),
                        ('the queue', queue_rows), ('the API decisions', decision_rows),
@@ -2127,7 +2168,7 @@ def seed_direct_messages(run_id, login_email):
         log('the app has no direct messages: no direct message rows')
         return {}
     try:
-        with run_lock(DIRECT_MESSAGE_LOCK_KEY):
+        with run_lock(DIRECT_MESSAGE_LOCK_KEY, run_id):
             out = DirectMessageSeed(svc, run_id, login_email).make_all()
     except (Exception, SystemExit) as error:
         db.session.rollback()
@@ -2831,8 +2872,19 @@ def run_job_until(job, ready, seconds=AF_JOB_WAIT_SECONDS):
         time.sleep(0.25)
 
 
-def seed_ai_feed(run_id, login_email):
-    """The af_* values of build_ai_feed, or {} when the app has none of the AI feed and creators schema.
+# The parts of build_ai_feed in the order they were always made, and the two halves of them that the seed
+# makes at the same time.
+AI_FEED_HALVES = (
+    ('the tags', 'trending', 'the tag summary', 'the For-you feed', 'the digest'),
+    ('the articles', 'the content plan', 'the agents', 'translation, warnings and edits',
+     'the practice rooms'),
+)
+AI_FEED_PARTS = tuple(name for half in AI_FEED_HALVES for name in half)
+
+
+def seed_ai_feed(run_id, login_email, only=None):
+    """The af_* values of build_ai_feed (of its `only` parts), or {} when the app has none of the AI feed and
+    creators schema.
 
     A part of it that fails stops the seed (SeedFailed, see build_ai_feed): a seed that leaves af_* values
     out only fails the scenarios that read them one by one, on an unknown secret and not on the cause.
@@ -2840,10 +2892,10 @@ def seed_ai_feed(run_id, login_email):
     if not hasattr(User, 'is_bot'):
         log('the app has no creator agents: no AI feed rows')
         return {}
-    return build_ai_feed(run_id, login_email)
+    return build_ai_feed(run_id, login_email, only)
 
 
-def build_ai_feed(run_id, login_email):
+def build_ai_feed(run_id, login_email, only=None):
     """Add the rows the hashtag, For-you, digest, article, agent, translation and practice scenarios start from.
 
     A service of the app makes a row wherever it has one (users' mutes and likes, articles and their
@@ -2858,6 +2910,8 @@ def build_ai_feed(run_id, login_email):
     rows carry the nonce too. Personas that call the JSON API (aXXX) have a generated password, printed.
     The values the model would write (a tag summary, a translation, a report) are written here the way
     the app stores them, because QA cannot depend on a model's answer.
+    `only` is the names of the parts to make, all of them without it. The parts share nothing but the three
+    authors, which each call makes for itself, so AI_FEED_HALVES are made by two calls at the same time.
     """
     tag = qa_tag(run_id)
     run = slug(run_id)
@@ -3350,13 +3404,12 @@ def build_ai_feed(run_id, login_email):
     # The three authors every part writes posts with: made first, so one failed part never takes them along.
     authors.extend(make_user(f'tg{number}') for number in range(3))
     db.session.commit()
-    for name, build in (('the tags', tags_part), ('trending', trending_part),
-                        ('the tag summary', summary_part), ('the For-you feed', for_you_part),
-                        ('the digest', digest_part), ('the articles', articles_part),
-                        ('the content plan', plan_part), ('the agents', agents_part),
-                        ('translation, warnings and edits', post_ext_part),
-                        ('the practice rooms', practice_part)):
-        part(name, build)
+    builds = {'the tags': tags_part, 'trending': trending_part, 'the tag summary': summary_part,
+              'the For-you feed': for_you_part, 'the digest': digest_part, 'the articles': articles_part,
+              'the content plan': plan_part, 'the agents': agents_part,
+              'translation, warnings and edits': post_ext_part, 'the practice rooms': practice_part}
+    for name in only or AI_FEED_PARTS:
+        part(name, builds[name])
     log(f'seeded {len(out)} AI feed values for {tag}')
     return out
 
@@ -3395,45 +3448,258 @@ def ensure_schema():
         upgrade()
 
 
-def make_ids(run_id, login_email, began):
-    """Every part of the seed in order: their values as one dict, each part timed on stderr.
+def commit_without_waiting_for_disk():
+    """Make this process's Postgres sessions return from a COMMIT before its WAL is flushed to disk.
+
+    A call commits thousands of times, one for each row or service call, and four calls share the disk.
+    The QA database is dropped after the run, so what a crash of the database server could lose does
+    not matter. SQLite has no such setting.
+    """
+    if db.engine.dialect.name != 'postgresql':
+        return
+
+    def set_session(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute('SET synchronous_commit TO off')
+        cursor.close()
+        dbapi_connection.commit()
+
+    sa.event.listen(db.engine, 'connect', set_session)
+
+
+DB_USE = {'statements': 0, 'seconds': 0.0}
+
+
+def count_statements():
+    """Count the statements this process sends and the time it waits for them, for the line each part logs.
+
+    The parts are slow for one of two reasons, the statements they send or the time each one takes, and
+    the QA report keeps nothing of stderr when a call is stopped: these two numbers tell them apart.
+    """
+    def before(connection, _cursor, _statement, _parameters, _context, _executemany):
+        connection.info['qa_seed_started'] = time.monotonic()
+
+    def after(connection, _cursor, _statement, _parameters, _context, _executemany):
+        DB_USE['statements'] += 1
+        DB_USE['seconds'] += time.monotonic() - connection.info.pop('qa_seed_started', time.monotonic())
+
+    sa.event.listen(db.engine, 'before_cursor_execute', before)
+    sa.event.listen(db.engine, 'after_cursor_execute', after)
+
+
+# The order the values of the parts are merged in: a key that two parts print is the later one's.
+PART_NAMES = ('rows', 'legacy import', 'moderation', 'AI moderation', 'direct messages', 'events',
+              'AI feed 1', 'AI feed 2', 'creator economy')
+
+# The parts one worker process makes, in the order it makes them. The groups are started in this order, the
+# longest first. Every part but one has a process of its own: the moderation sweep flags every report older
+# than OVERDUE_HOURS in the database, and the reports of the AI moderation part are older, so the sweep must
+# run before they exist. That is the order the parts were always made in, and it is kept here.
+WORKER_GROUPS = (
+    ('moderation', 'AI moderation'),
+    ('AI feed 1',),
+    ('AI feed 2',),
+    ('direct messages',),
+    ('events',),
+    ('creator economy',),
+    ('rows',),
+    ('legacy import',),
+)
+WORKERS_DEFAULT = 4
+# The runner stops a call at 60 seconds and keeps nothing of its stderr then. A call that is not done after
+# this long, counted from PROCESS_STARTED (the start of the process, imports included), says which parts are
+# still running and stops them itself.
+SEED_BUDGET_SECONDS = 52
+
+
+def part_builds(run_id, login_email):
+    """The function that makes each part of the seed, by the name in PART_NAMES."""
+    return {
+        'rows': lambda: seed_rows(run_id, login_email),
+        'legacy import': lambda: seed_legacy_import(run_id),
+        'moderation': lambda: seed_moderation(run_id, login_email),
+        'AI moderation': lambda: seed_ai_moderation(run_id),
+        'direct messages': lambda: seed_direct_messages(run_id, login_email),
+        'events': lambda: seed_events(run_id, login_email),
+        'AI feed 1': lambda: seed_ai_feed(run_id, login_email, AI_FEED_HALVES[0]),
+        'AI feed 2': lambda: seed_ai_feed(run_id, login_email, AI_FEED_HALVES[1]),
+        'creator economy': lambda: seed_creator_economy(run_id),
+    }
+
+
+def make_part(name, build, began):
+    """The values of one part, timed on stderr.
 
     The af_* and ce_* parts raise SeedFailed themselves. The older parts keep their own rule, that a part
     that fails leaves only its own values out (the traceback is on stderr): an exception that gets
     through here is a failure of the seed itself, and is named after the part it came from.
     """
-    parts = (
-        ('rows', lambda: seed_rows(run_id, login_email)),
-        ('legacy import', lambda: seed_legacy_import(run_id)),
-        ('moderation', lambda: seed_moderation(run_id, login_email)),
-        ('AI moderation', lambda: seed_ai_moderation(run_id)),
-        ('direct messages', lambda: seed_direct_messages(run_id, login_email)),
-        ('events', lambda: seed_events(run_id, login_email)),
-        ('AI feed', lambda: seed_ai_feed(run_id, login_email)),
-        ('creator economy', lambda: seed_creator_economy(run_id)),
-    )
+    started = time.monotonic()
+    before = dict(DB_USE)
+    log(f'[{name}] start at {started - began:.1f}s')
+    try:
+        values = build()
+    except SeedFailed:
+        raise
+    except (Exception, SystemExit):
+        db.session.rollback()
+        raise part_failed(name) from None
+    log(f'[{name}] {len(values)} values in {time.monotonic() - started:.1f}s, '
+        f'{DB_USE["statements"] - before["statements"]} statements, '
+        f'{DB_USE["seconds"] - before["seconds"]:.1f}s of it in the database')
+    return values
+
+
+def seed_workers():
+    """How many worker processes make the parts: QA_SEED_WORKERS, else WORKERS_DEFAULT. 1 makes every part in
+    this process, in PART_NAMES order. Only Postgres lets the workers write at once."""
+    if db.engine.dialect.name != 'postgresql':
+        return 1
+    try:
+        return max(1, int(os.environ.get('QA_SEED_WORKERS') or WORKERS_DEFAULT))
+    except ValueError:
+        return WORKERS_DEFAULT
+
+
+def portable(value):
+    """`value` as JSON can carry it from a worker to the call: what seed_ids would make of it."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    return str(value)
+
+
+def worker_outcome(group, builds, began):
+    """What a worker sends back: {'made': {part: {key: value}}}, or {'failed': {'part': ..., 'detail': ...}}."""
+    try:
+        return {'made': {name: {str(key): portable(value)
+                                for key, value in make_part(name, builds[name], began).items()}
+                         for name in group}}
+    except SeedFailed as error:
+        return {'failed': {'part': error.part, 'detail': error.detail}}
+    except BaseException:
+        return {'failed': {'part': group[0], 'detail': traceback.format_exc()}}
+
+
+def start_worker(group, builds, began):
+    """Fork a process that makes the parts of `group` and sends its outcome as JSON on a pipe.
+
+    The call has no database connection open when it forks (make_parts_in_workers closes them), and the
+    worker still drops the pool it inherited before its first query, without closing a socket: those belong to
+    the call, and a connection the call opened must never be reused by a worker forked later.
+    """
+    read_fd, write_fd = os.pipe()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    with warnings.catch_warnings():
+        # create_app() has started the app's scheduler threads, which only wait for their first interval
+        # (60 seconds at the least): python warns about every fork of a process that has threads.
+        warnings.simplefilter('ignore', DeprecationWarning)
+        pid = os.fork()
+    if pid:
+        os.close(write_fd)
+        return SimpleNamespace(group=group, pid=pid, fd=read_fd, output=[])
+    status = 1
+    try:
+        os.close(read_fd)
+        db.engine.dispose(close=False)
+        with os.fdopen(write_fd, 'w') as pipe:
+            json.dump(worker_outcome(group, builds, began), pipe)
+        status = 0
+    except BaseException:
+        sys.stderr.write(traceback.format_exc())
+    finally:
+        sys.stderr.flush()
+        os._exit(status)
+
+
+def stop_worker(worker):
+    """Kill a worker that is still running and wait for it, so that no process outlives the call."""
+    try:
+        os.kill(worker.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        os.close(worker.fd)
+        os.waitpid(worker.pid, 0)
+    except OSError:
+        pass
+
+
+def finish_worker(worker):
+    """The parts a worker made, {part: values}, once its pipe is at its end; SeedFailed when it failed."""
+    os.close(worker.fd)
+    _, status = os.waitpid(worker.pid, 0)
+    try:
+        outcome = json.loads(b''.join(worker.output))
+    except ValueError:
+        raise SeedFailed(worker.group[0], f'the worker of {", ".join(worker.group)} ended with exit status '
+                                          f'{os.waitstatus_to_exitcode(status)} and sent no result') from None
+    if 'failed' in outcome:
+        raise SeedFailed(outcome['failed']['part'], outcome['failed']['detail'])
+    return outcome['made']
+
+
+def make_parts_in_workers(builds, workers, began, login_email):
+    """The values of every part, {part: values}, made by up to `workers` processes at the same time.
+
+    The parts were made one after the other in one process, and they spend most of that time waiting for
+    the database, so the call ran for the sum of them. They already make rows of their own for a run
+    (several calls of one run run side by side, see run_lock), so the groups of WORKER_GROUPS run side by
+    side as well. The QA login user is made first, with its username put back (see
+    put_login_username_back), so that no two workers race to make it or to rewrite it.
+    """
+    put_login_username_back(ensure_login_user(login_email))
+    db.session.commit()
+    db.session.remove()
+    db.engine.dispose()
+    pending, running, made = list(WORKER_GROUPS), {}, {}
+    try:
+        while pending or running:
+            while pending and len(running) < workers:
+                worker = start_worker(pending.pop(0), builds, began)
+                running[worker.fd] = worker
+            left = SEED_BUDGET_SECONDS - (time.monotonic() - began)
+            if left <= 0:
+                unfinished = [name for worker in running.values() for name in worker.group]
+                raise SeedFailed(', '.join(unfinished), (
+                    f'the call used its {SEED_BUDGET_SECONDS} seconds, and the parts that were not done were '
+                    f'stopped: {", ".join(unfinished)}'))
+            ready, _, _ = select.select(list(running), [], [], min(left, 1.0))
+            for fd in ready:
+                chunk = os.read(fd, 1 << 16)
+                if chunk:
+                    running[fd].output.append(chunk)
+                else:
+                    made.update(finish_worker(running.pop(fd)))
+    finally:
+        for worker in running.values():
+            stop_worker(worker)
+    return made
+
+
+def make_ids(run_id, login_email, began):
+    """Every part of the seed in order: their values as one dict, each part timed on stderr."""
+    builds = part_builds(run_id, login_email)
+    workers = seed_workers()
+    if workers == 1:
+        made = {name: make_part(name, builds[name], began) for name in PART_NAMES}
+    else:
+        made = make_parts_in_workers(builds, workers, began, login_email)
     out = {}
-    for name, build in parts:
-        started = time.monotonic()
-        log(f'[{name}] start at {started - began:.1f}s')
-        try:
-            values = build()
-        except SeedFailed:
-            raise
-        except (Exception, SystemExit):
-            db.session.rollback()
-            raise part_failed(name) from None
+    for name in PART_NAMES:
+        values = made[name]
         repeated = sorted(set(values) & set(out))
         if repeated:
             log(f'[{name}] prints {len(repeated)} keys an earlier part printed, the later value wins: '
                 f'{", ".join(repeated[:5])}')
         out.update(values)
-        log(f'[{name}] {len(values)} values in {time.monotonic() - started:.1f}s')
     return out
 
 
 def main(args):
-    began = time.monotonic()
+    began = PROCESS_STARTED
     run_id = args[0].strip() if args else ''
     login_email = args[1] if len(args) > 1 else ''
     if not run_id or not run_id.isprintable():
@@ -3445,6 +3711,8 @@ def main(args):
         app = create_app()
         # Whatever the app or its libraries print must not reach the JSON on stdout.
         with app.app_context(), contextlib.redirect_stdout(sys.stderr):
+            commit_without_waiting_for_disk()
+            count_statements()
             ensure_schema()
             ids = seed_ids(make_ids(run_id, login_email, began))
     except SeedFailed as error:

@@ -2,6 +2,7 @@
 viewer. A route pages the query with db.paginate or app.feed.serialize
 .post_page."""
 import sqlalchemy as sa
+import sqlalchemy.orm as so
 from app.creator.gating import readable_by
 from app.feed.tags import tag_name_of
 from app.feed.visibility import feed_filter, viewer_id_of
@@ -10,6 +11,12 @@ from app.models import Post, PostTag, Tag, TagFollow, followers
 
 def newest_first(query):
     return query.order_by(Post.timestamp.desc(), Post.id.desc())
+
+
+def with_authors(query):
+    """`query`, a select of Post, with the authors of the posts it lists
+    loaded in one query for the page, not one each as a card asks for them."""
+    return query.options(so.selectinload(Post.author))
 
 
 def home_query(viewer):
