@@ -116,7 +116,6 @@ const POST_EXT_SHOWN_STATUSES = [403, 404, 429];
         const image = document.createElement('img');
         image.src = data.gif_url;
         image.alt = 'GIF';
-        image.loading = 'lazy';
         image.className = 'img-fluid rounded';
         image.dataset.testid = 'post-gif-' + id;
         wrapper.appendChild(image);
