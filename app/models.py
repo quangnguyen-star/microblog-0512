@@ -402,6 +402,12 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
         db.session.add(n)
         return n
 
+    def latest_notification_timestamp(self):
+        """When this user's newest notification was made, 0 for none."""
+        return db.session.scalar(
+            sa.select(sa.func.max(Notification.timestamp)).where(
+                Notification.user_id == self.id)) or 0
+
     def launch_task(self, name, description, *args, **kwargs):
         rq_job = current_app.task_queue.enqueue(f'app.tasks.{name}', self.id,
                                                 *args, **kwargs)

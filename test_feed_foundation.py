@@ -109,8 +109,8 @@ API_STUBS = ()
 LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
-                <a href="{{ url_for('main.user', username=post.author.username) }}">
-                    <img src="{{ post.author.avatar(70) }}" />
+                <a href="{{ url_for('main.user', username=post.author.username) }}" aria-hidden="true" tabindex="-1">
+                    <img src="{{ post.author.avatar(70) }}" width="70" height="70" alt="" />
                 </a>
             </td>
             <td>
@@ -180,7 +180,7 @@ LEGACY_USER_TEMPLATE = r'''{% extends "base.html" %}
 {% block content %}
     <table class="table table-hover">
         <tr>
-            <td width="256px"><img src="{{ user.avatar(256) }}"></td>
+            <td width="256px"><img src="{{ user.avatar(256) }}" alt=""></td>
             <td>
                 <h1>{{ _('User') }}: {{ user.username }}
                 {% if user.country %}
@@ -1030,6 +1030,36 @@ class InboxTests(WebCase):
         for text in NEW_NOTICE_TEXTS.values():
             self.assertIn(text, html)
         self.assertNotIn('You have a new notification.', html)
+
+
+class NotificationPollTests(WebCase):
+    def test_a_user_without_notifications_has_cursor_zero(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            self.assertEqual(alice.latest_notification_timestamp(), 0)
+        html = self.get_html('/index')
+        self.assertIn('let since = 0;', html)
+        self.assertIn('const POLL_MS = 10000;', html)
+        self.assertNotIn('setInterval(async', html)
+
+    def test_the_page_starts_polling_after_its_newest_notification(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            first = alice.add_notification('unread_message_count', 2)
+            first.timestamp = 100.5
+            second = alice.add_notification('task_progress', {'progress': 5})
+            second.timestamp = 200.25
+            db.session.commit()
+            self.assertEqual(alice.latest_notification_timestamp(), 200.25)
+        self.assertIn('let since = 200.25;', self.get_html('/index'))
+
+    def test_a_post_reserves_room_for_its_avatar_before_it_loads(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            db.session.add(Post(body='hello there', author=alice))
+            db.session.commit()
+        html = self.get_html('/index')
+        self.assertIn('width="70" height="70" alt=""', html)
 
 
 class PostFormTests(WebCase):
