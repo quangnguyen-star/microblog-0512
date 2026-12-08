@@ -5,6 +5,7 @@ import re
 import unittest
 from unittest import mock
 from flask import url_for
+import sqlalchemy as sa
 from app import create_app, db
 from app.models import (
     Bookmark, Conversation, ConversationParticipant, DirectMessage, Post, User)
@@ -40,6 +41,9 @@ def rendered_ids(name, body):
         return [int(row_id) for row_id in re.findall(
             r'data-testid="conversation-row-(\d+)"', body)]
     return rendered_post_ids(body)
+
+
+POST_COUNT = re.compile(r'count\(\*\) AS count_1\s+FROM \(SELECT post\.')
 
 
 def pager_labels(name):
@@ -184,6 +188,42 @@ class PastTheLastPageCase(PagingSearchCase):
                     rendered_ids(name, last)))
                 self.assertEqual(pager_href(first, older), last_url)
                 self.assertIsNone(pager_href(first, newer))
+
+    def statements_of(self, url, status=200):
+        """The SQL the app runs to answer a GET of `url`."""
+        statements = []
+
+        def record(connection, cursor, statement, *args):
+            statements.append(statement)
+
+        with self.app.app_context():
+            sa.event.listen(db.engine, 'before_cursor_execute', record)
+            try:
+                self.get(url, status)
+            finally:
+                sa.event.remove(db.engine, 'before_cursor_execute', record)
+        return statements
+
+    def test_explore_counts_its_posts_only_for_a_page_past_the_end(self):
+        self.make_posts(self.bob, 30)
+        for page, status in ((1, 200), (2, 200), (999, 302)):
+            with self.subTest(page=page):
+                counts = [statement for statement in self.statements_of(
+                    self.url('main.explore', page=page), status)
+                    if POST_COUNT.search(statement)]
+                self.assertEqual(len(counts), 1 if page == 999 else 0)
+
+    def test_explore_queries_do_not_grow_with_the_authors_on_the_page(self):
+        self.make_posts(self.bob, 10)
+        url = self.url('main.explore')
+        self.get(url)
+        one_author = self.statements_of(url)
+        for number in range(10):
+            self.make_posts(self.make_user('writer%02d' % number), 1)
+        self.get(url)
+        many_authors = self.statements_of(url)
+        self.assertEqual(len(rendered_post_ids(self.get_html(url))), 20)
+        self.assertEqual(len(many_authors), len(one_author))
 
     def test_pager_wording_is_messages_on_messages_and_posts_elsewhere(self):
         self.seed_lists(30)

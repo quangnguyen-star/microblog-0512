@@ -662,6 +662,30 @@ class FeedFilterTests(ModelCase):
         self.assertEqual(self.listed(self.alice, mutes=False),
                          [tagged.id, untagged.id, elsewhere.id])
 
+    def filter_sql(self, viewer, **kwargs):
+        return str(sa.select(Post.id).where(*feed_filter(viewer, **kwargs)))
+
+    def test_a_viewer_with_no_muted_terms_gets_no_word_or_tag_subquery(self):
+        sql = self.filter_sql(self.alice)
+        self.assertNotIn('muted_term', sql)
+        self.assertIn('user_mute', sql)
+
+    def test_only_the_kind_of_term_the_viewer_muted_is_filtered(self):
+        self.mute(self.alice, 'word', 'python')
+        word_only = self.filter_sql(self.alice)
+        self.assertIn('muted_term', word_only)
+        self.assertNotIn('post_tag', word_only)
+        self.mute(self.bob, 'tag', 'cats')
+        tag_only = self.filter_sql(self.bob)
+        self.assertIn('post_tag', tag_only)
+        self.assertNotIn('length(', tag_only)
+
+    def test_a_mute_added_later_is_filtered_by_the_next_listing(self):
+        post = self.add_post(self.bob, 'python tips')
+        self.assertEqual(self.listed(self.alice), [post.id])
+        self.mute(self.alice, 'word', 'python')
+        self.assertEqual(self.listed(self.alice), [])
+
     def test_a_muted_user_hides_their_posts(self):
         db.session.add(UserMute(user_id=self.alice.id,
                                 muted_user_id=self.bob.id))

@@ -5,6 +5,7 @@ from flask import render_template, flash, redirect, url_for, request, g, \
 from flask_login import current_user, login_required
 from flask_babel import _, get_locale
 import sqlalchemy as sa
+import sqlalchemy.orm as so
 from langdetect import detect, LangDetectException
 from app import db
 from app.analytics import hooks as analytics_hooks
@@ -16,7 +17,7 @@ from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
 from app.messaging.blocks import is_blocking
 from app.models import User, Post, Notification
 from app.moderation.author import MODERATED_STATUSES, moderation_views
-from app.pagination import requested_page, last_page_redirect
+from app.pagination import CountlessPage, requested_page, last_page_redirect
 from app.translate import translate
 from app.main import bp
 
@@ -161,10 +162,15 @@ def index():
 @login_required
 def explore():
     page = requested_page()
-    posts = db.paginate(explore_query(current_user), page=page,
-                        per_page=current_app.config['POSTS_PER_PAGE'],
-                        error_out=False)
-    out_of_range = last_page_redirect('main.explore', page, posts.total)
+    # The explore timeline is every post the site has, so it is paged without
+    # counting them all, and each page loads its authors and events in one
+    # query apiece rather than one per post.
+    posts = CountlessPage(
+        explore_query(current_user).options(
+            so.selectinload(Post.author), so.selectinload(Post.event)),
+        page, current_app.config['POSTS_PER_PAGE'])
+    out_of_range = posts.past_the_end and last_page_redirect(
+        'main.explore', page, posts.total)
     if out_of_range:
         return out_of_range
     next_url = url_for('main.explore', page=posts.next_num) \
