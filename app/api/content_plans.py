@@ -51,7 +51,7 @@ def create_content_plan():
         if not headers:
             raise
         return {'error': str(error.message)}, error.status, headers
-    return planner.plan_dict(plan), 201
+    return planner.plan_dict(plan), 201, {}
 
 
 @bp.route('/content-plans/<int:id>')

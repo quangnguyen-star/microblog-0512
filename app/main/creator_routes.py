@@ -153,10 +153,10 @@ def tier_help():
     it. A refusal is the service's message with its status, and a 429 carries
     Retry-After."""
     if not script_csrf_ok():
-        return {'error': str(FORM_EXPIRED)}, 400
+        return {'error': str(FORM_EXPIRED)}, 400, {}
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
-        return {'error': str(_('Send the perks and notes as JSON.'))}, 400
+        return {'error': str(_('Send the perks and notes as JSON.'))}, 400, {}
     try:
         suggestion = helper.suggest(current_user, perks=data.get('perks'),
                                     bullets=data.get('bullets'))
@@ -166,4 +166,4 @@ def tier_help():
             headers['Retry-After'] = str(error.retry_after)
         return {'error': str(error.message)}, error.status, headers
     return {'name': suggestion['name'],
-            'description': suggestion['description']}
+            'description': suggestion['description']}, 200, {}
