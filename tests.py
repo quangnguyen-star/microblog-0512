@@ -34,7 +34,8 @@ class UserModelCase(unittest.TestCase):
     def test_avatar(self):
         u = User(username='john', email='john@example.com')
         self.assertEqual(u.avatar(128), ('https://www.gravatar.com/avatar/'
-                                         'd4c74594d841139328695756648b6bd6'
+                                         '855f96e983f1f8e8be944692b6f719fd'
+                                         '54329826cb62e98015efee8e2e071dd4'
                                          '?d=identicon&s=128'))
 
     def test_follow(self):

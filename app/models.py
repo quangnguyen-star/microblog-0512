@@ -1,5 +1,5 @@
 from datetime import date, datetime, timezone, timedelta
-from hashlib import md5
+from hashlib import sha256
 import json
 import secrets
 from time import time
@@ -250,7 +250,7 @@ class User(PaginatedAPIMixin, UserMixin, db.Model):
     def avatar(self, size):
         if self.avatar_gif_url:
             return self.avatar_gif_url
-        digest = md5(self.email.lower().encode('utf-8')).hexdigest()
+        digest = sha256(self.email.lower().encode('utf-8')).hexdigest()
         return f'https://www.gravatar.com/avatar/{digest}?d=identicon&s={size}'
 
     def effective_timezone(self):

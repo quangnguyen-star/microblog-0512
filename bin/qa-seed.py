@@ -220,7 +220,7 @@ def slug(text):
     words = re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')
     if len(words) <= SLUG_MAX:
         return words or 'run'
-    return f'{words[:SLUG_MAX - 13].rstrip("-")}-{hashlib.sha1(text.encode()).hexdigest()[:12]}'
+    return f'{words[:SLUG_MAX - 13].rstrip("-")}-{hashlib.sha256(text.encode()).hexdigest()[:12]}'
 
 
 def qa_tag(run_id):
@@ -241,7 +241,7 @@ def fit_username(username, email):
     """
     if len(username) <= User.__table__.c.username.type.length:
         return username
-    return 'qa-' + hashlib.sha1(email.lower().encode()).hexdigest()[:24]
+    return 'qa-' + hashlib.sha256(email.lower().encode()).hexdigest()[:24]
 
 
 # A call makes a hundred or more users that sign in with a generated password, and has 60 seconds in all,
