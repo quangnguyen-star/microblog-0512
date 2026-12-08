@@ -1040,6 +1040,8 @@ class NotificationPollTests(WebCase):
         html = self.get_html('/index')
         self.assertIn('let since = 0;', html)
         self.assertIn('const POLL_MS = 10000;', html)
+        self.assertIn('const FIRST_POLL_MS = 20000;', html)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
         self.assertNotIn('setInterval(async', html)
 
     def test_the_page_starts_polling_after_its_newest_notification(self):
@@ -1052,6 +1054,11 @@ class NotificationPollTests(WebCase):
             db.session.commit()
             self.assertEqual(alice.latest_notification_timestamp(), 200.25)
         self.assertIn('let since = 200.25;', self.get_html('/index'))
+
+    def test_the_plan_page_makes_no_request_in_its_first_seconds(self):
+        html = self.get_html('/plan')
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
+        self.assertNotIn('setInterval(async', html)
 
     def test_a_post_reserves_room_for_its_avatar_before_it_loads(self):
         with self.app.app_context():
