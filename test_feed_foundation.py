@@ -125,7 +125,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
                 {% include 'post/body/_warning.html' %}<span id="post{{ post.id }}">{{ post.body }}</span>
                 {% if post.gif_url %}
                 <div class="mt-2">
-                    <img src="{{ post.gif_url }}" alt="GIF" loading="lazy" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
+                    <img src="{{ post.gif_url }}" alt="GIF" class="img-fluid rounded" data-testid="post-gif-{{ post.id }}">
                 </div>
                 {% endif %}
                 {% include 'events/_event_card.html' %}
@@ -1066,6 +1066,23 @@ class NotificationPollTests(WebCase):
             db.session.commit()
         html = self.get_html('/index')
         self.assertIn('width="70" height="70" alt=""', html)
+
+    def test_an_image_still_loading_gets_the_fallback_at_a_deadline(self):
+        path = os.path.join(ROOT, 'app', 'static', 'image_fallback.js')
+        with open(path, encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertIn('const LOAD_DEADLINE_MS = 5000;', script)
+        self.assertIn("image.loading !== 'lazy' && !image.complete", script)
+
+    def test_a_post_image_loads_with_the_page_instead_of_on_scroll(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            db.session.add(Post(body='hello there', author=alice,
+                                gif_url='https://media.example.com/a.gif'))
+            db.session.commit()
+        html = self.get_html('/index')
+        self.assertIn('data-testid="post-gif-', html)
+        self.assertNotIn('loading="lazy"', html)
 
 
 class PostFormTests(WebCase):
