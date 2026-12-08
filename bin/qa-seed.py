@@ -44,16 +44,26 @@ job ends a room nobody attends, so the scenarios that start from one run first.
 When the app has creator agents
 (User.is_bot) it also prints the af_* values the AI feed and creators scenarios start from (see
 build_ai_feed): tags and trending, the For-you feed, digests, articles, a content plan, agents, a
-translation, content warnings, edits and practice rooms, made by the app's own services where the plan
-froze their signature and by plain INSERTs into the tables it names otherwise.
+translation, content warnings, edits and practice rooms, made by the app's own services where one
+exists and by plain INSERTs, whose columns are the ones of app/models.py and migration a5c9e2b73d18,
+into the tables the app has no service for (the rows a model would write, such as a summary, a digest
+or a practice report).
 Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
-because a second call of the run finds them). Users made here have a
+because a second call of the run finds them). A run id of any length is safe: the tag, the slug in the
+users' names and the username of a role user (whose address is the one the runner signs the role in
+with) are kept inside their columns (see qa_tag, slug and fit_username). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
 seed_admin_hide and the API personas of seed_moderation, seed_ai_moderation and seed_events, whose generated
 passwords (seed_events prints them as ready Basic authorization values), are printed, can sign in.
 
-Stdout is the JSON object and nothing else; everything else goes to stderr.
+The QA runner gives the whole call 60 seconds and runs up to four calls at once on one database, so a call
+does as little as it can: the schema is migrated only when it is not current (and under a lock then), the
+generated personas get a cheap password hash, and the app's For-you job is never run (the seed rebuilds
+the lists of its own viewers instead). The af_* and ce_* parts must not leave a value out: when one fails,
+its traceback goes to stderr, the last line of stderr names the part, and the call exits 1 with nothing on
+stdout. Stdout is otherwise the JSON object and nothing else; everything else goes to stderr, with a
+`[part] n values in s seconds` line for each part.
 """
 import base64
 import contextlib
@@ -67,6 +77,7 @@ import secrets
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -74,6 +85,7 @@ import sqlalchemy as sa
 from flask import current_app
 from flask_migrate import upgrade
 from sqlalchemy.exc import IntegrityError
+from werkzeug.security import generate_password_hash
 
 import seed
 from app import create_app, db
@@ -91,6 +103,7 @@ HAS_COUNTRY = hasattr(User, 'country')
 HAS_GIF = hasattr(Post, 'gif_url')
 
 MODERATION_LOCK_KEY = 5354
+SCHEMA_LOCK_KEY = 5340
 DIRECT_MESSAGE_LOCK_KEY = 5367
 DIRECT_MESSAGE_IMAGE_SIZE = (3000, 2000)
 DIRECT_MESSAGE_RATE_CONVERSATIONS = 10
@@ -175,8 +188,115 @@ def fail(message):
     sys.exit(1)
 
 
+SLUG_MAX = 32
+TAG_RUN_ID_MAX = 40
+
+
 def slug(text):
-    return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')[:32] or 'run'
+    """`text` as lower-case words joined by dashes, at most SLUG_MAX characters.
+
+    A run id too long for that keeps its start and ends in a token of its own hash, so two long run ids
+    that begin alike (the gate's `hook-gate-<hex>` and `hook-gate-<hex>-again`) never share the users
+    and rows named after the slug.
+    """
+    words = re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')
+    if len(words) <= SLUG_MAX:
+        return words or 'run'
+    return f'{words[:SLUG_MAX - 13].rstrip("-")}-{hashlib.sha1(text.encode()).hexdigest()[:12]}'
+
+
+def qa_tag(run_id):
+    """The tag `QA RUN <run id>` that every body carries, or `QA RUN <slug>` for a run id over TAG_RUN_ID_MAX.
+
+    The tag is written into titles, descriptions and 140-character posts next to a label and a nonce, so
+    it is kept short however long the run id is: a real run id is far shorter than the limit.
+    """
+    return f'QA RUN {run_id if len(run_id) <= TAG_RUN_ID_MAX else slug(run_id)}'
+
+
+def fit_username(username, email):
+    """`username`, or a short stable one made from `email` when the username column cannot hold it.
+
+    A role user's address is the one the QA runner signs that role in with, `qa+<run id>-<role>@...`,
+    and its username is that address, which a long run id carries past the column. The address is
+    unique and the same on every call of the run, so a hash of it names the same user every time.
+    """
+    if len(username) <= User.__table__.c.username.type.length:
+        return username
+    return 'qa-' + hashlib.sha1(email.lower().encode()).hexdigest()[:24]
+
+
+# A call makes a hundred or more users that sign in with a generated password, and has 60 seconds in all,
+# four calls at once on the same machine. The app's own scrypt takes tens of milliseconds a hash, so these
+# throwaway QA users get a PBKDF2 hash with few rounds: check_password_hash reads the method from the hash
+# itself, so the app signs them in as it does any user. The passwords are random and the database is dropped
+# after the run.
+PASSWORD_HASH_METHOD = 'pbkdf2:sha256:1000'
+
+# What the QA runner accepts of the ids a seed prints (coordinator/epic_qa_login.py parse_seed).
+SEED_KEY = re.compile(r'[a-z][a-z0-9_]{0,39}')
+SEED_NOT_ONE_LINE = re.compile(r'[\r\n\x00]+')
+SEED_BYTES_MAX = 48 * 1024
+
+
+class SeedFailed(Exception):
+    """A part of the seed whose values the QA scenarios need failed: main() names it and exits 1."""
+
+    def __init__(self, part, detail):
+        super().__init__(part)
+        self.part = part
+        self.detail = detail
+
+
+def set_persona_password(user, password):
+    user.password_hash = generate_password_hash(password, method=PASSWORD_HASH_METHOD)
+
+
+def log_part_failure(part):
+    """Say on stderr, with the traceback, that a part that may fail without stopping the seed did."""
+    log(f'[{part}] failed, its values are left out and the other parts still run: {traceback.format_exc()}')
+
+
+def part_failed(part):
+    """The SeedFailed of the exception being handled: its traceback goes to stderr, then it is raised."""
+    return SeedFailed(part, traceback.format_exc())
+
+
+def seed_ids(out):
+    """`out` as the one-line strings the QA runner reads, or SeedFailed naming what it would refuse.
+
+    A number stays a number, a datetime or other object is written as text, and a missing value (None) or
+    a key that is not 1 to 40 of a-z, 0-9 and _ is a bug of the seed, never silently dropped.
+    """
+    ids, problems = {}, []
+    for key, value in out.items():
+        key = str(key)
+        if not SEED_KEY.fullmatch(key):
+            problems.append(f'{key!r} is not a key of 1 to 40 of a-z, 0-9 and _, starting with a letter')
+            continue
+        if value is None:
+            problems.append(f'{key} has no value')
+            continue
+        if isinstance(value, bool):
+            value = 'true' if value else 'false'
+        elif hasattr(value, 'isoformat'):
+            value = value.isoformat()
+        elif not isinstance(value, (str, int, float)):
+            value = str(value)
+        if isinstance(value, str) and SEED_NOT_ONE_LINE.search(value):
+            log(f'{key} holds a line break: written on one line')
+            value = SEED_NOT_ONE_LINE.sub(' ', value)
+        ids[key] = value
+    sizes = {key: len(f'QA_SEED_{key}={value}\n'.encode()) for key, value in ids.items()}
+    total = sum(sizes.values())
+    if total > SEED_BYTES_MAX:
+        largest = ', '.join(f'{key} ({size} bytes)' for key, size in
+                            sorted(sizes.items(), key=lambda item: -item[1])[:5])
+        problems.append(f'the ids are {total} bytes and the runner takes {SEED_BYTES_MAX}: the largest are {largest}')
+    if problems:
+        raise SeedFailed('output', '\n'.join(problems))
+    log(f'{len(ids)} ids, {total} of {SEED_BYTES_MAX} bytes')
+    return ids
 
 
 def tagged_body(tag, what, nonce):
@@ -197,9 +317,7 @@ def ensure_login_user(email):
     user = find_user_by_email(email)
     if user is not None:
         return user
-    if len(email) > User.__table__.c.username.type.length:
-        fail('the email is too long to be the QA username')
-    db.session.add(User(username=email, email=email,
+    db.session.add(User(username=fit_username(email, email), email=email,
                         password_hash=UNUSABLE_PASSWORD_HASH))
     try:
         db.session.commit()
@@ -266,7 +384,7 @@ def seed_gif(run_id, run, nonce, test_user):
     list first. The seed test user, the one user who can get an API token, bookmarks it, so the
     JSON API shows the post's gif_url.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     now = datetime.now(timezone.utc)
     author = new_user('gif', run, nonce)
     gif_post = Post(body=tagged_body(tag, 'gif post', nonce), author=author, gif_url=GIF_URL,
@@ -294,7 +412,7 @@ def seed_bookmarks(run_id, run, nonce, login_user, test_user):
     that the fan holds too. The login user's own post is the newest post, so Home and Explore
     list it first.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     now = datetime.now(timezone.utc)
     per_page = current_app.config['POSTS_PER_PAGE']
 
@@ -359,7 +477,7 @@ def seed_first_use(run_id, run, nonce, login_user):
     username is put back to its email (the edit-profile scenarios change its capitalisation and
     restore it), and its email in capitals is printed for them to type.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     now = datetime.now(timezone.utc)
     per_page = current_app.config['POSTS_PER_PAGE']
     reset_seconds = current_app.config.get('RESET_PASSWORD_TOKEN_EXPIRES',
@@ -442,7 +560,7 @@ def seed_received_message(run_id, run, nonce, login_user, copy=''):
     A `copy` ('bm', 'ah') makes a sender and a message of its own for one of those suites and returns
     only the sender's ids, as <copy>_message_*; the target is shared and has no copy.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     prefix = f'{copy}_' if copy else ''
     sender = new_user(f'{copy}msgfrom', run, nonce)
     new_users = [sender]
@@ -490,7 +608,7 @@ def seed_message_pager(run_id, run, login_user):
             if started is not None:
                 continue
             message = messaging.send_message(
-                peer, conversation, f'QA RUN {run_id} paging message {number}')
+                peer, conversation, f'{qa_tag(run_id)} paging message {number}')
             messaging.mark_seen(login_user, conversation)
             sent_at = base - timedelta(minutes=number)
             message.created_at = sent_at
@@ -506,9 +624,9 @@ def message_part(name, part):
         values = part()
         db.session.commit()
         return values
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit):
         db.session.rollback()
-        log(f'the message rows of {name} were not made: {error!r}')
+        log_part_failure(f'messages: {name}')
         return {}
 
 
@@ -546,7 +664,7 @@ def seed_admin_hide(run_id, run, nonce, login_user, test_user):
     Two admins have a generated password, printed: one stands for the first admin and one for a user
     another admin promoted. Users are inserted directly, so nothing here calls User.claim_first_admin.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     now = datetime.now(timezone.utc)
     older = now - timedelta(hours=3)
     per_page = current_app.config['POSTS_PER_PAGE']
@@ -563,7 +681,7 @@ def seed_admin_hide(run_id, run, nonce, login_user, test_user):
         user = new_user(role, run, nonce)
         user.is_admin = True
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         return user, password
 
     roles = ('ahhide', 'ahunhide', 'ahhome', 'ahbmh', 'aha', 'ahpager', 'ahpromo', 'ahnopromo',
@@ -677,7 +795,7 @@ def seed_legacy_set(name, with_rejects, runs, folder, run_id, run, nonce):
     (line 1 is the header). Without them every row is created or skipped, so a second real run
     reports users 0/3/0 and posts 0/3/0.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     role = f'li{name}'
     existing = new_user(f'{role}e', run, nonce)
     old_post = Post(body=tagged_body(tag, f'legacy {name} old post', nonce), author=existing,
@@ -761,10 +879,10 @@ def seed_legacy_import(run_id):
                     ('applied', True, (('dry', True), ('real', False))),
                     ('rerun', False, (('first', False), ('second', False)))):
                 out.update(seed_legacy_set(name, with_rejects, runs, folder, run_id, run, nonce))
-    except Exception as error:
+    except Exception:
         # A broken importer must not stop the other scenarios from starting.
         db.session.rollback()
-        log(f'the legacy import rows were not made: {error!r}')
+        log_part_failure('legacy import')
         return {}
     log(f'ran the legacy import on {len(out)} values for QA RUN {run_id}')
     return out
@@ -823,10 +941,10 @@ def seed_moderation(run_id, login_email):
         return {}
     try:
         return build_moderation(svc, run_id, login_email)
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit):
         # tagged_body() and the helpers above end a run with SystemExit: here that costs only these rows.
         db.session.rollback()
-        log(f'the moderation rows were not made: {error!r}')
+        log_part_failure('moderation')
         return {}
 
 
@@ -847,19 +965,16 @@ def build_moderation(svc, run_id, login_email):
     printed (apirep, apiqm, apidm, apiau, apinorm, apiall, apirn, apiadm).
     Each part is made on its own, so one that fails leaves only its scenarios without rows.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     nonce = secrets.token_hex(4)
     now = naive_utc()
     local, domain = login_email.split('@', 1)
-    username_length = User.__table__.c.username.type.length
 
     def ensure_user(username, email, **flags):
         user = find_user_by_email(email)
         if user is None:
-            if len(username) > username_length:
-                raise RuntimeError(f'{username} is too long to be a username')
-            db.session.add(User(username=username, email=email,
+            db.session.add(User(username=fit_username(username, email), email=email,
                                 password_hash=UNUSABLE_PASSWORD_HASH, **flags))
             try:
                 db.session.commit()
@@ -890,7 +1005,7 @@ def build_moderation(svc, run_id, login_email):
     def api_user(label, **flags):
         user = make_user(label, **flags)
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         return user, password
 
     def make_post(author, what, minutes_ago=10, shared=False):
@@ -927,9 +1042,9 @@ def build_moderation(svc, run_id, login_email):
             values = part()
             db.session.commit()
             return values
-        except (Exception, SystemExit) as error:
+        except (Exception, SystemExit):
             db.session.rollback()
-            log(f'the moderation rows of {name} were not made: {error!r}')
+            log_part_failure(f'moderation: {name}')
             return {}
 
     moderator = role_user('moderator', is_moderator=True)
@@ -1241,9 +1356,9 @@ def seed_ai_moderation(run_id):
         return {}
     try:
         return build_ai_moderation(svc, ai, run_id)
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit):
         db.session.rollback()
-        log(f'the AI moderation rows were not made: {error!r}')
+        log_part_failure('AI moderation')
         return {}
 
 
@@ -1267,7 +1382,7 @@ def build_ai_moderation(svc, ai, run_id):
     day holds more disagreements than the report lists. A re-score batch that an earlier call or try left
     running or paused is closed, because only one may be active.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     nonce = secrets.token_hex(4)
     now = naive_utc()
@@ -1283,7 +1398,7 @@ def build_ai_moderation(svc, ai, run_id):
     def api_user(label, **flags):
         user = make_user(label, **flags)
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         return user, password
 
     def make_post(author, what, written):
@@ -1380,9 +1495,9 @@ def build_ai_moderation(svc, ai, run_id):
             values = part()
             db.session.commit()
             return values
-        except (Exception, SystemExit) as error:
+        except (Exception, SystemExit):
             db.session.rollback()
-            log(f'the AI moderation rows of {name} were not made: {error!r}')
+            log_part_failure(f'AI moderation: {name}')
             return {}
 
     admin, admin_password = api_user('aiadm', is_admin=True)
@@ -1546,7 +1661,7 @@ class DirectMessageSeed:
         self.svc = svc
         self.models = app_models
         self.run_id = run_id
-        self.tag = f'QA RUN {run_id}'
+        self.tag = qa_tag(run_id)
         self.run = slug(run_id)
         self.local, self.domain = login_email.split('@', 1)
         self.secret = str(current_app.config.get('SECRET_KEY') or '')
@@ -1555,9 +1670,7 @@ class DirectMessageSeed:
     def account(self, username, email):
         user = find_user_by_email(email)
         if user is None:
-            if len(username) > User.__table__.c.username.type.length:
-                raise RuntimeError(f'{username} is too long to be a username')
-            db.session.add(User(username=username, email=email,
+            db.session.add(User(username=fit_username(username, email), email=email,
                                 password_hash=UNUSABLE_PASSWORD_HASH))
             try:
                 db.session.commit()
@@ -1582,7 +1695,7 @@ class DirectMessageSeed:
         password = hashlib.sha256(
             f'{self.secret}|{self.run_id}|{label}'.encode()).hexdigest()[:24]
         if user.password_hash is None or not user.check_password(password):
-            user.set_password(password)
+            set_persona_password(user, password)
             db.session.commit()
         credentials = f'{user.username}:{password}'.encode()
         self.out[f'dm_{label}_basic'] = base64.b64encode(credentials).decode()
@@ -1997,7 +2110,7 @@ class DirectMessageSeed:
                 db.session.commit()
             except (Exception, SystemExit) as error:
                 db.session.rollback()
-                log(f'the direct message rows of {name} were not made: {error!r}')
+                log_part_failure(f'direct messages: {name}')
                 self.out[f'dm_failed_{name}'] = type(error).__name__
         return self.out
 
@@ -2018,7 +2131,7 @@ def seed_direct_messages(run_id, login_email):
             out = DirectMessageSeed(svc, run_id, login_email).make_all()
     except (Exception, SystemExit) as error:
         db.session.rollback()
-        log(f'the direct message rows were not made: {error!r}')
+        log_part_failure('direct messages')
         return {'dm_failed_seed': type(error).__name__}
     log(f'seeded {len(out)} direct message values for QA RUN {run_id}')
     return out
@@ -2051,9 +2164,9 @@ def seed_events(run_id, login_email):
         return {}
     try:
         return build_events(svc, run_id, login_email)
-    except (Exception, SystemExit) as error:
+    except (Exception, SystemExit):
         db.session.rollback()
-        log(f'the event rows were not made: {error!r}')
+        log_part_failure('events')
         return {}
 
 
@@ -2087,7 +2200,7 @@ def build_events(svc, run_id, login_email):
     Each part is made on its own, so one that fails leaves only its scenarios without rows.
     """
     service = svc.service
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     nonce = secrets.token_hex(4)
     now = naive_utc()
@@ -2108,7 +2221,7 @@ def build_events(svc, run_id, login_email):
     def api_user(label):
         user = make_user(label)
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         db.session.flush()
         credentials = f'{user.username}:{password}'.encode()
         return user, 'Basic ' + base64.b64encode(credentials).decode()
@@ -2393,17 +2506,16 @@ def creator_economy_services():
 
 
 def seed_creator_economy(run_id):
-    """The ce_* values of build_creator_economy, or {} when the app has no creator economy or it fails."""
+    """The ce_* values of build_creator_economy, or {} when the app has no creator economy.
+
+    A part of it that fails stops the seed (SeedFailed, see build_creator_economy): the creator economy
+    scenarios read most of its values, and a seed that leaves some out only fails them one by one.
+    """
     svc = creator_economy_services()
     if svc is None:
         log('the app has no creator economy: no creator economy rows')
         return {}
-    try:
-        return build_creator_economy(svc, run_id)
-    except (Exception, SystemExit) as error:
-        db.session.rollback()
-        log(f'the creator economy rows were not made: {error!r}')
-        return {}
+    return build_creator_economy(svc, run_id)
 
 
 def build_creator_economy(svc, run_id):
@@ -2413,9 +2525,9 @@ def build_creator_economy(svc, run_id):
     subscription, the tip, the lists and their members, the live rooms, the brand's balance. Every
     scenario signs in to the JSON API as a persona of its own, so no two scenarios share a user's
     limits; each persona prints a ready `Authorization` value of a Basic sign-in (ce_<persona>_basic).
-    A part that fails leaves only its own scenarios without rows.
+    A part that fails stops the seed: SeedFailed names it and carries the traceback.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     nonce = secrets.token_hex(4)
     out = {}
@@ -2445,7 +2557,7 @@ def build_creator_economy(svc, run_id):
 
     def sign_in_with(user, label):
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         db.session.flush()
         credentials = f'{user.username}:{password}'.encode()
         out[f'ce_{label}_basic'] = 'Basic ' + base64.b64encode(credentials).decode()
@@ -2502,15 +2614,12 @@ def build_creator_economy(svc, run_id):
         svc.market.save_profile(creator, {'enabled': True, 'rate_cents': rate_cents, 'topics': ['technology']})
 
     def part(name, build):
-        made = dict(out)
         try:
             build()
             db.session.commit()
-        except (Exception, SystemExit) as error:
+        except (Exception, SystemExit):
             db.session.rollback()
-            out.clear()
-            out.update(made)
-            log(f'the creator economy rows of {name} were not made: {error!r}')
+            raise part_failed(f'creator economy: {name}') from None
 
     def creator_mode():
         persona('cmode')
@@ -2643,7 +2752,7 @@ def build_creator_economy(svc, run_id):
 
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     feed_post = tagged_body(tag, 'feed post', nonce)
     other_post = tagged_body(tag, 'other post', nonce)
@@ -2697,55 +2806,65 @@ def seed_rows(run_id, login_email):
     }
 
 
-def af_wait_for(job, ready, attempts=10):
+AF_JOB_WAIT_SECONDS = 10.0
+
+
+def run_job_until(job, ready, seconds=AF_JOB_WAIT_SECONDS):
     """Run one of the app's scheduler jobs until `ready()` says its result holds the rows just seeded.
 
-    run_job answers None while another runner holds the lease, and parallel seed calls of one QA run
-    do take it, so a call retries: the job that ran first may have read the posts before they were committed.
+    run_job answers None while another runner holds the lease, and parallel seed calls do take it, so a
+    call asks again for at most `seconds` in all (the whole seed has 60). `ready()` is asked after every
+    try, because a run of another call lists these rows too. A job that is still not ready then is said
+    on stderr and left to the scenario that reads it, which fails on its own rows, not the whole seed.
+    Only a job that raises stops the seed.
     """
     jobs = importlib.import_module('app.jobs')
-    for _ in range(attempts):
-        result = jobs.run_job(job)
+    deadline = time.monotonic() + seconds
+    while True:
+        jobs.run_job(job)
         db.session.rollback()
-        if result is not None and ready():
+        if ready():
             return True
-        time.sleep(1)
-    log(f'the {job} job did not list the QA rows')
-    return False
+        if time.monotonic() >= deadline:
+            log(f'the {job} job did not list the QA rows in {seconds:g} s')
+            return False
+        time.sleep(0.25)
 
 
 def seed_ai_feed(run_id, login_email):
-    """The af_* values of build_ai_feed, or {} when the app has none of the AI feed and creators schema."""
+    """The af_* values of build_ai_feed, or {} when the app has none of the AI feed and creators schema.
+
+    A part of it that fails stops the seed (SeedFailed, see build_ai_feed): a seed that leaves af_* values
+    out only fails the scenarios that read them one by one, on an unknown secret and not on the cause.
+    """
     if not hasattr(User, 'is_bot'):
         log('the app has no creator agents: no AI feed rows')
         return {}
-    try:
-        return build_ai_feed(run_id, login_email)
-    except (Exception, SystemExit) as error:
-        db.session.rollback()
-        log(f'the AI feed rows were not made: {error!r}')
-        return {}
+    return build_ai_feed(run_id, login_email)
 
 
 def build_ai_feed(run_id, login_email):
     """Add the rows the hashtag, For-you, digest, article, agent, translation and practice scenarios start from.
 
-    Written against the frozen contract of the plan "AI feed and creators" (epic M0N-93) before its code was
-    on main: a service is called only where the contract froze its signature, every other row is a plain
-    INSERT into a table the contract names, with the columns it lists. Each part is made on its own, so a
-    contract mismatch costs only the scenarios of that part their af_* keys, never the seed of other suites.
+    A service of the app makes a row wherever it has one (users' mutes and likes, articles and their
+    slugs, a content plan's kept idea, reports, digest tracking, usage counters, the For-you lists of the
+    viewers). The rest are plain INSERTs into tables the app only fills from a job or a model's answer
+    (a tag summary, a digest, a content plan, an agent and its drafts, a translation, practice rooms,
+    turns and reports): every column of them is one of app/models.py and of migration a5c9e2b73d18, and
+    every NOT NULL column is given or has a server default. Each part is made on its own transaction and
+    named in the `[part] n values` line; the first one that fails stops the seed (SeedFailed), because
+    the scenarios cannot start from a half-made set.
     Everything is per call (a nonce in every name), except the role users, who are one per QA run and whose
     rows carry the nonce too. Personas that call the JSON API (aXXX) have a generated password, printed.
     The values the model would write (a tag summary, a translation, a report) are written here the way
     the app stores them, because QA cannot depend on a model's answer.
     """
-    tag = f'QA RUN {run_id}'
+    tag = qa_tag(run_id)
     run = slug(run_id)
     nonce = secrets.token_hex(4)
     now = datetime.now(timezone.utc)
     stamp = naive_utc(now)
     local, domain = login_email.split('@', 1)
-    username_length = User.__table__.c.username.type.length
     out = {}
     bag = {}
 
@@ -2758,9 +2877,7 @@ def build_ai_feed(run_id, login_email):
     def ensure_user(username, email, **flags):
         user = find_user_by_email(email)
         if user is None:
-            if len(username) > username_length:
-                raise RuntimeError(f'{username} is too long to be a username')
-            db.session.add(User(username=username, email=email,
+            db.session.add(User(username=fit_username(username, email), email=email,
                                 password_hash=UNUSABLE_PASSWORD_HASH, **flags))
             try:
                 db.session.commit()
@@ -2792,7 +2909,7 @@ def build_ai_feed(run_id, login_email):
         """A user that signs in to the API: its username and generated password are printed as af_<label>_*."""
         user = make_user(label, **flags)
         password = secrets.token_urlsafe(12)
-        user.set_password(password)
+        set_persona_password(user, password)
         bag[f'af_{label}_username'] = user.username
         bag[f'af_{label}_password'] = password
         bag[f'af_{label}_id'] = user.id
@@ -2812,14 +2929,16 @@ def build_ai_feed(run_id, login_email):
 
     def part(name, build):
         bag.clear()
+        began = time.monotonic()
         try:
             values = build()
             db.session.commit()
-            out.update(bag)
-            out.update(values or {})
-        except (Exception, SystemExit) as error:
+        except (Exception, SystemExit):
             db.session.rollback()
-            log(f'the AI feed rows of {name} were not made: {error!r}')
+            raise part_failed(f'AI feed: {name}') from None
+        out.update(bag)
+        out.update(values or {})
+        log(f'[AI feed: {name}] {len(bag) + len(values or {})} values in {time.monotonic() - began:.1f}s')
 
     authors = []
 
@@ -2880,7 +2999,7 @@ def build_ai_feed(run_id, login_email):
                       minutes_ago=6 + number * 3)
         persona('apr')
         db.session.commit()
-        af_wait_for('trending', lambda: scalar(
+        run_job_until('trending', lambda: scalar(
             'SELECT COUNT(*) FROM trending_entry e JOIN tag t ON t.id = e.tag_id WHERE t.name = :n',
             n=hot))
         return {'af_hot_tag': hot, 'af_hid_tag': hidden, 'af_blk_tag': blocked}
@@ -2896,6 +3015,7 @@ def build_ai_feed(run_id, login_email):
 
     def for_you_part():
         from app.models import UserBlock
+        for_you = importlib.import_module('app.feed.for_you')
         likes = importlib.import_module('app.feed.likes')
         mutes = importlib.import_module('app.feed.mutes')
         top, mid, none, hidden, muted, blocked = (make_user(f'fy{number}') for number in range(6))
@@ -2916,9 +3036,12 @@ def build_ai_feed(run_id, login_email):
             mutes.mute_user(viewer, muted)
             db.session.merge(UserBlock(blocker_id=viewer.id, blocked_id=blocked.id))
         db.session.commit()
-        af_wait_for('for_you', lambda: all(scalar(
-            'SELECT COUNT(*) FROM for_you_entry WHERE user_id = :u', u=viewer.id)
-            for viewer in viewers))
+        # The app's For-you job rebuilds the list of every user seen in the last week, hundreds of them in a
+        # database the parallel calls share, and takes a lease the other calls wait for: so the lists of
+        # the two viewers are rebuilt with the same function the job runs for each user.
+        week_likes = importlib.import_module('app.feed.ranking').WeekLikes(stamp)
+        for viewer in viewers:
+            for_you.refresh_user(viewer, stamp, week_likes)
         return {'af_fy_top_id': made['top'].id, 'af_fy_top_body': made['top'].body,
                 'af_fy_hidden_id': made['hidden'].id, 'af_fy_hidden_body': made['hidden'].body,
                 'af_fy_muted_id': made['muted'].id, 'af_fy_muted_body': made['muted'].body,
@@ -3157,7 +3280,7 @@ def build_ai_feed(run_id, login_email):
             usage.reserve('translate', limited.id, 30, 'hour')
         # The counter is the UTC clock hour: fill the next hour's too, in case the hour turns before the test.
         sql('INSERT INTO usage_counter (scope, subject_id, bucket, count) VALUES (:s, :u, :b, 30)',
-            s='translate', u=limited.id, b=(now + timedelta(hours=1)).strftime('hour:%Y-%m-%dT%H'))
+            s='translate', u=limited.id, b=(now + timedelta(hours=1)).strftime(usage.BUCKETS['hour']))
 
         editor = persona('aped')
         values['af_ed_post_id'] = make_post(editor, 'editable post', minutes_ago=1).id
@@ -3238,7 +3361,79 @@ def build_ai_feed(run_id, login_email):
     return out
 
 
+def schema_is_current():
+    """Whether the database is at the head of the app's migrations, so that upgrade() has nothing to do."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    config = current_app.extensions['migrate'].migrate.get_config(None)
+    heads = set(ScriptDirectory.from_config(config).get_heads())
+    with db.engine.connect() as connection:
+        current = set(MigrationContext.configure(connection).get_current_heads())
+    return bool(heads) and current == heads
+
+
+def ensure_schema():
+    """Migrate the database when it is not current: the app has done it before it listens, so usually not at all.
+
+    Alembic is not made to run four times at once, and four calls start together, so a migration that is
+    still due runs under a lock, and the second call finds it done. Any trouble reading the revisions
+    falls back to upgrade(), as the seed always did.
+    """
+    try:
+        if schema_is_current():
+            log('the schema is current: nothing to migrate')
+            return
+    except Exception:
+        log(f'could not read the schema revision, migrating: {traceback.format_exc()}')
+    with run_lock(SCHEMA_LOCK_KEY):
+        try:
+            if schema_is_current():
+                log('the schema was migrated by another call')
+                return
+        except Exception:
+            log('could not read the schema revision under the lock, migrating')
+        upgrade()
+
+
+def make_ids(run_id, login_email, began):
+    """Every part of the seed in order: their values as one dict, each part timed on stderr.
+
+    The af_* and ce_* parts raise SeedFailed themselves. The older parts keep their own rule, that a part
+    that fails leaves only its own values out (the traceback is on stderr): an exception that gets
+    through here is a failure of the seed itself, and is named after the part it came from.
+    """
+    parts = (
+        ('rows', lambda: seed_rows(run_id, login_email)),
+        ('legacy import', lambda: seed_legacy_import(run_id)),
+        ('moderation', lambda: seed_moderation(run_id, login_email)),
+        ('AI moderation', lambda: seed_ai_moderation(run_id)),
+        ('direct messages', lambda: seed_direct_messages(run_id, login_email)),
+        ('events', lambda: seed_events(run_id, login_email)),
+        ('AI feed', lambda: seed_ai_feed(run_id, login_email)),
+        ('creator economy', lambda: seed_creator_economy(run_id)),
+    )
+    out = {}
+    for name, build in parts:
+        started = time.monotonic()
+        log(f'[{name}] start at {started - began:.1f}s')
+        try:
+            values = build()
+        except SeedFailed:
+            raise
+        except (Exception, SystemExit):
+            db.session.rollback()
+            raise part_failed(name) from None
+        repeated = sorted(set(values) & set(out))
+        if repeated:
+            log(f'[{name}] prints {len(repeated)} keys an earlier part printed, the later value wins: '
+                f'{", ".join(repeated[:5])}')
+        out.update(values)
+        log(f'[{name}] {len(values)} values in {time.monotonic() - started:.1f}s')
+    return out
+
+
 def main(args):
+    began = time.monotonic()
     run_id = args[0].strip() if args else ''
     login_email = args[1] if len(args) > 1 else ''
     if not run_id or not run_id.isprintable():
@@ -3246,20 +3441,21 @@ def main(args):
     if not QA_EMAIL.match(login_email):
         fail('the login email must be a qa+* address')
 
-    app = create_app()
-    # Whatever the app or its libraries print must not reach the JSON on stdout.
-    with app.app_context(), contextlib.redirect_stdout(sys.stderr):
-        # A fresh QA database has no schema yet; this is a no-op when the app has already migrated it.
-        upgrade()
-        out = seed_rows(run_id, login_email)
-        out.update(seed_legacy_import(run_id))
-        out.update(seed_moderation(run_id, login_email))
-        out.update(seed_ai_moderation(run_id))
-        out.update(seed_direct_messages(run_id, login_email))
-        out.update(seed_events(run_id, login_email))
-        out.update(seed_ai_feed(run_id, login_email))
-        out.update(seed_creator_economy(run_id))
-    sys.stdout.write(json.dumps(out) + '\n')
+    try:
+        app = create_app()
+        # Whatever the app or its libraries print must not reach the JSON on stdout.
+        with app.app_context(), contextlib.redirect_stdout(sys.stderr):
+            ensure_schema()
+            ids = seed_ids(make_ids(run_id, login_email, began))
+    except SeedFailed as error:
+        sys.stderr.write(error.detail.rstrip('\n') + '\n')
+        fail(f'FAILED in [{error.part}] after {time.monotonic() - began:.1f}s: '
+             f'{error.detail.strip().splitlines()[-1][:300]}')
+    except Exception as error:
+        sys.stderr.write(traceback.format_exc())
+        fail(f'FAILED after {time.monotonic() - began:.1f}s: {error!r:.300}')
+    log(f'seeded {len(ids)} ids in {time.monotonic() - began:.1f}s')
+    sys.stdout.write(json.dumps(ids) + '\n')
 
 
 if __name__ == '__main__':
