@@ -110,7 +110,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
                 <a href="{{ url_for('main.user', username=post.author.username) }}" aria-hidden="true" tabindex="-1">
-                    <img src="{{ post.author.avatar(70) }}" width="70" height="70" alt="" />
+                    <img src="{{ post.author.avatar(70) }}" width="70" height="70" alt="" data-load-deadline />
                 </a>
             </td>
             <td>
@@ -1042,6 +1042,12 @@ class NotificationPollTests(WebCase):
         self.assertIn('const POLL_MS = 10000;', html)
         self.assertNotIn('setInterval(async', html)
 
+    def test_the_first_poll_waits_past_the_time_a_page_takes_to_settle(self):
+        html = self.get_html('/index')
+        self.assertIn('const FIRST_POLL_MS = 30000;', html)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
+        self.assertEqual(html.count('setTimeout(poll,'), 2)
+
     def test_the_page_starts_polling_after_its_newest_notification(self):
         with self.app.app_context():
             alice = db.session.get(User, self.alice_id)
@@ -1060,6 +1066,19 @@ class NotificationPollTests(WebCase):
             db.session.commit()
         html = self.get_html('/index')
         self.assertIn('width="70" height="70" alt=""', html)
+
+    def test_a_stalled_avatar_gets_the_fallback_at_a_deadline(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            db.session.add(Post(body='hello there', author=alice))
+            db.session.commit()
+        html = self.get_html('/index')
+        self.assertIn('alt="" data-load-deadline />', html)
+        path = os.path.join(ROOT, 'app', 'static', 'image_fallback.js')
+        with open(path, encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertIn('const LOAD_DEADLINE_MS = 5000;', script)
+        self.assertIn("img[data-load-deadline]", script)
 
 
 class PostFormTests(WebCase):

@@ -291,6 +291,11 @@
 
       {% if current_user.is_authenticated %}
       function initialize_notifications() {
+        // The page is rendered with the current unread count, so the first
+        // check is not needed while it loads: it waits well past the time a
+        // page takes to settle, and a message that arrives meanwhile shows up
+        // on that check instead of a request going out mid-load.
+        const FIRST_POLL_MS = 30000;
         const POLL_MS = 10000;
         let since = {{ notification_cursor|tojson }};
         async function poll() {
@@ -319,7 +324,7 @@
             setTimeout(poll, POLL_MS);
           }
         }
-        setTimeout(poll, POLL_MS);
+        setTimeout(poll, FIRST_POLL_MS);
       }
       document.addEventListener('DOMContentLoaded', initialize_notifications);
       {% endif %}

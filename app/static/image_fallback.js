@@ -5,6 +5,11 @@
     return;
   }
 
+  // An image marked data-load-deadline that is still loading after this long
+  // gets the fallback, so a stalled request cannot change the page long after
+  // the rest of it has settled.
+  const LOAD_DEADLINE_MS = 5000;
+
   function swap(image) {
     if (image.dataset.fallbackApplied === 'true') {
       return;
@@ -20,6 +25,14 @@
       swap(event.target);
     }
   }, true);
+
+  document.querySelectorAll('img[data-load-deadline]').forEach(function (image) {
+    setTimeout(function () {
+      if (!image.complete) {
+        swap(image);
+      }
+    }, LOAD_DEADLINE_MS);
+  });
 
   // An image that failed before this deferred script ran fired its error
   // event with nobody listening.
