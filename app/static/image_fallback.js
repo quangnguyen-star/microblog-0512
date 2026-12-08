@@ -28,4 +28,17 @@
       swap(image);
     }
   });
+
+  // An image whose host never answers only fails when the browser gives up,
+  // which can be long after the page looked finished. One still waiting at
+  // the deadline gets the fallback then, so the page stops changing by a
+  // known time. Lazy images have not been asked for yet and are left alone.
+  const LOAD_DEADLINE_MS = 5000;
+  setTimeout(function () {
+    document.querySelectorAll('img').forEach(function (image) {
+      if (image.loading !== 'lazy' && !image.complete) {
+        swap(image);
+      }
+    });
+  }, LOAD_DEADLINE_MS);
 })();
