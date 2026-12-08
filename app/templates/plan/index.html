@@ -32,7 +32,7 @@
                 <a class="text-truncate" style="min-width: 0" href="{{ url_for('main.plan_page', plan_id=plan.id) }}" title="{{ plan.brief }}" data-testid="plan-link-{{ plan.id }}">{{ plan.brief }}</a>
                 <span class="text-nowrap">
                     <span class="badge text-bg-secondary" data-testid="plan-status-{{ plan.id }}">{{ _('Ready') if plan.status == 'ready' else _('Done') }}</span>
-                    <span class="small text-body-secondary">{{ moment(plan.created_at).fromNow() }}</span>
+                    <time class="small text-body-secondary" datetime="{{ plan.created_at.strftime('%Y-%m-%dT%H:%M:%SZ') }}" data-testid="plan-time-{{ plan.id }}">{{ plan.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</time>
                 </span>
             </li>
             {% endfor %}

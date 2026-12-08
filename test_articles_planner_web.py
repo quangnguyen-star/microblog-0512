@@ -268,6 +268,16 @@ class PlanPageTests(PlanWebCase):
         self.assertIn('setTimeout(poll, FIRST_POLL_MS);', page)
         self.assertNotIn('setInterval(async', page)
 
+    def test_a_listed_plan_shows_its_time_without_a_script(self):
+        plan_id = self.made_plan()
+        page = text_of(self.client.get('/plan'))
+        self.assertRegex(
+            cell(page, 'plan-time-%d' % plan_id),
+            r'^\d{4}-\d\d-\d\d \d\d:\d\d UTC$')
+        self.assertRegex(
+            page, r'<time [^>]*datetime="\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
+        self.assertNotIn('data-timestamp=', page)
+
     def test_a_new_user_sees_an_empty_state_and_no_slots(self):
         page = text_of(self.client.get('/plan'))
         self.assertIn('data-testid="plan-empty"', page)
