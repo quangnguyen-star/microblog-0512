@@ -12,7 +12,7 @@ from flask_babel import _
 from flask_login import current_user, login_required
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
-from app import csrf, db
+from app import db
 from app.articles import ArticleError, analytics as stats
 from app.articles.service import validate_cta
 from app.main import bp
@@ -124,14 +124,15 @@ def article_cta(article_id, token):
 
 
 @bp.route('/a/<int:article_id>/read', methods=['POST'])
-@csrf.exempt
 def article_read(article_id):
     """Count a read of an article, sent by static/article_read.js when the
     reader has scrolled most of the way down. The answer is 204 whether or
     not it counted, so it says nothing about an article that is not public,
-    and a failure to count is no different. It needs no sign-in and has no
-    session to ride on, so it carries no CSRF token: all it can do is add one
-    to a counter."""
+    and a failure to count is no different. It needs no sign-in, but it is
+    checked like every other POST: the script asks for a token of the
+    reader's own session (`GET /csrf-token/public`) just before it sends the
+    beacon, because the page itself is cached for anyone and cannot carry
+    one."""
     article = article_or_none(article_id)
     if article is not None:
         try:

@@ -491,15 +491,35 @@ class CsrfTests(WebCase):
         self.assertEqual(self.user_row(self.alice),
                          (True, 3, 'Europe/London'))
 
-    def test_unsubscribing_needs_no_token_and_no_session(self):
+    def test_unsubscribing_needs_the_token_of_the_page_but_no_sign_in(self):
         reader = self.make_user('reader', digest_enabled=True)
         _, token = self.make_digest(reader)
-        response = self.app.test_client().post(
-            '/d/%s/unsubscribe' % token,
-            data='List-Unsubscribe=One-Click',
-            content_type='application/x-www-form-urlencoded')
+        address = '/d/%s/unsubscribe' % token
+        client = self.app.test_client()
+        refused = client.post(address)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('data-testid="csrf-error"',
+                      refused.get_data(as_text=True))
+        self.assertTrue(self.user_row(reader)[0])
+        page = client.get(address)
+        self.assertEqual(page.headers['Referrer-Policy'], 'same-origin')
+        form = self.form_of(page.get_data(as_text=True), address)
+        response = client.post(address, data={'csrf_token': self.token_of(form)})
         self.assertEqual(response.status_code, 200)
+        self.assertIn('data-testid="unsubscribe-done"',
+                      response.get_data(as_text=True))
         self.assertFalse(self.user_row(reader)[0])
+
+    def test_a_token_of_another_session_does_not_unsubscribe(self):
+        reader = self.make_user('reader', digest_enabled=True)
+        _, token = self.make_digest(reader)
+        address = '/d/%s/unsubscribe' % token
+        page = self.app.test_client().get(address).get_data(as_text=True)
+        response = self.app.test_client().post(
+            address, data={'csrf_token': self.token_of(
+                self.form_of(page, address))})
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(self.user_row(reader)[0])
 
 
 class PermalinkTests(WebCase):
@@ -757,7 +777,7 @@ class DigestLinkTests(FeedWebCase):
         self.assertIn('data-testid="unsubscribe-confirm"', html)
         self.assertIn('action="/d/%s/unsubscribe"' % self.token, html)
         self.assertNotIn('data-testid="unsubscribe-done"', html)
-        self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
+        self.assertEqual(response.headers['Referrer-Policy'], 'same-origin')
         self.assertTrue(self.user_row(self.reader)[0])
         with self.app.app_context():
             self.assertIsNone(db.session.get(

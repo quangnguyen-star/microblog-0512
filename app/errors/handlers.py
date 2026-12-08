@@ -72,14 +72,21 @@ def previous_page():
     return safe_next_url(target)
 
 
+# POSTs that never needed a sign-in. A refusal there shows the message, as on
+# the auth pages, because the visitor has no account to sign in to.
+OPEN_ENDPOINTS = {'main.digest_unsubscribe', 'main.article_read'}
+
+
 @bp.app_errorhandler(CSRFError)
 def csrf_error(error):
     """A form or a script that posted without the page's CSRF token, or with
     one that is wrong or too old. Someone who is signed out has a session
-    that ended, so they are sent to sign in the way login_required does; a
-    script is told to reload; a browser gets a page that says the same, with
-    a way back to the page the form was on."""
-    if not current_user.is_authenticated and request.blueprint != 'auth':
+    that ended, so they are sent to sign in the way login_required does,
+    unless the page was open to them without; a script is told to reload; a
+    browser gets a page that says the same, with a way back to the page the
+    form was on."""
+    if not current_user.is_authenticated and request.blueprint != 'auth' \
+            and request.endpoint not in OPEN_ENDPOINTS:
         return login.unauthorized()
     message = _('The form has expired. Reload the page and try again.')
     if request.is_json or request.accept_mimetypes.best == 'application/json':

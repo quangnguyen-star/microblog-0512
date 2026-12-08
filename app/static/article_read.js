@@ -16,6 +16,23 @@ function initializeArticleRead() {
     return Math.min(Math.max((window.innerHeight - box.top) / box.height, 0), 1);
   };
 
+  // The page is cached for every reader, so it holds no CSRF token: the
+  // token of this reader's own session is asked for just before the beacon.
+  const sendRead = () => {
+    fetch(article.dataset.tokenEndpoint, {
+      credentials: 'same-origin',
+      cache: 'no-store'
+    })
+      .then((issued) => issued.json())
+      .then((issued) => fetch(article.dataset.readEndpoint, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: {'X-CSRFToken': issued.csrf_token}
+      }))
+      .catch(() => {});
+  };
+
   const check = () => {
     if (sent || progress() < ARTICLE_READ_THRESHOLD) {
       return;
@@ -23,11 +40,7 @@ function initializeArticleRead() {
     sent = true;
     window.removeEventListener('scroll', check);
     window.removeEventListener('resize', check);
-    fetch(article.dataset.readEndpoint, {
-      method: 'POST',
-      credentials: 'same-origin',
-      keepalive: true
-    }).catch(() => {});
+    sendRead();
   };
 
   window.addEventListener('scroll', check, {passive: true});

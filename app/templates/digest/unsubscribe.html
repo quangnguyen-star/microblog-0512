@@ -5,6 +5,7 @@
     {% if subscribed %}
     <p data-testid="unsubscribe-prompt">{{ _('Stop sending the weekly digest to your email address?') }}</p>
     <form method="post" action="{{ url_for('main.digest_unsubscribe', token=token) }}" data-testid="unsubscribe-form">
+        {{ form.hidden_tag() }}
         <button type="submit" class="btn btn-primary" data-testid="unsubscribe-confirm">{{ _('Unsubscribe') }}</button>
     </form>
     {% elif just_now %}

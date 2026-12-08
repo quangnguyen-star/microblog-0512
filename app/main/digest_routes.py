@@ -7,7 +7,7 @@ from flask import abort, flash, make_response, redirect, render_template, \
 from flask_babel import _
 from flask_login import current_user, login_required
 from werkzeug.urls import iri_to_uri
-from app import csrf, db
+from app import db
 from app.digest import DigestError, tracking
 from app.digest.preferences import (
     WEEKDAYS, digest_settings, selected_timezone, timezone_choices,
@@ -128,15 +128,14 @@ def digest_open(token):
 
 
 @bp.route('/d/<token>/unsubscribe', methods=['GET', 'POST'])
-@csrf.exempt
 def digest_unsubscribe(token):
     """Turn the digest off for whoever it was sent to, without signing in and
     however old the digest is. A GET only shows the page with the button:
     mail scanners and link previews fetch every link of a message, and one
     that unsubscribed on a GET would unsubscribe readers who never clicked.
-    The POST is the unsubscribe, and is what a mail client's one-click
-    List-Unsubscribe request sends, so it carries no CSRF token: the token in
-    the address is the credential."""
+    The POST is the unsubscribe, sent by the button of that page with the
+    CSRF token of the session the page started, and it needs no sign-in: the
+    token in the address is the credential."""
     digest = tracking.digest_of(token_or_404(token))
     if digest is None:
         abort(404)
@@ -150,9 +149,12 @@ def digest_unsubscribe(token):
         subscribed = bool(reader and reader.digest_enabled)
     response = make_response(render_template(
         'digest/unsubscribe.html', title=_('Weekly digest'), token=token,
-        subscribed=subscribed, just_now=just_now))
+        subscribed=subscribed, just_now=just_now, form=EmptyForm()))
     response.headers['Cache-Control'] = 'no-store'
-    response.headers['Referrer-Policy'] = 'no-referrer'
+    # Nothing leaves the site with the token in its address, but the button's
+    # own POST still sends the page as its referrer, which the CSRF check
+    # reads over HTTPS.
+    response.headers['Referrer-Policy'] = 'same-origin'
     return response
 
 

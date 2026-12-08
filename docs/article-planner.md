@@ -17,7 +17,7 @@ show what they say.
 | `/analytics` | signed in | Your last 7 days: a row for each published article with activity, and the totals. |
 | `/admin/article-stats` | admin (403 for anyone else) | The last 30 days across the site: the 20 most viewed articles and the 20 call-to-action domains with the most clicks. |
 | `/c/<article id>/<token>` | anyone | Counts a click on the call to action and redirects (302) to its link. |
-| `POST /a/<article id>/read` | anyone | The read beacon. Always 204, whether or not it counted. |
+| `POST /a/<article id>/read` | anyone | The read beacon, with the `X-CSRFToken` of the reader's session. Always 204, whether or not it counted. |
 
 An idea has its own number `n`, 1 to 8, which is never renumbered: discarding
 idea 2 leaves idea 3 as 3. The test ids of the plan page use it with the plan
@@ -137,6 +137,11 @@ click are counted:
   `data-read-endpoint="{{ url_for('main.article_read', article_id=article.id) }}"`;
   the beacon measures how much of that element has come up past the bottom of
   the window, so it wraps the article and nothing else;
+- the same element has `data-token-endpoint="{{ url_for('main.public_csrf_token_json') }}"`:
+  the page is cached for every anonymous reader, so it cannot hold a CSRF token,
+  and the beacon asks `GET /csrf-token/public` (`no-store`) for the token of the
+  reader's own session just before it posts, and sends it as `X-CSRFToken`. A
+  beacon without a good token is a 400, which the script ignores;
 - the page loads the beacon with
   `<script src="{{ url_for('static', filename='article_read.js') }}" defer></script>`
   in `{% block head %}` (`base.html` has no scripts block); `defer` keeps it from

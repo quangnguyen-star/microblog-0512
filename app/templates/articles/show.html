@@ -14,7 +14,7 @@
 {% endblock %}
 
 {% block content %}
-    <article data-testid="article-{{ article.id }}" data-read-endpoint="{{ url_for('main.article_read', article_id=article.id) }}">
+    <article data-testid="article-{{ article.id }}" data-read-endpoint="{{ url_for('main.article_read', article_id=article.id) }}" data-token-endpoint="{{ url_for('main.public_csrf_token_json') }}">
         {% if banner %}
         <div class="alert alert-warning" role="status" data-testid="article-banner">{{ banner }}</div>
         {% endif %}

@@ -265,13 +265,53 @@ class ExemptionTests(CsrfCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()['token'])
 
-    def test_the_read_beacon_needs_no_token_or_session(self):
+
+
+class AnonymousPostTests(CsrfCase):
+    def public_token(self, client):
+        response = client.get('/csrf-token/public')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        return response.get_json()['csrf_token']
+
+    def test_the_read_beacon_without_a_token_is_refused_not_sent_to_sign_in(
+            self):
         response = self.app.test_client().post('/a/999999/read')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('data-testid="csrf-error"',
+                      response.get_data(as_text=True))
+
+    def test_the_read_beacon_with_the_token_of_its_session_is_counted(self):
+        client = self.app.test_client()
+        response = client.post('/a/999999/read', headers={
+            'X-CSRFToken': self.public_token(client)})
         self.assertEqual(response.status_code, 204)
 
-    def test_the_one_click_unsubscribe_needs_no_token_or_session(self):
+    def test_the_read_beacon_with_the_token_of_another_session_is_refused(
+            self):
+        token = self.public_token(self.app.test_client())
+        response = self.app.test_client().post(
+            '/a/999999/read', headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 400)
+
+    def test_the_unsubscribe_without_a_token_is_refused_whatever_the_digest(
+            self):
         response = self.app.test_client().post('/d/nosuchtoken/unsubscribe')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('data-testid="csrf-error"',
+                      response.get_data(as_text=True))
+
+    def test_the_unsubscribe_with_a_token_reaches_the_digest_lookup(self):
+        client = self.app.test_client()
+        response = client.post(
+            '/d/nosuchtoken/unsubscribe',
+            data={'csrf_token': self.public_token(client)})
         self.assertEqual(response.status_code, 404)
+
+    def test_a_page_that_needs_a_sign_in_still_sends_to_it(self):
+        response = self.app.test_client().post('/follow/bob')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/auth/login', response.headers['Location'])
 
 
 class OversizeTests(CsrfCase):
@@ -396,9 +436,10 @@ class PageTokenTests(CsrfCase):
         self.assertIn('[data-testid="csrf-error"]',
                       source_of('app', 'static', 'content_plan.js'))
 
-    def test_the_read_beacon_script_still_sends_no_token(self):
-        self.assertNotIn('CSRF', source_of('app', 'static',
-                                           'article_read.js'))
+    def test_the_read_beacon_script_asks_for_a_token_and_sends_it(self):
+        source = source_of('app', 'static', 'article_read.js')
+        self.assertIn('dataset.tokenEndpoint', source)
+        self.assertIn("'X-CSRFToken': issued.csrf_token", source)
 
 
 class SwitchedOffTests(CsrfCase):

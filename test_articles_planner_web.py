@@ -1187,6 +1187,7 @@ class ArticlePageWiringTests(WebTestCase):
         tag = re.search(r'<article\b[^>]*>', page).group(0)
         self.assertIn('data-testid="article-%d"' % self.article, tag)
         self.assertIn('data-read-endpoint="/a/%d/read"' % self.article, tag)
+        self.assertIn('data-token-endpoint="/csrf-token/public"', tag)
         script = re.search(
             r'<script\b[^>]*\bsrc="/static/article_read\.js[^"]*"[^>]*>',
             page)
