@@ -503,7 +503,7 @@ class RenderCase(GifTestBase):
                 images = gif_images(html)
                 self.assertEqual(len(images), 1)
                 self.assertIn('src="%s"' % GIF, images[0])
-                self.assertIn('loading="lazy"', images[0])
+                self.assertNotIn('loading="lazy"', images[0])
 
     def test_image_sits_under_the_text_outside_the_post_span(self):
         html = self.get_html('/index')
