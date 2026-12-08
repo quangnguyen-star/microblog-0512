@@ -1042,6 +1042,12 @@ class NotificationPollTests(WebCase):
         self.assertIn('const POLL_MS = 10000;', html)
         self.assertNotIn('setInterval(async', html)
 
+    def test_the_first_poll_waits_past_the_time_a_page_takes_to_settle(self):
+        html = self.get_html('/index')
+        self.assertIn('const FIRST_POLL_MS = 30000;', html)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', html)
+        self.assertEqual(html.count('setTimeout(poll,'), 2)
+
     def test_the_page_starts_polling_after_its_newest_notification(self):
         with self.app.app_context():
             alice = db.session.get(User, self.alice_id)
