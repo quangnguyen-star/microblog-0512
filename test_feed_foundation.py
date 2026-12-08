@@ -1032,6 +1032,28 @@ class InboxTests(WebCase):
         self.assertNotIn('You have a new notification.', html)
 
 
+class NotificationPollTests(WebCase):
+    def test_a_user_without_notifications_has_cursor_zero(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            self.assertEqual(alice.latest_notification_timestamp(), 0)
+        html = self.get_html('/index')
+        self.assertIn('let since = 0;', html)
+        self.assertIn('const POLL_MS = 10000;', html)
+        self.assertNotIn('setInterval(async', html)
+
+    def test_the_page_starts_polling_after_its_newest_notification(self):
+        with self.app.app_context():
+            alice = db.session.get(User, self.alice_id)
+            first = alice.add_notification('unread_message_count', 2)
+            first.timestamp = 100.5
+            second = alice.add_notification('task_progress', {'progress': 5})
+            second.timestamp = 200.25
+            db.session.commit()
+            self.assertEqual(alice.latest_notification_timestamp(), 200.25)
+        self.assertIn('let since = 200.25;', self.get_html('/index'))
+
+
 class PostFormTests(WebCase):
     def test_the_home_page_offers_the_content_warning_field(self):
         html = self.get_html('/index')
