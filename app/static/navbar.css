@@ -1,0 +1,14 @@
+/* The top navbar carries too many links to sit on one row, so at the desktop
+   breakpoint let them wrap inside the container instead of running past the
+   right edge of the viewport. The first list takes whatever the account links
+   on the right leave over, and wraps within it. */
+@media (min-width: 992px) {
+  .navbar-expand-lg .navbar-collapse > .navbar-nav {
+    flex-wrap: wrap;
+  }
+
+  .navbar-expand-lg .navbar-collapse > .navbar-nav:first-child {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
