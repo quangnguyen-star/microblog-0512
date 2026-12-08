@@ -35,6 +35,7 @@ from app.posts_ext.translation import SUPPORTED_LANGUAGES
 from app.posts_ext.warnings import set_content_warning
 
 SCRIPT_KEY = 'post_ext.script_sent'
+LINE_BREAKS = str.maketrans('', '', '\r\n')
 
 LANGUAGE_LABELS = {
     'en': _l('English'),
@@ -273,12 +274,16 @@ def warning_to_save(post, form):
     rendered with (`shown_warning`) is not an edit: the warning as it stands,
     which edit_post does not check again, or None when there is none. A
     changed field is an explicit edit, a blank one removing the warning, and
-    so is a form with no `shown_warning` to compare with."""
+    so is a form with no `shown_warning` to compare with. A browser drops the
+    line breaks of a warning from a text input and keeps them in a hidden
+    field, so a legacy warning of two lines comes back as `twolines` beside
+    `shown_warning` `two\\r\\nlines`: that is still an untouched field."""
     if warning_locked(post):
         return KEEP_WARNING
     submitted = form.content_warning.data
+    shown = form.shown_warning.data
     if 'shown_warning' not in request.form \
-            or form.shown_warning.data != submitted:
+            or submitted not in (shown, shown.translate(LINE_BREAKS)):
         return submitted
     return post.content_warning
 

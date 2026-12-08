@@ -1094,6 +1094,54 @@ class EditWebTests(PostExtCase):
                 self.assertEqual(
                     self.count_audit('content_warning_added', mine), 0)
 
+    def browser_fields(self, client, post_id):
+        """The warning fields as a browser sends them back: the text input
+        has lost the line breaks of its value, the hidden field kept them,
+        and the submission writes each one as CR LF."""
+        fields = self.rendered_form(client, post_id)
+        return {
+            'content_warning': re.sub(
+                r'[\r\n]', '', fields['content_warning']),
+            'shown_warning': re.sub(
+                r'\r\n|\r|\n', '\r\n', fields['shown_warning'])}
+
+    def test_a_browser_dropping_line_breaks_from_the_field_leaves_the_warning(
+            self):
+        for warning in ('two\nlines', 'two\rlines', 'a\r\nb\nc'):
+            with self.subTest(warning=warning):
+                mine = self.make_post(self.alice, 'a body',
+                                      content_warning=warning)
+                fields = self.browser_fields(self.alice_client, mine)
+                self.assertNotEqual(fields['content_warning'],
+                                    fields['shown_warning'])
+                response = self.submit(self.alice_client, mine, fields,
+                                       'a new body')
+                self.assertEqual(response.status_code, 302)
+                saved = self.get_post(mine)
+                self.assertEqual(saved['body'], 'a new body')
+                self.assertEqual(saved['content_warning'], warning)
+                self.assertEqual(
+                    self.count_audit('content_warning_removed', mine), 0)
+                self.assertEqual(
+                    self.count_audit('content_warning_added', mine), 0)
+
+    def test_a_changed_field_is_still_an_edit_after_the_browser_dropped_breaks(
+            self):
+        mine = self.make_post(self.alice, 'a body',
+                              content_warning='two\nlines')
+        fields = self.browser_fields(self.alice_client, mine)
+        response = self.submit(
+            self.alice_client, mine, dict(fields, content_warning='twolinez'),
+            'a body')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.get_post(mine)['content_warning'], 'twolinez')
+        again = self.make_post(self.alice, 'a body',
+                               content_warning='two\nlines')
+        fields = self.browser_fields(self.alice_client, again)
+        self.submit(self.alice_client, again,
+                    dict(fields, content_warning=''), 'a body')
+        self.assertIsNone(self.get_post(again)['content_warning'])
+
     def test_a_warning_with_a_line_break_or_tab_is_400_and_the_form_is_kept(
             self):
         for warning in ('two\nlines', 'tab\there'):
