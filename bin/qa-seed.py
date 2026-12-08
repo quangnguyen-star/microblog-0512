@@ -48,14 +48,17 @@ translation, content warnings, edits and practice rooms, made by the app's own s
 exists and by plain INSERTs, whose columns are the ones of app/models.py and migration a5c9e2b73d18,
 into the tables the app has no service for (the rows a model would write, such as a summary, a digest
 or a practice report).
+It always prints the sc_* values the security scenarios start from (see seed_security): an API persona
+with a generated password and one post for it to bookmark.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
 because a second call of the run finds them). A run id of any length is safe: the tag, the slug in the
 users' names and the username of a role user (whose address is the one the runner signs the role in
 with) are kept inside their columns (see qa_tag, slug and fit_username). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
 (testuser / testpass123, or SEED_USERNAME / SEED_EMAIL / SEED_PASSWORD), the two admins of
-seed_admin_hide and the API personas of seed_moderation, seed_ai_moderation and seed_events, whose generated
-passwords (seed_events prints them as ready Basic authorization values), are printed, can sign in.
+seed_admin_hide and the API personas of seed_moderation, seed_ai_moderation, seed_events and seed_security,
+whose generated passwords (seed_events prints them as ready Basic authorization values, seed_security as
+sc_api_username and sc_api_password), are printed, can sign in.
 
 The QA runner gives the whole call 60 seconds and runs up to four calls at once on one database, so a call
 does as little as it can: the schema is migrated only when it is not current (and under a lock then), the
@@ -549,6 +552,32 @@ def seed_first_use(run_id, run, nonce, login_user):
         'fu_reset_token': reset_token(reset_seconds),
         'fu_signed_in_token': reset_token(reset_seconds, signed_in_resetter),
         'fu_expired_token': reset_token(EXPIRED_RESET_TOKEN_SECONDS),
+    }
+
+
+def seed_security(run_id, run, nonce):
+    """Add the rows the security scenarios (M0N-217) start from and return the ids they read.
+
+    An API persona with a generated password, which a scenario turns into a Basic sign-in for its own token
+    (the persona's address is printed too, for the scenario that checks the avatar link built from it), and
+    one post by another user for the persona to bookmark through the JSON API. The persona is the only user of
+    these scenarios whose token is not shared: the seed test user's token is revoked by another scenario.
+    The post is older than anything else the seed adds, so it never changes what Home and Explore list first.
+    """
+    api_user = new_user('scapi', run, nonce)
+    author = new_user('scauth', run, nonce)
+    password = secrets.token_urlsafe(12)
+    set_persona_password(api_user, password)
+    post = Post(body=tagged_body(qa_tag(run_id), 'security post', nonce), author=author,
+                timestamp=datetime.now(timezone.utc) - timedelta(hours=6))
+    db.session.add_all([api_user, author, post])
+    db.session.flush()
+    return {
+        'sc_api_user_id': api_user.id,
+        'sc_api_username': api_user.username,
+        'sc_api_password': password,
+        'sc_api_email': api_user.email,
+        'sc_post_id': post.id,
     }
 
 
@@ -2828,6 +2857,7 @@ def seed_rows(run_id, login_email):
         hiding_ids = seed_admin_hide(run_id, run, nonce, login_user, test_user)
     country_ids = seed_country(run, nonce) if HAS_COUNTRY else {}
     gif_ids = seed_gif(run_id, run, nonce, test_user) if HAS_GIF else {}
+    security_ids = seed_security(run_id, run, nonce)
     test_user_id = test_user.id
     db.session.commit()
     log(f'seeded {feed_username} and {other_username} for {tag}')
@@ -2844,6 +2874,7 @@ def seed_rows(run_id, login_email):
         **hiding_ids,
         **country_ids,
         **gif_ids,
+        **security_ids,
     }
 
 

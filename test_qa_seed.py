@@ -235,6 +235,67 @@ class SeedKeysCase(unittest.TestCase):
             self.assertFalse(can_print(key, names, templates), key)
 
 
+# The values seed_security prints for the security scenarios of qa/suites/m0n-217-security.json.
+EXPECTED_SECURITY_KEYS = ('sc_api_user_id', 'sc_api_username', 'sc_api_password', 'sc_api_email', 'sc_post_id')
+# What the rows part merged before the security values: none of them may be dropped.
+EARLIER_ROW_KEYS = ('test_username', 'test_password', 'test_user_id', 'test_feed_post', 'other_username',
+                    'other_post')
+EARLIER_ROW_SPREADS = ('message_ids', 'bookmark_ids', 'first_use_ids', 'hiding_ids', 'country_ids', 'gif_ids')
+
+
+def returned_dict(function):
+    """The dict literal `function` returns last."""
+    returned = [node.value for node in ast.walk(function)
+                if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict)]
+    if not returned:
+        raise AssertionError(f'{function.name} returns no dict literal')
+    return returned[-1]
+
+
+class SecuritySeedCase(unittest.TestCase):
+    def setUp(self):
+        self.tree = seed_tree()
+
+    def test_seed_security_prints_the_keys_the_security_suite_reads(self):
+        printed = [key.value for key in returned_dict(function_named(self.tree, 'seed_security')).keys]
+        self.assertEqual(sorted(printed), sorted(EXPECTED_SECURITY_KEYS))
+
+    def test_the_security_persona_gets_a_generated_password(self):
+        function = function_named(self.tree, 'seed_security')
+        self.assertTrue(call_lines(function, 'token_urlsafe'))
+        self.assertTrue(call_lines(function, 'set_persona_password'))
+
+    def test_the_security_post_is_older_than_what_tops_home_and_explore(self):
+        function = function_named(self.tree, 'seed_security')
+        posts = [call for call in ast.walk(function)
+                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'Post']
+        self.assertEqual(len(posts), 1)
+        self.assertIn('timestamp', [keyword.arg for keyword in posts[0].keywords])
+
+    def test_the_docstring_names_the_security_persona_among_the_users_who_can_sign_in(self):
+        docstring = ast.get_docstring(self.tree)
+        sign_in = docstring[docstring.index('only the seed test user'):]
+        self.assertIn('seed_security', sign_in)
+
+    def test_the_rows_part_merges_the_security_values_and_keeps_the_earlier_ones(self):
+        rows = function_named(self.tree, 'seed_rows')
+        self.assertTrue(call_lines(rows, 'seed_security'))
+        merged = returned_dict(rows)
+        literal = [key.value for key in merged.keys if isinstance(key, ast.Constant)]
+        spread = [value.id for key, value in zip(merged.keys, merged.values)
+                  if key is None and isinstance(value, ast.Name)]
+        self.assertTrue(set(EARLIER_ROW_KEYS) <= set(literal), literal)
+        self.assertTrue(set(EARLIER_ROW_SPREADS) <= set(spread), spread)
+        self.assertIn('security_ids', spread)
+
+    def test_the_security_suite_reads_keys_the_seed_prints(self):
+        path = os.path.join(ROOT, 'qa', 'suites', 'm0n-217-security.json')
+        with open(path, encoding='utf-8') as handle:
+            read = {key for key in suite_keys(handle.read()) if key.startswith('sc_')}
+        self.assertTrue(read)
+        self.assertTrue(read <= set(EXPECTED_SECURITY_KEYS), sorted(read - set(EXPECTED_SECURITY_KEYS)))
+
+
 class SuiteReadsCase(unittest.TestCase):
     def test_only_a_read_of_an_id_names_a_key(self):
         text = ('"{{secret:QA_SEED_TEST_USERNAME}}" "$QA_SEED_DM_X_CID" "${QA_SEED_AF_Y}" '

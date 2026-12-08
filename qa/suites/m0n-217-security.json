@@ -1,0 +1,515 @@
+{
+  "_about": "QA suite for epic M0N-217 (Security: fix tickets for what the code scan found in microblog-0512). The epic has three child cards and no screen of its own. M0N-218 builds the avatar address of a user from a SHA-256 of the email (64 hex characters) in place of MD5. M0N-219 puts CSRF checking on every state-changing web request: a POST without the page's form token is refused with 400 and changes nothing, the same POST with the token works as before, the /api blueprint is exempt, GET /csrf-token gives a signed-in session its token as JSON, and the digest one-click unsubscribe and the article read counter stay token-less. M0N-220 only changes the shape of what POST /api/content-plans and the tier help route return. Scenarios: the avatar link of an API persona carries the SHA-256 of its email (M0N-218); a post written through the Home form still works with the page's token (M0N-219); a POST without the token is refused with 400 and creates no post (M0N-219); an API client with its bearer token still writes with no form token (M0N-219); tier help answers 400 and its message for a body that is not a JSON object when the page's token, read with GET /csrf-token, is sent as X-CSRFToken (M0N-220, M0N-219). A scenario with a session cannot carry an Authorization header (the runner's validator refuses it), so the API reads of a persona are in scenarios of their own that sign in with basic auth, and the signed-in scenarios read their result back through the app's own pages. A scenario's api step reads the session's cookies from the browser as they are when it runs, so a scenario that sends a token first opens a page, which puts the CSRF token in the session.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-217-security",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 4,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-217-security",
+    "email": "qa+m0n-217-security@example.com",
+    "tag": "QA RUN m0n-217-security"
+  },
+  "_untested": {
+    "app/api/content_plans.py": "The changed line is the 201 answer of POST /api/content-plans, which the app sends only after the planner has the ideas a language model wrote for the brief (Gemini). A refusal before that call (a blank brief, the quota, the planner being off) is not the changed line, and what a key or the service answers is not something a scenario may depend on (qa/SUITES.md section 9). Only the model's live answer reaches the changed line, so the journey where a creator persona creates a plan and reads it back cannot be a scenario.",
+    "app/main/creator_routes.py (tier_help, the 200 and 429 answers)": "The 200 answer carries the name and description a language model suggested for a tier, so it needs the model's live answer; the 429 with Retry-After needs the daily quota used up by earlier suggestions, which also need the model. The 400 for a body that is not a JSON object, which is checked after the page's token and before the model is called, is covered by the tier help scenario.",
+    "app/main/csrf_routes.py (GET /csrf-token)": "Covered, not untested: the tier help scenario reads the page's token with GET /csrf-token and sends it back as X-CSRFToken, and a token the route had not given would be refused with the form-expired message before tier help answered with its own.",
+    "app/templates/errors/400.html (data-testid csrf-error and its way-back link csrf-error-back) and the HTML answer of csrf_error in app/errors/handlers.py": "A browser gets this page only by submitting a form without its token, and every form of the app carries one. The runner's navigate is a GET, and its api step reads JSON only, so no step can make a browser post without the token or read the text and link of the page. The 400 status of the same refusal is covered by the refused POST scenario, and the page and its way-back link by test_csrf_protection.py.",
+    "app/errors/handlers.py (csrf_error for a signed-out request)": "A signed-out POST without a token is sent to sign in, which is the answer login_required gave the same request before M0N-219, so a scenario would pass with and without the change and could not show the change at work. The contract names no signed-out behaviour. test_csrf_protection.py covers it.",
+    "app/main/list_routes.py (import_list_page), app/main/message_routes.py (send_direct_message) and handles_oversize in app/errors/handlers.py": "These two routes keep answering a request over MAX_CONTENT_LENGTH (6 MB) with their own message page, now that the CSRF check reads the form before the route does. Reaching it takes an api step that sends more than 6 MB to a seeded list or conversation, a limit case that no acceptance criterion asks for. OversizeTests of test_csrf_protection.py cover it.",
+    "app/static/content_plan.js": "The changed line finds the message of the new 400 page in the answer when the plan form is refused. The page carries a good token, so a browser scenario cannot make its own form refuse, and the form's success needs the model's live answer. test_csrf_protection.py checks the script.",
+    "app/static/room.js": "The changed line shows the error of a refused script request in the live room's notice. The room page carries a good token, so a browser scenario cannot cause the refusal, and a seeded live room ends by itself 5 minutes after the seed. test_csrf_protection.py checks the script.",
+    "app/static/ai_improve.js": "The changed line adds the X-CSRFToken header to the script's request to /ai/improve. The script shows the same failure notice for any answer that is not OK, so with no model key a 503 from the route and a CSRF 400 from a missing token look the same on the page, and no scenario can tell the script with the header from the script without it. The 503 that the Improve with AI scenario of qa/suites/m0n-46-plan-improve-with-ai-country-on-the-profile-gif.json (card M0N-49) reads comes from its own api step, not from the script. What the route answers with a key is what the model wrote.",
+    "app/static/post_ext.js, app/static/csrf.js and the translate script of app/templates/base.html": "These scripts send the page's CSRF token as X-CSRFToken with the JSON they post to the Translate service. What the route answers once the token is accepted is what a translation service wrote, or the app's unavailable answer when no key is set, and a scenario cannot know which (qa/SUITES.md section 9). csrf.js only reads the page's token for these scripts.",
+    "app/main/analytics_routes.py (article_read), app/main/digest_routes.py (digest_unsubscribe)": "Both POST routes are exempt from CSRF because a reader's scroll script and a mail client's one-click unsubscribe send no token. The one-click unsubscribe is driven end to end by the digest scenario of M0N-115 in qa/suites/m0n-93-ai-feed-and-creators-one-epic-six-parts-22-child.json: it posts the unsubscribe from the browser with no token and reads the digest setting off through the API, so it fails without the exemption. It uses the only digest token the seed prints and the persona that token belongs to, and a second scenario on them would repeat it and share the persona's API token with it. The read counter answers 204 whether or not it counted, so the only thing a scenario could check is that status, with nothing to read back: a read is counted by the page's own script as well as by the seeded rows other scenarios read, so a count cannot be attributed to one call.",
+    "qa/suites/m0n-23-*.json, m0n-46-*.json, m0n-53-*.json and m0n-93-*.json (the edits of M0N-219)": "QA suite files, not part of the app. The direct requests they make now read GET /csrf-token and send X-CSRFToken. QA runs them in their own suites.",
+    "bin/qa-seed.py": "The seed script QA_SEED_CMD runs before the tests, outside the app: M0N-218 changed the hash its slug and generated username use from SHA-1 to SHA-256. It is not a route or screen of the app. Every scenario that reads a seeded name or id runs on its output, so a broken seed fails those scenarios.",
+    "docs/architecture.md, tests.py and the test_*.py files": "Documentation and the app's own unit tests, not routes or screens. tests.py now checks the avatar link's SHA-256 hash."
+  },
+  "scenarios": [
+    {
+      "name": "A user signs in to the API with basic auth and the avatar link of their profile carries the 64-character SHA-256 hash of their email",
+      "tags": [
+        "M0N-218",
+        "avatar-sha256"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the users with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded API persona from its username and generated password",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_SC_API_USERNAME}}:{{secret:QA_SEED_SC_API_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the persona's basic auth to the tokens endpoint with no form token for a bearer token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the persona's own user with the bearer token",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_SC_API_USER_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "read_name": "$.username",
+            "avatar": "$._links.avatar"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the read is the seeded persona",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "read_name",
+            "value": "{{secret:QA_SEED_SC_API_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "hash the persona's lower-cased email with SHA-256 for the expected link",
+          "script": "sha256_hex.sh",
+          "args": [
+            "{{secret:QA_SEED_SC_API_EMAIL}}"
+          ],
+          "capture": {
+            "digest": "$.digest"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the avatar link holds the SHA-256 hash of the persona's email",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "avatar",
+            "value": "https://www.gravatar.com/avatar/{{digest}}?d=identicon&s=128"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "read how many characters the hash in the avatar link has",
+          "expr": "capture(\"/avatar/(?<hash>[0-9a-f]+)\\\\?\").hash | length | tostring",
+          "capture": {
+            "hash_length": "$"
+          },
+          "from_capture": "avatar"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the hash is 64 characters, not the 32 of an MD5",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hash_length",
+            "value": "64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user writes a post through the Home form with the page's token and it shows on Home and on their profile",
+      "tags": [
+        "M0N-219",
+        "csrf",
+        "csrf-form-accepted"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page signed in",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "write a post tagged with our run",
+          "target": {
+            "by": "label",
+            "name": "Say something",
+            "exact": true
+          },
+          "value": "QA post {{run_id}} form token"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "publish the post",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Submit",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form was accepted: the new post is on the home timeline",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA post {{run_id}} form token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the server answers the user's profile page for the signed-in user",
+          "method": "GET",
+          "api_path": "/user/{{secret:QA_LOGIN_EMAIL}}",
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's own profile",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post is stored: the profile lists it",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA post {{run_id}} form token"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A POST to a web page without the form's token is refused with 400 and creates no post",
+      "tags": [
+        "M0N-219",
+        "csrf",
+        "csrf-form-refused"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page signed in, so the session carries the page's token",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post form is there",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "button",
+              "name": "Submit",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "method": "POST",
+          "api_path": "/index",
+          "intent": "post a new post as the signed-in user with no form token: the server must refuse it with 400 (the status code is the check that tells the versions apart: without the token nothing is created either way, but only the new check refuses the request with 400)",
+          "headers": {
+            "Accept": "application/json"
+          },
+          "body": {
+            "post": "QA post {{run_id}} refused"
+          },
+          "status": 400,
+          "capture": {
+            "form_refusal": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refusal is the form-expired answer of the token check, not some other 400",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "form_refusal",
+            "value": "The form has expired. Reload the page and try again."
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the user's own profile to read what the server stored",
+          "url": "/user/{{secret:QA_LOGIN_EMAIL}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the profile page loaded, so the check below does not pass on a page that failed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "User: {{secret:QA_LOGIN_EMAIL}}",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused post was not created: the profile does not list it",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "QA post {{run_id}} refused",
+              "exact": false
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page, where a new post would be listed first",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused post is not on the home timeline either",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "QA post {{run_id}} refused",
+              "exact": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "An API client signs in with basic auth and its bearer token bookmarks a post without a form token",
+      "tags": [
+        "M0N-219",
+        "csrf",
+        "csrf-api-exempt"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API for the users with no token: refused",
+          "method": "GET",
+          "api_path": "/api/users",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the basic auth header of the seeded API persona from its username and generated password",
+          "expr": "\"Basic \" + ((\"{{secret:QA_SEED_SC_API_USERNAME}}:{{secret:QA_SEED_SC_API_PASSWORD}}\") | @base64)",
+          "capture": {
+            "basic_auth": "$"
+          },
+          "from_capture": "refused"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the persona's basic auth to the tokens endpoint with no form token for a bearer token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request body with the seeded post's id as a number",
+          "expr": "{post_id: (\"{{secret:QA_SEED_SC_POST_ID}}\" | tonumber)}",
+          "capture": {
+            "bookmark_body": "$"
+          },
+          "from_capture": "api_token"
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "bookmark the seeded post as the persona with the bearer token and no form token",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_SC_API_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "bookmark_body",
+          "status": 201,
+          "capture": {
+            "bookmarked_post": "$.post_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the API answered with the bookmark of the seeded post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "bookmarked_post",
+            "value": "{{secret:QA_SEED_SC_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the persona's bookmarks back with the token",
+          "method": "GET",
+          "api_path": "/api/users/{{secret:QA_SEED_SC_API_USER_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "capture": {
+            "items": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the bookmarks of the seeded post in the list",
+          "expr": "[.[] | select((.post_id | tostring) == \"{{secret:QA_SEED_SC_POST_ID}}\")] | length | tostring",
+          "capture": {
+            "stored": "$"
+          },
+          "from_capture": "items"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the server stored one bookmark of the seeded post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user posts a body that is not a JSON object to tier help with the page's token and gets 400 and the message to send JSON",
+      "tags": [
+        "M0N-220",
+        "M0N-219",
+        "csrf",
+        "tier-help-bad-request"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the home page signed in, so the session carries the page's CSRF token",
+          "url": "/"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the session is signed in, the Logout link is shown",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "Logout",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "method": "GET",
+          "api_path": "/csrf-token",
+          "intent": "read the page's CSRF token, which the request below sends back as X-CSRFToken",
+          "capture": {
+            "csrf_token": "$.csrf_token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a body that is a JSON list, not an object",
+          "from_capture": "csrf_token",
+          "expr": "[\"QA {{run_id}} perks sent as a list\"]",
+          "capture": {
+            "not_object": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "method": "POST",
+          "api_path": "/creator/tiers/help",
+          "intent": "ask tier help for a suggestion with the page's token and a body that is not an object: refused before the suggestion service is called",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
+          "body_capture": "not_object",
+          "status": 400,
+          "capture": {
+            "help_error": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the 400 tells the caller to send the perks and notes as JSON",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "help_error",
+            "value": "Send the perks and notes as JSON."
+          }
+        }
+      ]
+    }
+  ]
+}
