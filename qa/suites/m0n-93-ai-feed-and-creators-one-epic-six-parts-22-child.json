@@ -4,8 +4,8 @@
   "run_id": "m0n-93-ai-feed-and-creators",
   "config": {
     "base_url": "http://localhost:5000",
-    "parallelism": 4,
-    "video": "fail",
+    "parallelism": 1,
+    "video": "off",
     "default_timeout_ms": 15000
   },
   "namespace": {
@@ -83,8 +83,9 @@
           "op": "click",
           "intent": "follow the tag link of the post to its tag page",
           "target": {
-            "by": "text",
-            "name": "#{{secret:QA_SEED_AF_NEW_TAG}}",
+            "by": "role",
+            "role": "link",
+            "name": "#{{secret:QA_SEED_AF_NEW_TAG_TYPED}}",
             "exact": false,
             "nth": 0
           }
@@ -433,7 +434,8 @@
           "op": "click",
           "intent": "open the tag page from the link of the plain post",
           "target": {
-            "by": "text",
+            "by": "role",
+            "role": "link",
             "name": "#{{secret:QA_SEED_AF_MT_TAG}}",
             "exact": false,
             "nth": 0
@@ -2752,10 +2754,20 @@
           "op": "click",
           "intent": "follow the label to the owner",
           "target": {
-            "by": "text",
-            "name": "Bot · run by @{{secret:QA_SEED_AF_AG_OWNER}}",
+            "by": "role",
+            "role": "link",
+            "name": "@{{secret:QA_SEED_AF_AG_OWNER}}",
             "exact": false,
             "nth": 0
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the link leads to the profile of the owner",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/user/{{secret:QA_SEED_AF_AG_OWNER}}"
           }
         },
         {
@@ -4134,7 +4146,7 @@
           "kind": "action",
           "op": "transform",
           "intent": "build the room to create",
-          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: {{secret:QA_SEED_AF_SKILLS}}, language: \"en\", length: 5}",
+          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: (\"{{secret:QA_SEED_AF_SKILLS}}\" | fromjson), language: \"en\", length: 5}",
           "capture": {
             "room_body": "$"
           },
@@ -4299,7 +4311,7 @@
           "kind": "action",
           "op": "transform",
           "intent": "build the room to create",
-          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: {{secret:QA_SEED_AF_SKILLS}}, language: \"en\", length: 5}",
+          "expr": "{role: \"QA Role {{run_id}}\", level: \"mid\", skills: (\"{{secret:QA_SEED_AF_SKILLS}}\" | fromjson), language: \"en\", length: 5}",
           "capture": {
             "room_body": "$"
           },
@@ -5396,10 +5408,10 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the profile of the agent opened",
+          "intent": "the inbox of the agent opened",
           "expected": {
             "kind": "url_contains",
-            "url": "/user/{{secret:QA_SEED_AF_WAG_BOT}}"
+            "url": "/agents/{{secret:QA_SEED_AF_WAG_ID}}/inbox"
           }
         },
         {
