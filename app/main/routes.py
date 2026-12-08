@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import render_template, flash, redirect, url_for, request, g, \
     current_app, has_request_context, abort
@@ -21,11 +21,29 @@ from app.translate import translate
 from app.main import bp
 
 
+# How stale last_seen may get before a request writes it again. The profile
+# shows it to the minute, and a write on every request would take the user's
+# row lock and expire the loaded user on each page.
+LAST_SEEN_INTERVAL = timedelta(seconds=60)
+
+
+def last_seen_is_stale(last_seen, now):
+    """Whether `last_seen`, a naive UTC time as the database keeps it or an
+    aware one, is a missing value, in the future or at least
+    LAST_SEEN_INTERVAL before `now`."""
+    if last_seen is None:
+        return True
+    age = now - last_seen.replace(tzinfo=timezone.utc)
+    return not timedelta(0) <= age < LAST_SEEN_INTERVAL
+
+
 @bp.before_app_request
 def before_request():
     if current_user.is_authenticated:
-        current_user.last_seen = datetime.now(timezone.utc)
-        db.session.commit()
+        now = datetime.now(timezone.utc)
+        if last_seen_is_stale(current_user.last_seen, now):
+            current_user.last_seen = now
+            db.session.commit()
         g.search_form = SearchForm()
     g.locale = str(get_locale())
 
