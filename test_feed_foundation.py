@@ -110,7 +110,7 @@ LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
                 <a href="{{ url_for('main.user', username=post.author.username) }}" aria-hidden="true" tabindex="-1">
-                    <img src="{{ post.author.avatar(70) }}" alt="" />
+                    <img src="{{ post.author.avatar(70) }}" width="70" height="70" class="rounded" alt="" />
                 </a>
             </td>
             <td>
