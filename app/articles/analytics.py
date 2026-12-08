@@ -272,11 +272,17 @@ def activity(start, end, *where, limit=None):
     the date `start` to the datetime `end` (both included), matching `where`,
     busiest first: most views, then reads, then clicks, then the oldest
     article. The articles are picked with one IN over the three tables and
-    only those are counted, each by a lookup on its own id."""
+    only those are counted, each by a lookup on its own id. Each table is
+    first narrowed to the articles `where` lets through, so an author's page
+    reads that author's rows by the article_id the keys start with, not every
+    visit the site had in the window."""
     first = datetime.combine(start, time.min)
     in_views = sa.and_(ArticleView.day >= start, ArticleView.day <= end.date())
     in_reads = sa.and_(ArticleRead.day >= start, ArticleRead.day <= end.date())
     in_clicks = sa.and_(ArticleCtaClick.at >= first, ArticleCtaClick.at <= end)
+    candidates = (sa.select(Article.id)
+                  .where(Article.status == 'published', *where)
+                  .correlate(None))
 
     def count(model, in_window):
         return (sa.select(sa.func.count()).select_from(model)
@@ -284,9 +290,12 @@ def activity(start, end, *where, limit=None):
                 .correlate(Article).scalar_subquery())
 
     active = sa.union(
-        sa.select(ArticleView.article_id).where(in_views),
-        sa.select(ArticleRead.article_id).where(in_reads),
-        sa.select(ArticleCtaClick.article_id).where(in_clicks))
+        sa.select(ArticleView.article_id).where(
+            in_views, ArticleView.article_id.in_(candidates)),
+        sa.select(ArticleRead.article_id).where(
+            in_reads, ArticleRead.article_id.in_(candidates)),
+        sa.select(ArticleCtaClick.article_id).where(
+            in_clicks, ArticleCtaClick.article_id.in_(candidates)))
     views = count(ArticleView, in_views).label('views')
     reads = count(ArticleRead, in_reads).label('reads')
     clicks = count(ArticleCtaClick, in_clicks).label('clicks')

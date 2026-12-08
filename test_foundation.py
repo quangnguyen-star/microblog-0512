@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import tempfile
@@ -337,6 +337,65 @@ class HomePageCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('is-invalid', response.get_data(as_text=True))
         self.assertEqual(self.count_posts(), 0)
+
+
+class LastSeenCase(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(TestConfig)
+        with self.app.app_context():
+            db.create_all()
+            user = User(username='alice', email='alice@example.com')
+            user.set_password('cat')
+            db.session.add(user)
+            db.session.commit()
+            self.user_id = user.id
+        self.client = self.app.test_client()
+        response = self.client.post('/auth/login', data={
+            'username': 'alice', 'password': 'cat'})
+        self.assertEqual(response.status_code, 302)
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def last_seen(self):
+        with self.app.app_context():
+            db.session.expire_all()
+            return db.session.scalar(
+                sa.select(User.last_seen).where(User.id == self.user_id))
+
+    def set_last_seen(self, value):
+        with self.app.app_context():
+            db.session.execute(sa.update(User).where(
+                User.id == self.user_id).values(last_seen=value))
+            db.session.commit()
+
+    def test_a_recent_last_seen_is_not_written_again(self):
+        recent = (datetime.now(timezone.utc) - timedelta(seconds=10)
+                  ).replace(tzinfo=None)
+        self.set_last_seen(recent)
+        self.assertEqual(self.client.get('/index').status_code, 200)
+        self.assertEqual(self.last_seen(), recent)
+
+    def test_a_stale_last_seen_is_written(self):
+        stale = (datetime.now(timezone.utc) - timedelta(hours=2)
+                 ).replace(tzinfo=None)
+        self.set_last_seen(stale)
+        self.assertEqual(self.client.get('/index').status_code, 200)
+        self.assertGreater(self.last_seen(), stale + timedelta(hours=1))
+
+    def test_a_missing_last_seen_is_written(self):
+        self.set_last_seen(None)
+        self.assertEqual(self.client.get('/index').status_code, 200)
+        self.assertIsNotNone(self.last_seen())
+
+    def test_a_last_seen_in_the_future_is_written(self):
+        future = (datetime.now(timezone.utc) + timedelta(days=1)
+                  ).replace(tzinfo=None)
+        self.set_last_seen(future)
+        self.assertEqual(self.client.get('/index').status_code, 200)
+        self.assertLess(self.last_seen(), future)
 
 
 class StartCommandCase(unittest.TestCase):
