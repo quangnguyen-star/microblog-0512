@@ -289,7 +289,7 @@ def queue_rows(groups):
                     sa.select(model).where(model.id.in_(ids[kind]))):
                 targets[(kind, target.id)] = target
     owners = dict(db.session.execute(sa.select(User.id, User.username).where(
-        User.id.in_({target.owner_id for target in targets.values()}))))
+        User.id.in_({target.owner_id for target in targets.values()}))).all())
     reasons = {}
     if groups:
         for kind, target_id, reason, count in db.session.execute(

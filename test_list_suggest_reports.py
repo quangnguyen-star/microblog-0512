@@ -975,6 +975,15 @@ class QueueTests(ReportCase):
                       % collection.id, html)
         self.assertNotIn('>bob</a>', html)
 
+    def test_each_row_names_the_owner_of_its_target(self):
+        self.add_report('list', self.make(self.alice, name='First'), self.bob)
+        self.add_report('list', self.make(self.carol, name='Second'),
+                        self.bob)
+        page = reports.queue_page(self.mona, 1, 10)
+        self.assertEqual(
+            {row.target.name: row.owner_name for row in page.rows},
+            {'First': 'alice', 'Second': 'carol'})
+
     def test_an_admin_sees_it_too(self):
         self.report('list', self.make())
         response = self.sign_in(self.ada).get('/moderation/lists')

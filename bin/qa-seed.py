@@ -33,7 +33,19 @@ API personas print a Basic credential (dm_<persona>_basic) made from the run, so
 the conversations, messages, images, blocks and reports are made by the app's own services, and a
 conversation a web scenario fills or starts is put back by a later seed of the same run. When the app has events
 (app.events.service) it also prints the ev_* values the event scenarios start from (see seed_events),
-every row of it made by the app's own event service and job.
+every row of it made by the app's own event service and job. When the app has the creator economy
+(app.creator, app.lists, app.rooms and app.sponsor) it also prints the ce_* values the creator economy
+scenarios start from (see build_creator_economy): the JSON API personas print a Basic credential
+(ce_<persona>_basic), and the tiers, subscriptions, tips, lists, live rooms, brands, campaigns and offers are
+made by the app's own services (the profile, brands, market and offers services among them); ce_card_* is the
+test card the payment provider accepts, read from its own table, and ce_web_* are the rows of their own that the
+browser scenarios start from. A live room seeded here ends by itself 5 minutes after the seed, because the rooms
+job ends a room nobody attends, so the scenarios that start from one run first.
+When the app has creator agents
+(User.is_bot) it also prints the af_* values the AI feed and creators scenarios start from (see
+build_ai_feed): tags and trending, the For-you feed, digests, articles, a content plan, agents, a
+translation, content warnings, edits and practice rooms, made by the app's own services where the plan
+froze their signature and by plain INSERTs into the tables it names otherwise.
 Every body carries the tag `QA RUN <run id>` and a per-call nonce (the dm_* ones a fixed key instead,
 because a second call of the run finds them). Users made here have a
 qa+* address and a password hash that no password can match; only the seed test user
@@ -47,12 +59,14 @@ import base64
 import contextlib
 import csv
 import hashlib
+import importlib
 import json
 import os
 import re
 import secrets
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -2361,6 +2375,272 @@ def build_events(svc, run_id, login_email):
     return out
 
 
+def creator_economy_services():
+    """The creator economy services the seed drives, or None when the tree does not have them."""
+    try:
+        from app.creator import profile, subscriptions, tiers, tips
+        from app.lists import lists as list_service
+        from app.lists import members as list_members
+        from app.payments import cards, provider
+        from app.rooms import service as rooms
+        from app.sponsor import brands, budget, campaigns, market, offers
+    except ImportError:
+        return None
+    return SimpleNamespace(profile=profile, subscriptions=subscriptions, tiers=tiers, tips=tips,
+                           list_service=list_service, list_members=list_members, cards=cards,
+                           provider=provider, rooms=rooms, brands=brands, budget=budget, campaigns=campaigns,
+                           market=market, offers=offers)
+
+
+def seed_creator_economy(run_id):
+    """The ce_* values of build_creator_economy, or {} when the app has no creator economy or it fails."""
+    svc = creator_economy_services()
+    if svc is None:
+        log('the app has no creator economy: no creator economy rows')
+        return {}
+    try:
+        return build_creator_economy(svc, run_id)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the creator economy rows were not made: {error!r}')
+        return {}
+
+
+def build_creator_economy(svc, run_id):
+    """Add the rows the creator economy scenarios start from and return their ids (ce_*).
+
+    Everything another user did is done here through the app's own services: the tiers, the
+    subscription, the tip, the lists and their members, the live rooms, the brand's balance. Every
+    scenario signs in to the JSON API as a persona of its own, so no two scenarios share a user's
+    limits; each persona prints a ready `Authorization` value of a Basic sign-in (ce_<persona>_basic).
+    A part that fails leaves only its own scenarios without rows.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    out = {}
+    # The test card the app's payment provider accepts, and the expiry and code a form needs with it.
+    card_number = next(number for number, behaviour in svc.provider.CARDS.items() if behaviour == 'ok')
+    card_month, card_year, card_cvc = 12, 2099, '123'
+    out.update(ce_card_number=card_number, ce_card_month=str(card_month), ce_card_year=str(card_year),
+               ce_card_cvc=card_cvc)
+
+    def make_user(label):
+        user = new_user(label, run, nonce)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def make_creator(label):
+        user = make_user(label)
+        svc.profile.update_profile(user, is_creator=True, accept_terms=True)
+        return user
+
+    def grant_admin(user):
+        # The app has no service that makes an admin: the first user claims the role and the admin page
+        # promotes the rest by setting this flag, as seed_admin_hide does.
+        user.is_admin = True
+        db.session.flush()
+        return user
+
+    def sign_in_with(user, label):
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        db.session.flush()
+        credentials = f'{user.username}:{password}'.encode()
+        out[f'ce_{label}_basic'] = 'Basic ' + base64.b64encode(credentials).decode()
+        out[f'ce_{label}_id'] = user.id
+        out[f'ce_{label}_username'] = user.username
+
+    def persona(label):
+        user = make_user(label)
+        sign_in_with(user, label)
+        return user
+
+    def card_of(user):
+        card = svc.cards.add_card(user, card_number, card_month, card_year, card_cvc)
+        db.session.flush()
+        return card
+
+    def post_of(author, what):
+        post = Post(body=tagged_body(tag, what, nonce), author=author)
+        db.session.add(post)
+        db.session.flush()
+        return post
+
+    def tipped_creator(label, key):
+        """A creator with a post and a 10 dollar tip a giver made, so the ledger holds their earnings."""
+        creator = make_creator(label)
+        post = post_of(creator, f'{label} post')
+        giver = make_user(f'{label}giver')
+        svc.tips.tip_post(giver, post, 10, card_token=card_of(giver).token, key=f'qa-seed-{nonce}-{key}')
+        return creator
+
+    def approved_brand(label, approver, login=True):
+        """A brand an admin approved through the app's own application and approval."""
+        brand = persona(label) if login else make_user(label)
+        svc.brands.apply(brand, f'QA Brand {nonce}')
+        svc.brands.approve(approver, brand.id)
+        db.session.flush()
+        return brand
+
+    def funded_brand(label, approver, login=True):
+        brand = approved_brand(label, approver, login)
+        svc.budget.topup(brand, 10000, card_of(brand).token, f'qa-seed-{nonce}-{label}')
+        return brand
+
+    def launched_campaign(brand, name):
+        today = utcnow().date()
+        campaign = svc.campaigns.create(brand, {
+            'name': f'{name} {nonce}', 'brief': f'{tag} brief', 'topics': ['technology'],
+            'budget_cents': 10000, 'daily_cap_cents': 2000, 'starts_on': today.isoformat(),
+            'ends_on': (today + timedelta(days=7)).isoformat()})
+        svc.campaigns.launch_campaign(brand, campaign.id)
+        return campaign
+
+    def opted_in(creator, rate_cents):
+        svc.market.save_profile(creator, {'enabled': True, 'rate_cents': rate_cents, 'topics': ['technology']})
+
+    def part(name, build):
+        made = dict(out)
+        try:
+            build()
+            db.session.commit()
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            out.clear()
+            out.update(made)
+            log(f'the creator economy rows of {name} were not made: {error!r}')
+
+    def creator_mode():
+        persona('cmode')
+        sign_in_with(make_creator('tiercr'), 'tiercr')
+
+    def subscriptions():
+        creator = make_creator('subcr')
+        tier = svc.tiers.create_tier(creator, f'Supporter {nonce}', 5, description=f'{tag} tier',
+                                     perks=['badge'])
+        out['ce_sub_creator_id'] = creator.id
+        out['ce_sub_creator_username'] = creator.username
+        out['ce_sub_tier_id'] = tier.id
+        out['ce_sub_tier_name'] = tier.name
+        persona('subber')
+        persona('decl')
+        twice = persona('twice')
+        svc.subscriptions.subscribe(twice, creator.id, tier.id, card_of(twice).token)
+        web_creator = make_creator('wsubcr')
+        web_tier = svc.tiers.create_tier(web_creator, f'Web {nonce}', 7, description=f'{tag} web tier')
+        out['ce_web_sub_creator_id'] = web_creator.id
+        out['ce_web_sub_creator_username'] = web_creator.username
+        out['ce_web_sub_tier_id'] = web_tier.id
+        out['ce_web_sub_tier_name'] = web_tier.name
+
+    def tips():
+        creator = make_creator('tipcr')
+        out['ce_tip_post_id'] = post_of(creator, 'tip post').id
+        persona('tipper')
+        sign_in_with(tipped_creator('earncr', 'earned'), 'earncr')
+
+    def analytics():
+        sign_in_with(tipped_creator('anacr', 'analytics'), 'anacr')
+
+    def gated():
+        # A creator's subscriber-only post on a public list, read by one persona without a subscription
+        # and by one whose subscription is live.
+        creator = make_creator('gatecr')
+        tier = svc.tiers.create_tier(creator, f'Gate {nonce}', 5, description=f'{tag} gate tier')
+        body = tagged_body(tag, 'subscriber post', nonce)
+        db.session.add(Post(body=body, author=creator, required_tier_id=tier.id))
+        owner = make_user('gateowner')
+        shelf = svc.list_service.create_list(owner, f'QA gate list {nonce}', f'{tag} gate list', True)
+        svc.list_members.add_member(shelf, owner, creator.username)
+        subscriber = persona('gatesub')
+        svc.subscriptions.subscribe(subscriber, creator.id, tier.id, card_of(subscriber).token)
+        persona('gateout')
+        out['ce_gate_list_id'] = shelf.id
+        out['ce_gate_post_body'] = body
+
+    def lists():
+        persona('lister')
+        member = make_user('lmember')
+        out['ce_member_username'] = member.username
+        out['ce_member_id'] = member.id
+        out['ce_member_post_id'] = post_of(member, 'member post').id
+        owner = make_user('lowner')
+        shared = svc.list_service.create_list(owner, f'QA list {nonce}', f'{tag} shared list', True)
+        svc.list_members.add_member(shared, owner, member.username)
+        hidden = svc.list_service.create_list(owner, f'QA hidden {nonce}', f'{tag} private list', False)
+        out['ce_pub_list_id'] = shared.id
+        out['ce_pub_list_name'] = shared.name
+        out['ce_priv_list_id'] = hidden.id
+        for label in ('lfollower', 'lcopier', 'lreporter', 'lpeeker', 'lnamer', 'limp'):
+            persona(label)
+        out['ce_imp_member_username'] = make_user('impmember').username
+        web_list = svc.list_service.create_list(make_user('wlowner'), f'QA web list {nonce}',
+                                                f'{tag} list to follow on the web', True)
+        out['ce_web_list_id'] = web_list.id
+        out['ce_web_list_slug'] = web_list.slug
+        out['ce_web_list_name'] = web_list.name
+
+    def collections():
+        out['ce_coll_post_id'] = post_of(make_user('cauthor'), 'saved post').id
+        persona('collector')
+
+    def rooms():
+        persona('rhost')
+        persona('rend')
+        persona('rchat')
+        host = make_user('rlive')
+        out['ce_live_room_id'] = svc.rooms.start_room_now(host, f'QA {run} live {nonce}', ['qa']).id
+        persona('rjoin')
+        web_room = svc.rooms.start_room_now(make_user('whost'), f'QA {run} web {nonce}', ['qa'])
+        out['ce_web_room_id'] = web_room.id
+        out['ce_web_room_title'] = web_room.title
+
+    def brands():
+        persona('applicant')
+        admin = grant_admin(persona('bdmin'))
+        waiting = make_user('pending')
+        svc.brands.apply(waiting, f'QA Brand {nonce}')
+        out['ce_pending_brand_id'] = waiting.id
+        approved_brand('brandtop', admin)
+        funded_brand('brandfund', admin)
+        running = funded_brand('brandstat', admin)
+        out['ce_running_campaign_id'] = launched_campaign(running, 'QA campaign').id
+
+    def offers():
+        approver = grant_admin(make_user('offadmin'))
+        creator = make_creator('offcr')
+        opted_in(creator, 2500)
+        brand = funded_brand('offbrand', approver)
+        out['ce_offer_campaign_id'] = launched_campaign(brand, 'QA offer campaign').id
+        out['ce_offer_creator_id'] = creator.id
+        out['ce_offer_creator_username'] = creator.username
+        out['ce_offer_rate_cents'] = 2500
+        taker = make_creator('offtaker')
+        opted_in(taker, 2500)
+        sign_in_with(taker, 'offtaker')
+        sender = funded_brand('offsender', approver, login=False)
+        sent = svc.offers.send(sender, launched_campaign(sender, 'QA sent offer campaign').id, taker.id)
+        out['ce_accept_offer_id'] = sent.id
+
+    def link():
+        out['ce_link_url'] = f'https://example.com/qa-{nonce}'
+        body = f'{tag} read {out["ce_link_url"]}'
+        post = Post(body=body, author=make_user('linker'))
+        db.session.add(post)
+        db.session.flush()
+        out['ce_link_post_id'] = post.id
+
+    for name, build in (('creator mode', creator_mode), ('subscriptions', subscriptions), ('tips', tips),
+                        ('analytics', analytics), ('gated posts', gated), ('lists', lists),
+                        ('collections', collections), ('rooms', rooms), ('brands', brands),
+                        ('offers', offers), ('links', link)):
+        part(name, build)
+    log(f'seeded the creator economy rows for {tag}')
+    return out
+
+
 def seed_rows(run_id, login_email):
     nonce = secrets.token_hex(4)
     tag = f'QA RUN {run_id}'
@@ -2417,6 +2697,547 @@ def seed_rows(run_id, login_email):
     }
 
 
+def af_wait_for(job, ready, attempts=10):
+    """Run one of the app's scheduler jobs until `ready()` says its result holds the rows just seeded.
+
+    run_job answers None while another runner holds the lease, and parallel seed calls of one QA run
+    do take it, so a call retries: the job that ran first may have read the posts before they were committed.
+    """
+    jobs = importlib.import_module('app.jobs')
+    for _ in range(attempts):
+        result = jobs.run_job(job)
+        db.session.rollback()
+        if result is not None and ready():
+            return True
+        time.sleep(1)
+    log(f'the {job} job did not list the QA rows')
+    return False
+
+
+def seed_ai_feed(run_id, login_email):
+    """The af_* values of build_ai_feed, or {} when the app has none of the AI feed and creators schema."""
+    if not hasattr(User, 'is_bot'):
+        log('the app has no creator agents: no AI feed rows')
+        return {}
+    try:
+        return build_ai_feed(run_id, login_email)
+    except (Exception, SystemExit) as error:
+        db.session.rollback()
+        log(f'the AI feed rows were not made: {error!r}')
+        return {}
+
+
+def build_ai_feed(run_id, login_email):
+    """Add the rows the hashtag, For-you, digest, article, agent, translation and practice scenarios start from.
+
+    Written against the frozen contract of the plan "AI feed and creators" (epic M0N-93) before its code was
+    on main: a service is called only where the contract froze its signature, every other row is a plain
+    INSERT into a table the contract names, with the columns it lists. Each part is made on its own, so a
+    contract mismatch costs only the scenarios of that part their af_* keys, never the seed of other suites.
+    Everything is per call (a nonce in every name), except the role users, who are one per QA run and whose
+    rows carry the nonce too. Personas that call the JSON API (aXXX) have a generated password, printed.
+    The values the model would write (a tag summary, a translation, a report) are written here the way
+    the app stores them, because QA cannot depend on a model's answer.
+    """
+    tag = f'QA RUN {run_id}'
+    run = slug(run_id)
+    nonce = secrets.token_hex(4)
+    now = datetime.now(timezone.utc)
+    stamp = naive_utc(now)
+    local, domain = login_email.split('@', 1)
+    username_length = User.__table__.c.username.type.length
+    out = {}
+    bag = {}
+
+    def sql(statement, **params):
+        return db.session.execute(sa.text(statement), params)
+
+    def scalar(statement, **params):
+        return db.session.scalar(sa.text(statement), params)
+
+    def ensure_user(username, email, **flags):
+        user = find_user_by_email(email)
+        if user is None:
+            if len(username) > username_length:
+                raise RuntimeError(f'{username} is too long to be a username')
+            db.session.add(User(username=username, email=email,
+                                password_hash=UNUSABLE_PASSWORD_HASH, **flags))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                # QA seeds in parallel: another call (or the mint) made the user first.
+                db.session.rollback()
+            user = find_user_by_email(email)
+            if user is None:
+                raise RuntimeError(f'could not create {email}')
+        if any(getattr(user, name) != value for name, value in flags.items()):
+            for name, value in flags.items():
+                setattr(user, name, value)
+            db.session.commit()
+        return user
+
+    def role_user(role, **flags):
+        email = f'{local}-{role}@{domain}'
+        return ensure_user(email, email, **flags)
+
+    def make_user(label, **flags):
+        user = new_user(label, run, nonce)
+        for name, value in flags.items():
+            setattr(user, name, value)
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def persona(label, **flags):
+        """A user that signs in to the API: its username and generated password are printed as af_<label>_*."""
+        user = make_user(label, **flags)
+        password = secrets.token_urlsafe(12)
+        user.set_password(password)
+        bag[f'af_{label}_username'] = user.username
+        bag[f'af_{label}_password'] = password
+        bag[f'af_{label}_id'] = user.id
+        return user
+
+    def make_post(author, what, minutes_ago=10, **fields):
+        body = tagged_body(tag, what, nonce)
+        post = Post(body=body, author=author,
+                    timestamp=now - timedelta(minutes=minutes_ago), **fields)
+        db.session.add(post)
+        db.session.flush()
+        importlib.import_module('app.feed.tags').sync_post_tags(post)
+        return post
+
+    def tag_id(name):
+        return scalar('SELECT id FROM tag WHERE name = :n', n=name)
+
+    def part(name, build):
+        bag.clear()
+        try:
+            values = build()
+            db.session.commit()
+            out.update(bag)
+            out.update(values or {})
+        except (Exception, SystemExit) as error:
+            db.session.rollback()
+            log(f'the AI feed rows of {name} were not made: {error!r}')
+
+    authors = []
+
+    def tags_part():
+        mutes = importlib.import_module('app.feed.mutes')
+        values = {}
+
+        new_tag = f'qaf{nonce}new'
+        values.update(af_new_tag=new_tag, af_new_tag_typed=f'Qaf{nonce.upper()}New')
+
+        page_tag = f'qaf{nonce}pg'
+        base = 2 * 24 * 60
+        posts = [make_post(authors[number % 3], f'page post {number:02d} #{page_tag}',
+                           minutes_ago=base - number) for number in range(26)]
+        hidden = make_post(authors[0], f'page hidden post #{page_tag}', minutes_ago=base - 60,
+                           hidden=True)
+        values.update(af_pg_tag=page_tag, af_pg_tag_upper=page_tag.upper(),
+                      af_pg_newest_id=posts[-1].id, af_pg_newest_body=posts[-1].body,
+                      af_pg_oldest_id=posts[0].id, af_pg_oldest_body=posts[0].body,
+                      af_pg_hidden_body=hidden.body, af_pg_total=len(posts))
+
+        follow_tag = f'qaf{nonce}fl'
+        followed = make_post(authors[1], f'follow post #{follow_tag}')
+        values.update(af_fl_tag=follow_tag, af_fl_body=followed.body)
+
+        mute_viewer = role_user('afmute')
+        poster = authors[2]
+        mute_tag, mute_word, muted_tag = f'qaf{nonce}mt', f'qafword{nonce}', f'qaf{nonce}mx'
+        mute_viewer.follow(poster)
+        plain = make_post(poster, f'plain mute post #{mute_tag}')
+        word = make_post(poster, f'{mute_word} mute post #{mute_tag}')
+        tagged = make_post(poster, f'muted tag mute post #{muted_tag} #{mute_tag}')
+        db.session.commit()
+        mutes.add_mute(mute_viewer, 'word', mute_word)
+        mutes.add_mute(mute_viewer, 'tag', muted_tag)
+        values.update(af_mt_tag=mute_tag, af_mt_word=mute_word, af_mt_mtag=muted_tag,
+                      af_mt_plain_body=plain.body, af_mt_word_body=word.body,
+                      af_mt_tagged_body=tagged.body)
+
+        api_tag, api_word = f'qaf{nonce}ap', f'qafapi{nonce}'
+        api_plain = make_post(authors[0], f'api plain post #{api_tag}')
+        api_muted = make_post(authors[1], f'{api_word} api muted post #{api_tag}')
+        db.session.commit()
+        mutes.add_mute(persona('apm'), 'word', api_word)
+        values.update(af_ap_tag=api_tag, af_ap_plain_id=api_plain.id, af_ap_word_id=api_muted.id)
+        persona('apt')
+        return values
+
+    def trending_part():
+        hot, hidden, blocked = f'qaf{nonce}hot', f'qaf{nonce}hid', f'qaf{nonce}blk'
+        for number in range(20):
+            make_post(authors[number % 3], f'hot post {number:02d} #{hot}', minutes_ago=5 + number * 3)
+        for number in range(25):
+            make_post(authors[number % 3], f'hidden hot post {number:02d} #{hidden}',
+                      minutes_ago=4 + number * 2, hidden=True)
+        for number in range(8):
+            make_post(authors[number % 3], f'block post {number:02d} #{blocked}',
+                      minutes_ago=6 + number * 3)
+        persona('apr')
+        db.session.commit()
+        af_wait_for('trending', lambda: scalar(
+            'SELECT COUNT(*) FROM trending_entry e JOIN tag t ON t.id = e.tag_id WHERE t.name = :n',
+            n=hot))
+        return {'af_hot_tag': hot, 'af_hid_tag': hidden, 'af_blk_tag': blocked}
+
+    def summary_part():
+        summary_tag = f'qaf{nonce}sm'
+        for number in range(3):
+            make_post(authors[number], f'summary post {number} #{summary_tag}')
+        text = f'{tag} summary {nonce}'
+        sql('INSERT INTO tag_summary (tag_id, text, generated_at) VALUES (:t, :x, :g)',
+            t=tag_id(summary_tag), x=text, g=stamp)
+        return {'af_sm_tag': summary_tag, 'af_sm_text': text}
+
+    def for_you_part():
+        from app.models import UserBlock
+        likes = importlib.import_module('app.feed.likes')
+        mutes = importlib.import_module('app.feed.mutes')
+        top, mid, none, hidden, muted, blocked = (make_user(f'fy{number}') for number in range(6))
+        likers = [make_user(f'fk{number}') for number in range(9)]
+        viewers = [role_user('afy'), persona('apfy')]
+        db.session.commit()
+        wanted = {'top': (top, 8), 'mid': (mid, 3), 'none': (none, 0), 'hidden': (hidden, 9),
+                  'muted': (muted, 9), 'blocked': (blocked, 9)}
+        made = {}
+        for name, (author, count) in wanted.items():
+            made[name] = make_post(author, f'for you {name} post', minutes_ago=120)
+            db.session.commit()
+            for liker in likers[:count]:
+                likes.like_post(liker, made[name])
+        made['hidden'].hidden = True
+        for viewer in viewers:
+            viewer.last_seen = stamp
+            mutes.mute_user(viewer, muted)
+            db.session.merge(UserBlock(blocker_id=viewer.id, blocked_id=blocked.id))
+        db.session.commit()
+        af_wait_for('for_you', lambda: all(scalar(
+            'SELECT COUNT(*) FROM for_you_entry WHERE user_id = :u', u=viewer.id)
+            for viewer in viewers))
+        return {'af_fy_top_id': made['top'].id, 'af_fy_top_body': made['top'].body,
+                'af_fy_hidden_id': made['hidden'].id, 'af_fy_hidden_body': made['hidden'].body,
+                'af_fy_muted_id': made['muted'].id, 'af_fy_muted_body': made['muted'].body,
+                'af_fy_blocked_body': made['blocked'].body}
+
+    def digest_part():
+        tracking = importlib.import_module('app.digest.tracking')
+        base_url = current_app.config.get('PUBLIC_BASE_URL') or 'http://localhost:5000'
+        week = f'{3000 + int(nonce[:4], 16) % 6000}-W{int(nonce[4:6], 16) % 52 + 1:02d}'
+
+        def digest(user, week_key, status='sent', summary_status='ok', links=()):
+            token = secrets.token_urlsafe(16)
+            sql('INSERT INTO digest (user_id, week_key, token, status, summary_status, created_at, sent_at) '
+                'VALUES (:u, :w, :t, :s, :m, :c, :a)', u=user.id, w=week_key, t=token, s=status,
+                m=summary_status, c=stamp, a=stamp if status == 'sent' else None)
+            digest_id = scalar('SELECT id FROM digest WHERE token = :t', t=token)
+            for number, linked in enumerate(links, 1):
+                sql('INSERT INTO digest_link (digest_id, n, url, post_id) VALUES (:d, :n, :u, :p)',
+                    d=digest_id, n=number, u=f'{base_url}/post/{linked.id}', p=linked.id)
+            return token
+
+        linked = [make_post(authors[number], f'digest link post {number}') for number in range(3)]
+        persona('apdg')
+        tracked = persona('aptrk', digest_enabled=True)
+        db.session.commit()
+        tracked_week = f'{week[:5]}W{(int(week[-2:]) + 6) % 52 + 1:02d}'
+        values = {'af_dg_token': digest(tracked, tracked_week, links=linked)}
+
+        role_user('afdg', digest_enabled=False, digest_day=1, timezone='UTC')
+        users = [make_user(f'dg{number}') for number in range(5)]
+        db.session.commit()
+        tokens = [digest(users[0], week, links=linked), digest(users[1], week, links=linked),
+                  digest(users[2], week), digest(users[3], week, summary_status='dropped'),
+                  digest(users[4], week, status='failed', summary_status='none')]
+        db.session.commit()
+        tracking.record_open(tokens[0])
+        tracking.record_open(tokens[0])
+        tracking.record_open(tokens[1])
+        tracking.record_click(tokens[0], 1)
+        tracking.record_click(tokens[0], 1)
+        tracking.record_click(tokens[1], 2)
+        tracking.unsubscribe(tokens[2])
+        persona('apadm', is_admin=True)
+        values['af_dg_week'] = week
+        return values
+
+    def articles_part():
+        service = importlib.import_module('app.articles.service')
+        author = make_user('arta')
+        stats_author = persona('apst')
+        revision_author = persona('apar2')
+        persona('apart')
+        db.session.commit()
+        values = {}
+        allowed = f'qa-allowed-{nonce}.example.com'
+        sql('INSERT INTO cta_domain (domain, added_by_id) VALUES (:d, :u)', d=allowed, u=author.id)
+        values.update(af_cta_domain=allowed, af_cta_url=f'https://{allowed}/offer')
+        values['af_art_tag'] = f'qaf{nonce}art'
+
+        def article(who, label, publish=False):
+            title = f'{tag} {label} {nonce}'
+            made = service.create_article(who, title=title, body_md=f'## QA {nonce}\n\nBody of {label}.',
+                                          tags=(values['af_art_tag'],))
+            db.session.commit()
+            if publish:
+                service.publish_article(who, made)
+                db.session.commit()
+            return made
+
+        published = article(author, 'published', publish=True)
+        renamed = article(author, 'renamed', publish=True)
+        old_slug, new_slug = renamed.slug, f'qa-renamed-{nonce}'
+        service.set_slug(author, renamed, new_slug)
+        draft = article(author, 'draft')
+        scheduled = article(author, 'scheduled')
+        service.schedule_article(author, scheduled, naive_utc(now + timedelta(days=30)))
+        unpublished = article(author, 'unpublished', publish=True)
+        service.unpublish_article(author, unpublished)
+        removed = article(author, 'removed later', publish=True)
+        db.session.commit()
+        companion = db.session.get(Post, removed.companion_post_id)
+        reporter = make_user('arrep')
+        db.session.commit()
+        moderation_services().report_post(reporter, companion, 'spam')
+        values.update(
+            af_art_author=author.username, af_art_pub_slug=published.slug, af_art_pub_title=published.title,
+            af_art_old_slug=old_slug, af_art_new_slug=new_slug, af_art_renamed_title=renamed.title,
+            af_art_draft_slug=draft.slug, af_art_sched_slug=scheduled.slug,
+            af_art_unpub_slug=unpublished.slug, af_art_draft_title=draft.title,
+            af_mod_post_id=companion.id, af_mod_slug=removed.slug, af_mod_title=removed.title)
+
+        revised = article(revision_author, 'revisions', publish=True)
+        values['af_ar2_id'] = revised.id
+        stats = article(stats_author, 'stats', publish=True)
+        today = stamp.date()
+        for number in range(2):
+            sql('INSERT INTO article_view (article_id, day, visitor_hash) VALUES (:a, :d, :h)',
+                a=stats.id, d=today, h=f'qa-seed-{nonce}-{number}')
+        sql('INSERT INTO article_read (article_id, day, visitor_hash) VALUES (:a, :d, :h)',
+            a=stats.id, d=today, h=f'qa-seed-{nonce}-0')
+        sql('INSERT INTO article_cta_click (article_id, at) VALUES (:a, :t)', a=stats.id, t=stamp)
+        values.update(af_st_id=stats.id, af_st_slug=stats.slug, af_st_title=stats.title)
+        return values
+
+    def plan_part():
+        from app.models import ContentPlan
+        planner = importlib.import_module('app.articles.planner')
+        outlines = [f'QA {nonce} outline {word}' for word in ('one', 'two', 'three')]
+
+        def content_plan(owner, label):
+            ideas = [{'n': number, 'state': 'open', 'article_id': None,
+                      'title': f'{tag} {label} idea {number} {nonce}'[:120], 'angle': 'a practical angle',
+                      'target_keyword': 'qa keyword', 'outline': outlines, 'suggested_tags': ['qa']}
+                     for number in range(1, 5)]
+            brief = f'{tag} {label} brief {nonce}'
+            sql('INSERT INTO content_plan (user_id, brief, status, ideas_json, prompt_version, created_at) '
+                "VALUES (:u, :b, 'ready', :i, 'qa', :c)", u=owner.id, b=brief, i=json.dumps(ideas), c=stamp)
+            return scalar('SELECT id FROM content_plan WHERE user_id = :u AND brief = :b',
+                          u=owner.id, b=brief), ideas
+
+        values = {}
+        plan_id, _ = content_plan(persona('apcp'), 'api')
+        values.update(af_cp_id=plan_id, af_cp_outline=outlines[0])
+
+        keeper = role_user('afcp')
+        plan_id, ideas = content_plan(keeper, 'keep')
+        values.update(af_wcp_id=plan_id, af_wcp_title1=ideas[0]['title'])
+        plan_id, ideas = content_plan(keeper, 'edit')
+        values.update(af_wce_id=plan_id, af_wce_title3=ideas[2]['title'])
+
+        scheduler = role_user('afsc')
+        sql('DELETE FROM author_cadence WHERE user_id = :u', u=scheduler.id)
+        plan_id, _ = content_plan(scheduler, 'schedule')
+        db.session.commit()
+        plan = db.session.get(ContentPlan, plan_id)
+        draft_article = planner.keep_idea(scheduler, plan, 1)
+        values.update(af_wsc_plan_id=plan_id, af_wsc_article_id=draft_article.id)
+        return values
+
+    def agents_part():
+        def agent(owner, label, status='active', mode='human', cleared=False, approved=0):
+            bot = make_user(f'bot{label}', is_bot=True, owner_id=owner.id, avatar_gif_url=GIF_URL)
+            db.session.commit()
+            sql('INSERT INTO agent (owner_id, user_id, name, persona, avoid_json, hashtags_json, schedule_json, '
+                'mode, status, paused_reason, cleared_at, approved_count, created_at) '
+                'VALUES (:o, :u, :n, :p, :a, :h, :s, :m, :st, :r, :c, :ap, :cr)',
+                o=owner.id, u=bot.id, n=f'QA agent {label} {nonce}', p=f'{tag} persona', a='[]',
+                h=json.dumps([f'qaf{nonce}ag']), s=json.dumps({'times': ['09:00']}), m=mode, st=status,
+                r='reports' if status == 'paused_auto' else None, c=stamp if cleared else None,
+                ap=approved, cr=stamp)
+            return bot, scalar('SELECT id FROM agent WHERE user_id = :u', u=bot.id)
+
+        def draft(agent_id, label, status='pending', post=None, edited=False, minutes_ago=30):
+            decided = None if status in ('pending', 'drafting') else stamp
+            sql('INSERT INTO agent_draft (agent_id, slot_key, text, tags_json, based_on_json, mode_at_draft, '
+                'status, edited, post_id, failures_json, created_at, expires_at, decided_at) '
+                'VALUES (:a, :k, :x, :t, :b, :m, :s, :e, :p, :f, :c, :x2, :d)',
+                a=agent_id, k=f'qa-{nonce}-{label}', x=f'{tag} draft {label} {nonce}', t='[]', b='[]',
+                m='auto' if status == 'auto_posted' else 'human', s=status, e=edited,
+                p=post.id if post else None, f='[]', c=stamp - timedelta(minutes=minutes_ago),
+                x2=stamp + timedelta(hours=6), d=decided)
+            return scalar('SELECT id FROM agent_draft WHERE agent_id = :a AND slot_key = :k',
+                          a=agent_id, k=f'qa-{nonce}-{label}')
+
+        values = {}
+        owner = persona('apag1')
+        _, a1 = agent(owner, '1')
+        values.update(af_ag1_id=a1, af_ag1_approve=draft(a1, 'approve'), af_ag1_extra=draft(a1, 'extra'))
+
+        owner = persona('apag1b')
+        bot, a1b = agent(owner, '1b')
+        approved_post = make_post(bot, 'agent approved post', minutes_ago=20)
+        values.update(af_ag1b_id=a1b, af_ag1b_reject=draft(a1b, 'reject'))
+        draft(a1b, 'approved', status='approved', post=approved_post)
+        draft(a1b, 'expired', status='expired')
+        draft(a1b, 'skipped1', status='skipped')
+        draft(a1b, 'skipped2', status='skipped')
+
+        owner = persona('apag2')
+        _, a2 = agent(owner, '2')
+        _, a5 = agent(owner, '5', status='paused_auto', cleared=True)
+        values.update(af_ag2_id=a2, af_ag5_id=a5)
+
+        owner = persona('apag3')
+        _, a3 = agent(owner, '3', status='paused_auto')
+        bot4, a4 = agent(owner, '4', mode='auto', approved=10)
+        auto_post = make_post(bot4, 'agent auto post', minutes_ago=5)
+        values.update(af_ag3_id=a3, af_ag4_id=a4, af_ag4_post_id=auto_post.id,
+                      af_ag4_draft=draft(a4, 'auto', status='auto_posted', post=auto_post, minutes_ago=5))
+
+        shown_owner = ensure_user(f'qa-agent-owner-{run}-{nonce}', f'qa+{run}-agowner-{nonce}@{EMAIL_DOMAIN}')
+        shown_bot, _ = agent(shown_owner, 'shown')
+        shown_post = make_post(shown_bot, 'agent shown post', minutes_ago=15)
+        target = make_user('botfol')
+        target_post = make_post(target, 'bot follow target post')
+        role_user('afbot', is_bot=True)
+        values.update(af_ag_bot=shown_bot.username, af_ag_owner=shown_owner.username,
+                      af_ag_post_id=shown_post.id, af_ag_post_body=shown_post.body,
+                      af_bot_target=target.username, af_bot_target_post_id=target_post.id)
+
+        web_owner = role_user('afag')
+        web_bot, web_agent = agent(web_owner, 'webinbox')
+        approve_draft_id, reject_draft_id = draft(web_agent, 'webapprove'), draft(web_agent, 'webreject')
+        _, mode_agent = agent(web_owner, 'webmode')
+        values.update(
+            af_wag_bot=web_bot.username, af_wag_id=web_agent, af_wag_approve=approve_draft_id,
+            af_wag_reject=reject_draft_id, af_wag_mode_id=mode_agent,
+            af_wag_approve_text=scalar('SELECT text FROM agent_draft WHERE id = :i', i=approve_draft_id),
+            af_wag_reject_text=scalar('SELECT text FROM agent_draft WHERE id = :i', i=reject_draft_id))
+        return values
+
+    def post_ext_part():
+        usage = importlib.import_module('app.usage')
+        values = {}
+        author = make_user('pxa')
+        role_user('afcw')
+        values['af_cw_tag'] = f'qaf{nonce}cw'
+
+        warned_tag = f'qaf{nonce}cw2'
+        warning = f'QA warning {nonce}'
+        warned = make_post(author, f'warned body #{warned_tag}', content_warning=warning, gif_url=GIF_URL)
+        values.update(af_cw2_tag=warned_tag, af_cw2_post_id=warned.id, af_cw2_warning=warning,
+                      af_cw2_body=warned.body)
+
+        translated = make_post(author, 'bonjour a tous, ceci est un message', language='fr')
+        translation = f'{tag} translated {nonce}'
+        sql('INSERT INTO post_translation (post_id, lang, text, created_at) VALUES (:p, :l, :t, :c)',
+            p=translated.id, l='en', t=translation, c=stamp)
+        role_user('aftr', preferred_language='en')
+        values.update(af_tr_post_id=translated.id, af_tr_body=translated.body, af_tr_text=translation)
+        reader = persona('aptr2', preferred_language='en')
+        own = make_post(reader, 'translate my own post')
+        values['af_tr_own_post_id'] = own.id
+        limited = persona('aprate', preferred_language='en')
+        for _ in range(30):
+            usage.reserve('translate', limited.id, 30, 'hour')
+        # The counter is the UTC clock hour: fill the next hour's too, in case the hour turns before the test.
+        sql('INSERT INTO usage_counter (scope, subject_id, bucket, count) VALUES (:s, :u, :b, 30)',
+            s='translate', u=limited.id, b=(now + timedelta(hours=1)).strftime('hour:%Y-%m-%dT%H'))
+
+        editor = persona('aped')
+        values['af_ed_post_id'] = make_post(editor, 'editable post', minutes_ago=1).id
+        values['af_ed_old_post_id'] = make_post(editor, 'too old to edit post', minutes_ago=35).id
+        values['af_acw_post_id'] = make_post(author, 'admin warns this post').id
+        values['af_acw_body'] = db.session.get(Post, values['af_acw_post_id']).body
+        role_user('aflang')
+        return values
+
+    def practice_part():
+        values = {}
+        skills = list(importlib.import_module('app.practice').SKILLS)[:3]
+        values['af_skills'] = json.dumps(skills)
+
+        def room(user, role, status='completed', report=None, turns=()):
+            sql('INSERT INTO practice_room (user_id, role, level, skills_json, language, length, status, plan_json, '
+                'plan_version, prompt_version, source, created_at, last_activity_at, completed_at) '
+                "VALUES (:u, :r, 'mid', :s, 'en', '5', :st, '[]', 'qa', 'qa', 'bank', :c, :c, :d)",
+                u=user.id, r=role, s=json.dumps(skills), st=status, c=stamp,
+                d=stamp if status == 'completed' else None)
+            room_id = scalar('SELECT MAX(id) FROM practice_room WHERE user_id = :u AND role = :r',
+                             u=user.id, r=role)
+            for number, (speaker, text, skill) in enumerate(turns, 1):
+                sql('INSERT INTO practice_turn (room_id, number, speaker, text, skill, question_index, follow_up, '
+                    'quick, asked_at) VALUES (:r, :n, :s, :t, :k, 1, false, false, :a)',
+                    r=room_id, n=number, s=speaker, t=text, k=skill, a=stamp)
+            if report:
+                sql('INSERT INTO practice_report (room_id, status, attempts, overall, skills_json, strengths_json, '
+                    "improvements_json, prompt_version, plan_version) VALUES (:r, 'ok', 1, :o, :s, :g, :i, 'qa', 'qa')",
+                    r=room_id, **report)
+            return room_id
+
+        def report_for():
+            return dict(
+                o=35,
+                s=json.dumps([{'skill': skill, 'score': 3 + (number % 2), 'rationale': f'{tag} rationale',
+                               'evidence': [2]} for number, skill in enumerate(skills)]),
+                g=json.dumps([{'text': f'{tag} strength {number}', 'turns': [2]} for number in range(3)]),
+                i=json.dumps([{'text': f'{tag} improvement {number}', 'turns': [2]} for number in range(3)]))
+
+        quota = persona('aprq')
+        for number in range(3):
+            room(quota, f'QA Role quota {number} {nonce}', report=report_for())
+
+        flow = persona('aprm')
+        values['af_rm_abandoned_id'] = room(flow, f'QA Role abandoned {nonce}', status='abandoned')
+
+        shared = persona('aprp')
+        role = f'QA Role shared {nonce}'
+        answer = f'{tag} private answer {nonce}'
+        values.update(af_rp_role=role, af_rp_answer=answer, af_rp_room_id=room(
+            shared, role, report=report_for(),
+            turns=[('interviewer', 'Tell me about a project.', skills[0]), ('user', answer, skills[0])]))
+
+        persona('aprqt')
+        persona('apradm', is_admin=True)
+
+        viewer = role_user('afpr')
+        page_role = f'QA Role page {nonce}'
+        values.update(af_pr_role=page_role, af_pr_room_id=room(viewer, page_role,
+                                                              report=report_for()))
+
+        sharer = role_user('afsh')
+        values['af_sh_room_id'] = room(sharer, f'QA Role share {nonce}', report=report_for())
+        return values
+
+    # The three authors every part writes posts with: made first, so one failed part never takes them along.
+    authors.extend(make_user(f'tg{number}') for number in range(3))
+    db.session.commit()
+    for name, build in (('the tags', tags_part), ('trending', trending_part),
+                        ('the tag summary', summary_part), ('the For-you feed', for_you_part),
+                        ('the digest', digest_part), ('the articles', articles_part),
+                        ('the content plan', plan_part), ('the agents', agents_part),
+                        ('translation, warnings and edits', post_ext_part),
+                        ('the practice rooms', practice_part)):
+        part(name, build)
+    log(f'seeded {len(out)} AI feed values for {tag}')
+    return out
+
+
 def main(args):
     run_id = args[0].strip() if args else ''
     login_email = args[1] if len(args) > 1 else ''
@@ -2436,6 +3257,8 @@ def main(args):
         out.update(seed_ai_moderation(run_id))
         out.update(seed_direct_messages(run_id, login_email))
         out.update(seed_events(run_id, login_email))
+        out.update(seed_ai_feed(run_id, login_email))
+        out.update(seed_creator_economy(run_id))
     sys.stdout.write(json.dumps(out) + '\n')
 
 

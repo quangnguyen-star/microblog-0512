@@ -10,9 +10,11 @@ Usage, from the app root with the app's env (bin/qa-login feeds it to the runnin
 Only a qa+* address is accepted. The user gets a password hash that no credential can match,
 so nobody can sign in to it. The username is the email itself, which puts the email on the
 user's own /edit_profile page: that is what QA_SESSION_CHECK in fleet.conf looks for. The role "admin"
-makes the user an admin through the model (User.is_admin), and the roles "moderator" and "mod2" make
-the user a moderator (User.is_moderator). Every other role name that QA gives out (reporter, authrev,
-authrem, authout, blocked, notified, and the dm* roles of the direct message scenarios) is a normal user
+makes the user an admin through the model (User.is_admin), the roles "moderator" and "mod2" make
+the user a moderator (User.is_moderator), and the role "creator" turns Creator mode on, with the terms
+accepted, through the app's own profile service (app.creator.profile.update_profile). Every other role
+name that QA gives out (reporter, authrev, authrem, authout, blocked, notified, and the dm* roles of the
+direct message scenarios) is a normal user
 of its own: a signed-in scenario that needs a profile, an inbox or a Messages page that no other scenario
 writes to takes one of them. bin/qa-seed.py makes the same
 users, from the same address, and the rows each of them starts from. The role "user" (or none) leaves
@@ -33,9 +35,13 @@ QA_EMAIL = re.compile(r'^qa\+[^@\s]+@[^@\s]+$', re.IGNORECASE)
 UNUSABLE_PASSWORD_HASH = '!'
 DIRECT_MESSAGE_ROLES = ('dmstart', 'dmlen', 'dmlist', 'dmread', 'dmseen', 'dmdel', 'dmblock', 'dmunblock',
                         'dmrate', 'dmpriv', 'dmclear', 'dmreport', 'dmimg')
-PLAIN_ROLES = ('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified') + DIRECT_MESSAGE_ROLES
+AI_FEED_ROLES = ('aftagf', 'afmute', 'afy', 'afcw', 'aftr', 'aflang', 'afpr',
+                  'afdg', 'afart', 'afcp', 'afsc', 'afag', 'afsh')
+PLAIN_ROLES = (('reporter', 'authrev', 'authrem', 'authout', 'blocked', 'notified')
+               + DIRECT_MESSAGE_ROLES + AI_FEED_ROLES)
+BOT_ROLES = ('afbot',)
 MODERATOR_ROLES = ('moderator', 'mod2')
-ROLES = ('', 'user', 'admin') + MODERATOR_ROLES + PLAIN_ROLES
+ROLES = ('', 'user', 'admin', 'creator') + MODERATOR_ROLES + PLAIN_ROLES + BOT_ROLES
 
 
 def fail(message):
@@ -71,6 +77,19 @@ def grant_role(user, role):
         if not user.is_moderator:
             user.is_moderator = True
             db.session.commit()
+    elif role in BOT_ROLES:
+        if not hasattr(User, 'is_bot'):
+            fail('the app has no creator agents in this tree')
+        if not user.is_bot:
+            user.is_bot = True
+            db.session.commit()
+    elif role == 'creator':
+        try:
+            from app.creator import profile
+        except ImportError:
+            fail('the app has no Creator mode in this tree')
+        if not user.is_creator:
+            profile.update_profile(user, is_creator=True, accept_terms=True)
 
 
 def main(args):
@@ -79,7 +98,7 @@ def main(args):
     if not QA_EMAIL.match(email):
         fail('the email must be a qa+* address')
     if role not in ROLES:
-        fail('the role must be empty, user, admin, a moderator role or a plain persona role')
+        fail('the role must be empty, user, admin, creator, a moderator role or a plain persona role')
 
     app = create_app()
     serializer = app.session_interface.get_signing_serializer(app)

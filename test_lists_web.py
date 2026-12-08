@@ -411,6 +411,19 @@ class ListFormTests(ListsWebCase):
         with self.app.app_context():
             self.assertTrue(db.session.scalar(sa.select(UserList)).is_public)
 
+    def test_a_list_made_on_the_form_is_among_my_lists(self):
+        response = self.alice_client.post('/lists/new', data={
+            'name': 'Open', 'is_public': 'y'})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.alice_client.get(
+            response.headers['Location']).status_code, 200)
+
+        html = self.get_html(self.alice_client, '/lists?view=mine')
+
+        self.assertEqual(len(cards(html, 'list-card')), 1)
+        self.assertIn('Open', html)
+        self.assertIn('1 of 20 lists', html)
+
     def test_a_refused_name_shows_the_form_again_with_the_message(self):
         for name in ('', '   ', 'x' * 41):
             response = self.alice_client.post('/lists/new', data={

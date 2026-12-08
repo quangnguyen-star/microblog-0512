@@ -1,0 +1,4201 @@
+{
+  "_about": "QA suite for epic M0N-97 (Creator economy and live). Most scenarios drive the JSON API: each signs in as a seeded persona (bin/qa-seed.py build_creator_economy prints ce_<persona>_basic, which the scenario turns into a token with POST /api/tokens, because the session cookie is not accepted on /api) and reads the result back with an api step. Six scenarios use the screens through the signed-in session: the Live page, Creator mode and its tier form, the subscribe form, the new list form and the follow button of a list, plus the link-click redirect from a post page; each starts from rows of its own (ce_web_* in the seed, or the minted creator role) and is read back by opening the page again. An api step in these scenarios carries the session cookie, which the app's pages accept but its /api routes do not (they take a bearer token only, and a session scenario may not send an Authorization header), so the api step reads what the pages themselves serve: the room's JSON state at /live/<id>/state, the JSON body of the refusal at /out, and for the tier, subscribe and list forms the status of the page the session user just changed (the app has no JSON route for those that takes the cookie). TIMING: the app's rooms_tick job (every 60 seconds) ends a live room whose host was last seen 5 minutes ago or more, counting from started_at. The only two scenarios that start from a room the seed made live (the listener's join and the Live page) are therefore the first two of the file, and every other room scenario starts its own room through POST /api/audio-rooms. Card numbers: the browser subscribe form takes the number the seed reads from the payment provider's own table (ce_card_number); the API scenarios type the documented test cards of AC-2.2.",
+  "schema_version": "1.1.0",
+  "run_id": "m0n-97-creator-economy",
+  "config": {
+    "base_url": "http://localhost:5000",
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "m0n-97-creator-economy",
+    "email": "qa+m0n-97-creator-economy@example.com",
+    "tag": "QA RUN m0n-97-creator-economy"
+  },
+  "scenarios": [
+    {
+      "name": "A listener signs in to the API, joins a live room and raises a hand that the room lists",
+      "tags": [
+        "M0N-125",
+        "AC-1",
+        "AC-1.4",
+        "room-join"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a listener from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_RJOIN_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a listener signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "join the live room",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{secret:QA_SEED_CE_LIVE_ROOM_ID}}/join",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "my_role": "$.my_role"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a joiner is a listener",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "my_role",
+            "value": "listener"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "raise a hand",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{secret:QA_SEED_CE_LIVE_ROOM_ID}}/hand",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "raised_by": "$.hands[0].user.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the raised hand is the listener's",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "raised_by",
+            "value": "{{secret:QA_SEED_CE_RJOIN_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the room back",
+          "method": "GET",
+          "api_path": "/api/audio-rooms/{{secret:QA_SEED_CE_LIVE_ROOM_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "hand_after": "$.hands[0].user.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room still lists the raised hand",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "hand_after",
+            "value": "{{secret:QA_SEED_CE_RJOIN_USERNAME}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user opens the Live page, finds a live room in the list and opens its room page",
+      "tags": [
+        "M0N-142",
+        "AC-1",
+        "AC-1.2",
+        "live-list"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the Live page",
+          "url": "/live"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the Live page opened, not the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/live"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the seeded live room is in the list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "room-link-{{secret:QA_SEED_CE_WEB_ROOM_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the room from the list",
+          "target": {
+            "by": "testid",
+            "name": "room-link-{{secret:QA_SEED_CE_WEB_ROOM_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room page of that room opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/live/{{secret:QA_SEED_CE_WEB_ROOM_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room page shows its title",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "room-title"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room page shows its status",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "room-status"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the title is the seeded one",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "{{secret:QA_SEED_CE_WEB_ROOM_TITLE}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the room back as the signed-in user: the state the room page polls",
+          "method": "GET",
+          "api_path": "/live/{{secret:QA_SEED_CE_WEB_ROOM_ID}}/state",
+          "capture": {
+            "room_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored room is live",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "room_status",
+            "value": "live"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user who signs in to the API is refused Creator mode until they accept the terms, accepts them and then opens their tier list",
+      "tags": [
+        "M0N-127",
+        "AC-2",
+        "AC-2.1",
+        "creator-mode"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user who has not turned Creator mode on from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_CMODE_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user who has not turned Creator mode on signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "turn Creator mode on without accepting the terms: refused",
+          "method": "PUT",
+          "api_path": "/api/me/creator",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "is_creator": true
+          },
+          "status": 400
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the tier list is closed to a user who is not a creator",
+          "method": "GET",
+          "api_path": "/api/me/tiers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 403
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "accept the terms and turn Creator mode on",
+          "method": "PUT",
+          "api_path": "/api/me/creator",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "is_creator": true,
+            "accept_terms": true
+          },
+          "status": 200
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the tier list, now open",
+          "method": "GET",
+          "api_path": "/api/me/tiers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "max_tiers": "$.max_tiers"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a creator may hold up to 3 tiers",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "max_tiers",
+            "value": "3"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator signs in to the API, adds a tier and finds it in their tier list, and a price above 100 dollars is refused",
+      "tags": [
+        "M0N-127",
+        "AC-2",
+        "AC-2.1",
+        "tiers"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a creator from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_TIERCR_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a creator signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a tier with a whole-dollar price, a description and perks",
+          "method": "POST",
+          "api_path": "/api/me/tiers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "Gold {{run_id}}",
+            "price": 7,
+            "description": "QA {{run_id}} tier",
+            "perks": [
+              "badge",
+              "dms_open"
+            ]
+          },
+          "status": 201,
+          "capture": {
+            "tier_id": "$.id",
+            "tier_price": "$.price",
+            "tier_cents": "$.price_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tier answers with the price in whole dollars",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "tier_price",
+            "value": "7"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tier keeps the price in cents",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "tier_cents",
+            "value": "700"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a tier priced above 100 dollars: refused",
+          "method": "POST",
+          "api_path": "/api/me/tiers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "Too dear {{run_id}}",
+            "price": 101
+          },
+          "status": 400
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the tier list back",
+          "method": "GET",
+          "api_path": "/api/me/tiers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "tiers": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "pick the stored name of the new tier and count the refused one",
+          "from_capture": "tiers",
+          "expr": "{named: ([.[] | select((.id | tostring) == \"{{tier_id}}\") | .name] | join(\",\")), refused: ([.[] | select(.name == \"Too dear {{run_id}}\")] | length | tostring)}",
+          "capture": {
+            "stored_name": "$.named",
+            "refused_count": "$.refused"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new tier is stored under its name",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_name",
+            "value": "Gold {{run_id}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused tier was not stored",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refused_count",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator opens Creator mode, adds a tier and finds it on the page after a reload",
+      "tags": [
+        "M0N-143",
+        "AC-2",
+        "AC-2.1",
+        "creator-tier"
+      ],
+      "session": "creator",
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Creator mode",
+          "url": "/creator"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form for a new tier is on the page",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "tier-new"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the tier name",
+          "target": {
+            "by": "label",
+            "name": "Tier name",
+            "exact": true
+          },
+          "value": "Gold {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the monthly price in whole dollars",
+          "target": {
+            "by": "label",
+            "name": "Price a month, in whole dollars (1 to 100)",
+            "exact": true
+          },
+          "value": "7"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the description",
+          "target": {
+            "by": "label",
+            "name": "Description",
+            "exact": true
+          },
+          "value": "QA {{run_id}} gold tier"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "add the tier",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Add tier",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the tier was added",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "The tier was added."
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new tier is listed by its name",
+          "expected": {
+            "kind": "text_present",
+            "text": "Gold {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open Creator mode again",
+          "url": "/creator"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tier is still listed after the reload",
+          "expected": {
+            "kind": "text_present",
+            "text": "Gold {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for Creator mode again as the signed-in creator: the server answers the page",
+          "method": "GET",
+          "api_path": "/creator",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A subscriber signs in to the API, adds the test card, subscribes to a creator's tier and reads an active subscription",
+      "tags": [
+        "M0N-129",
+        "M0N-124",
+        "AC-2",
+        "AC-2.2",
+        "AC-2.3",
+        "subscribe"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a subscriber from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_SUBBER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a subscriber signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the test card",
+          "method": "POST",
+          "api_path": "/api/payments/cards",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "number": "4242 4242 4242 4242",
+            "exp_month": 12,
+            "exp_year": 2099,
+            "cvc": "123"
+          },
+          "status": 201,
+          "capture": {
+            "card_token": "$.token",
+            "card_last4": "$.last4"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "only the last 4 digits of the card show",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "card_last4",
+            "value": "4242"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the subscribe request from the seeded creator and tier",
+          "from_capture": "card_token",
+          "expr": "{creator_id: (\"{{secret:QA_SEED_CE_SUB_CREATOR_ID}}\" | tonumber), tier_id: (\"{{secret:QA_SEED_CE_SUB_TIER_ID}}\" | tonumber), card_token: \"{{card_token}}\"}",
+          "capture": {
+            "subscribe_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "subscribe to the tier",
+          "method": "POST",
+          "api_path": "/api/subscriptions",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "subscribe_body",
+          "status": 201,
+          "capture": {
+            "sub_id": "$.id",
+            "sub_status": "$.status",
+            "sub_price": "$.price",
+            "sub_card": "$.card_last4"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new subscription is active",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sub_status",
+            "value": "active"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the first period was charged at the tier price",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sub_price",
+            "value": "5"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the subscription back",
+          "method": "GET",
+          "api_path": "/api/subscriptions/{{sub_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "stored_tier": "$.tier.name",
+            "stored_creator": "$.creator.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the subscription is to the seeded tier",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_tier",
+            "value": "{{secret:QA_SEED_CE_SUB_TIER_NAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the subscription is to the seeded creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_creator",
+            "value": "{{secret:QA_SEED_CE_SUB_CREATOR_USERNAME}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user subscribes to a creator's tier with a test card and finds the subscription on their list",
+      "tags": [
+        "M0N-143",
+        "M0N-129",
+        "M0N-124",
+        "AC-2",
+        "AC-2.2",
+        "AC-2.3",
+        "subscribe-web"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the subscribe page of the creator",
+          "url": "/user/{{secret:QA_SEED_CE_WEB_SUB_CREATOR_USERNAME}}/subscribe"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the creator's tier is offered",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "subscribe-tier-{{secret:QA_SEED_CE_WEB_SUB_TIER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tier shows its price",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "subscribe-price-{{secret:QA_SEED_CE_WEB_SUB_TIER_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the test card number",
+          "target": {
+            "by": "label",
+            "name": "Card number",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_CE_CARD_NUMBER}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the expiry month",
+          "target": {
+            "by": "label",
+            "name": "Month",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_CE_CARD_MONTH}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the expiry year",
+          "target": {
+            "by": "label",
+            "name": "Year",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_CE_CARD_YEAR}}"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the security code",
+          "target": {
+            "by": "label",
+            "name": "Security code",
+            "exact": true
+          },
+          "value": "{{secret:QA_SEED_CE_CARD_CVC}}"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "subscribe",
+          "target": {
+            "by": "testid",
+            "name": "subscribe-submit"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page moved to the user's subscriptions",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/subscriptions"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the user is subscribed",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You are subscribed to {{secret:QA_SEED_CE_WEB_SUB_CREATOR_USERNAME}}."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the subscriptions again",
+          "url": "/subscriptions"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the creator is listed among the subscriptions after the reload",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "{{secret:QA_SEED_CE_WEB_SUB_CREATOR_USERNAME}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the subscriptions again as the signed-in user: the server answers the page",
+          "method": "GET",
+          "api_path": "/subscriptions",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A subscriber signs in to the API, is refused the declined test card and has no subscription",
+      "tags": [
+        "M0N-129",
+        "M0N-124",
+        "AC-2",
+        "AC-2.2",
+        "declined-card"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a subscriber from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_DECL_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a subscriber signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the declined test card: refused",
+          "method": "POST",
+          "api_path": "/api/payments/cards",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "number": "4000 0000 0000 0002",
+            "exp_month": 12,
+            "exp_year": 2099,
+            "cvc": "123"
+          },
+          "status": 402
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the subscriptions of the subscriber",
+          "method": "GET",
+          "api_path": "/api/subscriptions",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "sub_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the declined card created no subscription",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sub_total",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A subscriber signs in to the API and is refused a second subscription to the creator they already follow with a tier",
+      "tags": [
+        "M0N-129",
+        "M0N-124",
+        "AC-2",
+        "AC-2.3",
+        "double-subscribe"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a subscriber with a subscription from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_TWICE_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a subscriber with a subscription signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the test card",
+          "method": "POST",
+          "api_path": "/api/payments/cards",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "number": "4242 4242 4242 4242",
+            "exp_month": 12,
+            "exp_year": 2099,
+            "cvc": "123"
+          },
+          "status": 201,
+          "capture": {
+            "card_token": "$.token",
+            "card_last4": "$.last4"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the subscribe request from the seeded creator and tier",
+          "from_capture": "card_token",
+          "expr": "{creator_id: (\"{{secret:QA_SEED_CE_SUB_CREATOR_ID}}\" | tonumber), tier_id: (\"{{secret:QA_SEED_CE_SUB_TIER_ID}}\" | tonumber), card_token: \"{{card_token}}\"}",
+          "capture": {
+            "subscribe_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "subscribe to the same creator again: refused",
+          "method": "POST",
+          "api_path": "/api/subscriptions",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "subscribe_body",
+          "status": 409
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the subscriptions of the subscriber",
+          "method": "GET",
+          "api_path": "/api/subscriptions",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "sub_total": "$._meta.total_items",
+            "sub_creator": "$.items[0].creator.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the subscriber still has exactly one subscription",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sub_total",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "it is the one to the seeded creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "sub_creator",
+            "value": "{{secret:QA_SEED_CE_SUB_CREATOR_USERNAME}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A tipper signs in to the API, tips a creator's post and a repeat of the same request key charges nothing more",
+      "tags": [
+        "M0N-130",
+        "M0N-124",
+        "AC-2",
+        "tips"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a tipper from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_TIPPER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a tipper signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the test card",
+          "method": "POST",
+          "api_path": "/api/payments/cards",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "number": "4242 4242 4242 4242",
+            "exp_month": 12,
+            "exp_year": 2099,
+            "cvc": "123"
+          },
+          "status": 201,
+          "capture": {
+            "card_token": "$.token",
+            "card_last4": "$.last4"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "tip the post 5 dollars with a request key",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_CE_TIP_POST_ID}}/tips",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}",
+            "Idempotency-Key": "qa-tip-{{run_id}}"
+          },
+          "body": {
+            "amount": 5,
+            "card_token": "{{card_token}}",
+            "note": "QA {{run_id}} tip"
+          },
+          "status": 201,
+          "capture": {
+            "tip_id": "$.id",
+            "tip_amount": "$.amount"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tip is 5 whole dollars",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "tip_amount",
+            "value": "5"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the same request again with the same key",
+          "method": "POST",
+          "api_path": "/api/posts/{{secret:QA_SEED_CE_TIP_POST_ID}}/tips",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}",
+            "Idempotency-Key": "qa-tip-{{run_id}}"
+          },
+          "body": {
+            "amount": 5,
+            "card_token": "{{card_token}}",
+            "note": "QA {{run_id}} tip"
+          },
+          "status": 200,
+          "capture": {
+            "again_id": "$.id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the repeat answers with the first tip",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "again_id",
+            "value": "{{tip_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read how many tips the post has",
+          "method": "GET",
+          "api_path": "/api/posts/{{secret:QA_SEED_CE_TIP_POST_ID}}/tips",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "tip_count": "$.tip_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post has one tip, not two",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "tip_count",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator signs in to the API and sees a 10 dollar tip in their earnings, less the 10 percent platform fee",
+      "tags": [
+        "M0N-130",
+        "AC-2",
+        "earnings"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a creator who was tipped from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_EARNCR_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a creator who was tipped signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the earnings overview",
+          "method": "GET",
+          "api_path": "/api/me/earnings",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "earned": "$.earned_cents",
+            "last_kind": "$.payments[0].kind",
+            "last_gross": "$.payments[0].amount_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the creator earned the tip less the fee",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "earned",
+            "value": "900"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the latest charge is a tip",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "last_kind",
+            "value": "tip"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the charge was the whole 10 dollars",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "last_gross",
+            "value": "1000"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user without a subscription signs in to the API and reads a subscriber-only post on a list as the lock text, not its body",
+      "tags": [
+        "M0N-128",
+        "AC-2",
+        "subscriber-gating",
+        "locked"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user without a subscription from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_GATEOUT_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user without a subscription signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the timeline of a public list that holds a subscriber-only post",
+          "method": "GET",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_GATE_LIST_ID}}/timeline",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "post_body": "$.items[0].body",
+            "post_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list holds the one post of the creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_total",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows the lock text and not the creator's words",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_body",
+            "value": "Subscribe to see this post"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A subscriber signs in to the API and reads the same subscriber-only post on a list as its own body",
+      "tags": [
+        "M0N-128",
+        "M0N-129",
+        "AC-2",
+        "AC-2.3",
+        "subscriber-gating",
+        "unlocked"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a subscriber from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_GATESUB_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a subscriber signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the timeline of a public list that holds a subscriber-only post",
+          "method": "GET",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_GATE_LIST_ID}}/timeline",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "post_body": "$.items[0].body",
+            "post_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list holds the one post of the creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_total",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post shows its own body to a subscriber with a live subscription",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_body",
+            "value": "{{secret:QA_SEED_CE_GATE_POST_BODY}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator signs in to the API and reads the analytics dashboard of the last 7 days with the tip they earned",
+      "tags": [
+        "M0N-136",
+        "AC-4",
+        "analytics-dashboard"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a creator who was tipped from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_ANACR_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a creator who was tipped signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the dashboard of the last 7 days",
+          "method": "GET",
+          "api_path": "/api/me/analytics?range=7",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "range_days": "$.range.days",
+            "earned": "$.metrics.earnings_cents.value",
+            "earned_before": "$.metrics.earnings_cents.previous"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the range is 7 days",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "range_days",
+            "value": "7"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the tip is earned net of the platform fee",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "earned",
+            "value": "900"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "nothing was earned in the 7 days before",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "earned_before",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A list owner signs in to the API, creates a list, adds an account and reads its members and timeline",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "lists"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a list owner from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LISTER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a list owner signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a private list",
+          "method": "POST",
+          "api_path": "/api/lists",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} list",
+            "description": "QA {{run_id}} description",
+            "is_public": false
+          },
+          "status": 201,
+          "capture": {
+            "list_id": "$.id",
+            "list_name": "$.name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list has the name it was given",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "list_name",
+            "value": "QA {{run_id}} list"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the seeded account to the list by username",
+          "method": "POST",
+          "api_path": "/api/lists/{{list_id}}/members",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "username": "{{secret:QA_SEED_CE_MEMBER_USERNAME}}"
+          },
+          "status": 201,
+          "capture": {
+            "added": "$.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the account was added",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "added",
+            "value": "{{secret:QA_SEED_CE_MEMBER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the list back",
+          "method": "GET",
+          "api_path": "/api/lists/{{list_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "member_count": "$.member_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list holds one account",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "member_count",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the list timeline",
+          "method": "GET",
+          "api_path": "/api/lists/{{list_id}}/timeline",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "timeline": "$.items"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "list the post ids on the timeline",
+          "from_capture": "timeline",
+          "expr": "[.[] | .id | tostring] | join(\",\")",
+          "capture": {
+            "timeline_ids": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the timeline shows the post of the added account",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "timeline_ids",
+            "value": "{{secret:QA_SEED_CE_MEMBER_POST_ID}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A list owner signs in to the API, imports a CSV of handles into a list and the known handle is a member while the unknown one is rejected",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "list-import"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a list owner from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LIMP_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a list owner signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a private list",
+          "method": "POST",
+          "api_path": "/api/lists",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} import list",
+            "is_public": false
+          },
+          "status": 201,
+          "capture": {
+            "list_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "import one known handle and one unknown handle as CSV text",
+          "method": "POST",
+          "api_path": "/api/lists/{{list_id}}/import",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "csv": "@{{secret:QA_SEED_CE_IMP_MEMBER_USERNAME}}\nqa-nobody-{{run_id}}\n"
+          },
+          "status": 200,
+          "capture": {
+            "added": "$.added",
+            "rejected_reason": "$.rejected[0].reason",
+            "rejected_line": "$.rejected[0].line"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "one account was added",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "added",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the unknown handle was refused as unknown",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "rejected_reason",
+            "value": "unknown"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "it was named on the second line",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "rejected_line",
+            "value": "2"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the members of the list",
+          "method": "GET",
+          "api_path": "/api/lists/{{list_id}}/members",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "member": "$.items[0].username",
+            "member_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the member is the known handle",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "member",
+            "value": "{{secret:QA_SEED_CE_IMP_MEMBER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list holds only that account",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "member_total",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user creates a public list from the new list form and finds it among their lists",
+      "tags": [
+        "M0N-145",
+        "AC-5",
+        "list-create-web"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the new list form",
+          "url": "/lists/new"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the form opened",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/lists/new"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the list name",
+          "target": {
+            "by": "label",
+            "name": "Name",
+            "exact": true
+          },
+          "value": "QA {{run_id}} list"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "make the list public",
+          "target": {
+            "by": "label",
+            "name": "Public",
+            "exact": true
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the list",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Save",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page moved to the list's own page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/l/"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list page shows the list's name",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "list-name"
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the name is the one typed",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} list"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the lists the user owns",
+          "url": "/lists?view=mine"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list is among them",
+          "expected": {
+            "kind": "text_present",
+            "text": "QA {{run_id}} list"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the user's own lists as the signed-in user: the server answers the page",
+          "method": "GET",
+          "api_path": "/lists?view=mine",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and is told 404 for another user's private list",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "private-list"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LPEEKER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for a private list of another user: not found",
+          "method": "GET",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PRIV_LIST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 404
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the lists the user owns",
+          "method": "GET",
+          "api_path": "/api/lists",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "own_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the private list is not among theirs",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "own_total",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and is refused a list name over 40 characters, so no list is stored",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "list-name-limit"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LNAMER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a list with a 41 character name: refused",
+          "method": "POST",
+          "api_path": "/api/lists",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "QA list name that is far over the limit.."
+          },
+          "status": 400
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the lists the user owns",
+          "method": "GET",
+          "api_path": "/api/lists",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "own_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "no list was stored",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "own_total",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, follows another user's public list, finds it among the lists they follow and unfollows it",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "follow-list"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LFOLLOWER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the public list of another user",
+          "method": "GET",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "list_name": "$.name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the public list is shown to a non-owner",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "list_name",
+            "value": "{{secret:QA_SEED_CE_PUB_LIST_NAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "follow the list",
+          "method": "POST",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}/follow",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "followers": "$.follower_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list has one follower",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followers",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "list the lists the user follows",
+          "method": "GET",
+          "api_path": "/api/lists/following",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "followed_id": "$.items[0].id",
+            "followed_total": "$._meta.total_items"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the followed list is the public list",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followed_id",
+            "value": "{{secret:QA_SEED_CE_PUB_LIST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "it is the only list they follow",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followed_total",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "unfollow the list",
+          "method": "DELETE",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}/follow",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "followers_after": "$.follower_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list has no follower left",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "followers_after",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in user follows a public list from its page and the page counts one follower",
+      "tags": [
+        "M0N-145",
+        "AC-5",
+        "list-follow-web"
+      ],
+      "session": true,
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the public list by its address",
+          "url": "/l/{{secret:QA_SEED_CE_WEB_LIST_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list offers the follow button",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "list-follow-{{secret:QA_SEED_CE_WEB_LIST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "follow the list",
+          "target": {
+            "by": "testid",
+            "name": "list-follow-{{secret:QA_SEED_CE_WEB_LIST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the follow came back to the list's own page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/l/{{secret:QA_SEED_CE_WEB_LIST_SLUG}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the page says the user follows the list",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "You follow this list."
+            }
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list counts one follower",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "1 follower",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the list again",
+          "url": "/l/{{secret:QA_SEED_CE_WEB_LIST_SLUG}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the list offers to unfollow after the reload",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "testid",
+              "name": "list-unfollow-{{secret:QA_SEED_CE_WEB_LIST_ID}}"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for the list page again as the signed-in user: the server answers the page",
+          "method": "GET",
+          "api_path": "/l/{{secret:QA_SEED_CE_WEB_LIST_SLUG}}",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API and copies another user's public list into a private list of their own",
+      "tags": [
+        "M0N-139",
+        "AC-5",
+        "copy-list"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LCOPIER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "copy the public list",
+          "method": "POST",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}/copy",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 201,
+          "capture": {
+            "copy_id": "$.id",
+            "copy_name": "$.name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the copy has the name of the original",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "copy_name",
+            "value": "{{secret:QA_SEED_CE_PUB_LIST_NAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the copy back",
+          "method": "GET",
+          "api_path": "/api/lists/{{copy_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "copy_owner": "$.owner",
+            "copy_members": "$.member_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the copy belongs to the user who copied it",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "copy_owner",
+            "value": "{{secret:QA_SEED_CE_LCOPIER_USERNAME}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the copy holds the account of the original",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "copy_members",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, reports a public list and a second report while the first is open answers with the same report",
+      "tags": [
+        "M0N-141",
+        "AC-5",
+        "AC-5.7",
+        "list-report"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_LREPORTER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report the public list as spam",
+          "method": "POST",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}/report",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "reason": "spam",
+            "note": "QA {{run_id}} report"
+          },
+          "status": 201,
+          "capture": {
+            "report_id": "$.id",
+            "report_status": "$.status",
+            "report_target": "$.target_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report is open",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_status",
+            "value": "open"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the report names the list",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "report_target",
+            "value": "{{secret:QA_SEED_CE_PUB_LIST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "report the same list again",
+          "method": "POST",
+          "api_path": "/api/lists/{{secret:QA_SEED_CE_PUB_LIST_ID}}/report",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "reason": "spam",
+            "note": "QA {{run_id}} report"
+          },
+          "status": 200,
+          "capture": {
+            "again_id": "$.id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the second request answers with the open report",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "again_id",
+            "value": "{{report_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, is refused an unsaved post in a collection, saves the post, adds it and reads the collection",
+      "tags": [
+        "M0N-140",
+        "AC-5",
+        "collections"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_COLLECTOR_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a private collection",
+          "method": "POST",
+          "api_path": "/api/collections",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} set",
+            "is_public": false
+          },
+          "status": 201,
+          "capture": {
+            "coll_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the request that names the seeded post",
+          "from_capture": "coll_id",
+          "expr": "{post_id: (\"{{secret:QA_SEED_CE_COLL_POST_ID}}\" | tonumber)}",
+          "capture": {
+            "post_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a post that is not saved yet: refused",
+          "method": "POST",
+          "api_path": "/api/collections/{{coll_id}}/posts",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "post_body",
+          "status": 409
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "save the post as a bookmark",
+          "method": "POST",
+          "api_path": "/api/users/{{secret:QA_SEED_CE_COLLECTOR_ID}}/bookmarks",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "post_body",
+          "status": 201
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the saved post to the collection",
+          "method": "POST",
+          "api_path": "/api/collections/{{coll_id}}/posts",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "post_body",
+          "status": 201,
+          "capture": {
+            "added_post": "$.post_id"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post in the collection is the seeded post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "added_post",
+            "value": "{{secret:QA_SEED_CE_COLL_POST_ID}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the collection back",
+          "method": "GET",
+          "api_path": "/api/collections/{{coll_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "post_count": "$.post_count"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the collection holds one post",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "post_count",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A host signs in to the API, starts a live room and finds it live as its host",
+      "tags": [
+        "M0N-125",
+        "AC-1",
+        "AC-1.1",
+        "room-start"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a host from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_RHOST_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a host signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a room now",
+          "method": "POST",
+          "api_path": "/api/audio-rooms",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "title": "QA {{run_id}} room",
+            "tags": [
+              "qa",
+              "live"
+            ],
+            "start_now": true
+          },
+          "status": 201,
+          "capture": {
+            "room_id": "$.id",
+            "room_status": "$.status",
+            "room_title": "$.title"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room is live",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "room_status",
+            "value": "live"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room has the title it was given",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "room_title",
+            "value": "QA {{run_id}} room"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the room as its host",
+          "method": "GET",
+          "api_path": "/api/audio-rooms/{{room_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "my_role": "$.my_role"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the user who started it is its host",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "my_role",
+            "value": "host"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A host signs in to the API, starts a live room, ends it, and a second end is refused with the room still ended",
+      "tags": [
+        "M0N-125",
+        "AC-1",
+        "AC-1.3",
+        "room-end"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a host from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_REND_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a host signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a room now",
+          "method": "POST",
+          "api_path": "/api/audio-rooms",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "title": "QA {{run_id}} ending room",
+            "tags": [
+              "qa"
+            ],
+            "start_now": true
+          },
+          "status": 201,
+          "capture": {
+            "room_id": "$.id",
+            "room_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room is live before it ends",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "room_status",
+            "value": "live"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "end the live room",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{room_id}}/end",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "end_status": "$.status",
+            "end_reason": "$.end_reason"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room is ended",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "end_status",
+            "value": "ended"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the host ended it",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "end_reason",
+            "value": "host"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "end the room again: refused, the room is no longer live",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{room_id}}/end",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 409
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the room back",
+          "method": "GET",
+          "api_path": "/api/audio-rooms/{{room_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "after": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the room is still ended",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "after",
+            "value": "ended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A host signs in to the API, starts a live room, posts a chat line and a second line within 5 seconds is refused",
+      "tags": [
+        "M0N-126",
+        "AC-1",
+        "AC-1.6",
+        "room-chat"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a host from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_RCHAT_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a host signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "start a room now",
+          "method": "POST",
+          "api_path": "/api/audio-rooms",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "title": "QA {{run_id}} chat room",
+            "tags": [
+              "qa"
+            ],
+            "start_now": true
+          },
+          "status": 201,
+          "capture": {
+            "room_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "post a chat line",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{room_id}}/chat",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "body": "QA {{run_id}} hello"
+          },
+          "status": 201,
+          "capture": {
+            "line_body": "$.body",
+            "line_author": "$.user.username"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the line is the text that was sent",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "line_body",
+            "value": "QA {{run_id}} hello"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the line is the host's",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "line_author",
+            "value": "{{secret:QA_SEED_CE_RCHAT_USERNAME}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "post a second line at once: refused",
+          "method": "POST",
+          "api_path": "/api/audio-rooms/{{room_id}}/chat",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "body": "QA {{run_id}} again"
+          },
+          "status": 429
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the chat back",
+          "method": "GET",
+          "api_path": "/api/audio-rooms/{{room_id}}/chat",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "lines": "$.items",
+            "first_body": "$.items[0].body"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the chat holds the first line",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "first_body",
+            "value": "QA {{run_id}} hello"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "count the lines of the chat",
+          "from_capture": "lines",
+          "expr": "length",
+          "capture": {
+            "line_count": "$"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the refused line was not kept",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "line_count",
+            "value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A user signs in to the API, applies as a brand and waits for an admin, and a second application is refused",
+      "tags": [
+        "M0N-131",
+        "AC-3",
+        "brand-apply"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a user from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_APPLICANT_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a user signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "apply as a brand",
+          "method": "POST",
+          "api_path": "/api/brand/apply",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "brand_name": "QA Brand {{run_id}}"
+          },
+          "status": 200,
+          "capture": {
+            "brand_status": "$.brand_status",
+            "brand_name": "$.brand_name"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the application waits for an admin",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "brand_status",
+            "value": "pending"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the application keeps the brand name",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "brand_name",
+            "value": "QA Brand {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "apply again: refused",
+          "method": "POST",
+          "api_path": "/api/brand/apply",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "brand_name": "QA Brand {{run_id}}"
+          },
+          "status": 409
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the brand back",
+          "method": "GET",
+          "api_path": "/api/brand",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "stored_status": "$.brand_status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the brand is still pending",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_status",
+            "value": "pending"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An admin signs in to the API and approves a pending brand, and a second decision on it is refused",
+      "tags": [
+        "M0N-131",
+        "AC-3",
+        "brand-approve"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of an admin from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_BDMIN_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an admin signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "approve the pending brand",
+          "method": "POST",
+          "api_path": "/api/admin/brands/{{secret:QA_SEED_CE_PENDING_BRAND_ID}}/approve",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "approved": "$.brand_status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the brand is approved",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "approved",
+            "value": "approved"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "approve it again: refused, it is no longer waiting",
+          "method": "POST",
+          "api_path": "/api/admin/brands/{{secret:QA_SEED_CE_PENDING_BRAND_ID}}/approve",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 409
+        }
+      ]
+    },
+    {
+      "name": "An approved brand signs in to the API, tops up its balance with a card and a repeat of the same key charges nothing more",
+      "tags": [
+        "M0N-131",
+        "M0N-124",
+        "AC-3",
+        "brand-topup"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of an approved brand from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_BRANDTOP_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an approved brand signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add the test card",
+          "method": "POST",
+          "api_path": "/api/payments/cards",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body": {
+            "number": "4242 4242 4242 4242",
+            "exp_month": 12,
+            "exp_year": 2099,
+            "cvc": "123"
+          },
+          "status": 201,
+          "capture": {
+            "card_token": "$.token",
+            "card_last4": "$.last4"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "top up 25 dollars with a request key",
+          "method": "POST",
+          "api_path": "/api/brand/topup",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}",
+            "Idempotency-Key": "qa-topup-{{run_id}}"
+          },
+          "body": {
+            "amount_cents": 2500,
+            "card_token": "{{card_token}}"
+          },
+          "status": 201,
+          "capture": {
+            "balance": "$.balance_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the balance is the top-up",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "balance",
+            "value": "2500"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the same top-up again with the same key",
+          "method": "POST",
+          "api_path": "/api/brand/topup",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}",
+            "Idempotency-Key": "qa-topup-{{run_id}}"
+          },
+          "body": {
+            "amount_cents": 2500,
+            "card_token": "{{card_token}}"
+          },
+          "status": 201,
+          "capture": {
+            "balance_again": "$.balance_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the repeat did not credit it twice",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "balance_again",
+            "value": "2500"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the brand's balance",
+          "method": "GET",
+          "api_path": "/api/brand",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "stored_balance": "$.balance_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored balance is 25 dollars",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_balance",
+            "value": "2500"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A funded brand signs in to the API, creates a campaign and launches it, which moves the budget out of the balance",
+      "tags": [
+        "M0N-131",
+        "AC-3",
+        "campaign-launch"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a funded brand from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_BRANDFUND_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a funded brand signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build a campaign that starts today and runs for a week",
+          "from_capture": "api_token",
+          "expr": "{name: \"QA {{run_id}} campaign\", brief: \"QA {{run_id}} brief\", topics: [\"technology\"], budget_cents: 10000, daily_cap_cents: 2000, starts_on: (now | strftime(\"%Y-%m-%d\")), ends_on: ((now + 604800) | strftime(\"%Y-%m-%d\"))}",
+          "capture": {
+            "campaign_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create the campaign",
+          "method": "POST",
+          "api_path": "/api/brand/campaigns",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "campaign_body",
+          "status": 201,
+          "capture": {
+            "campaign_id": "$.id",
+            "draft_status": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "a new campaign is a draft",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "draft_status",
+            "value": "draft"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "launch the campaign",
+          "method": "POST",
+          "api_path": "/api/brand/campaigns/{{campaign_id}}/launch",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "launched": "$.status",
+            "reserved": "$.reserved_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the campaign is running",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "launched",
+            "value": "running"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the whole budget is reserved",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reserved",
+            "value": "10000"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the brand's balance",
+          "method": "GET",
+          "api_path": "/api/brand",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "left": "$.balance_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the budget left the balance",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "left",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An approved brand signs in to the API, sends an offer from its running campaign to an opted-in creator at the creator's rate",
+      "tags": [
+        "M0N-132",
+        "AC-3",
+        "offer-send"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of an approved brand from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_OFFBRAND_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "an approved brand signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the offer request from the seeded creator",
+          "from_capture": "api_token",
+          "expr": "{creator_id: (\"{{secret:QA_SEED_CE_OFFER_CREATOR_ID}}\" | tonumber)}",
+          "capture": {
+            "offer_body": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the offer",
+          "method": "POST",
+          "api_path": "/api/brand/campaigns/{{secret:QA_SEED_CE_OFFER_CAMPAIGN_ID}}/offers",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "body_capture": "offer_body",
+          "status": 201,
+          "capture": {
+            "offer_id": "$.id",
+            "offer_status": "$.status",
+            "offer_rate": "$.rate_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the offer waits for the creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "offer_status",
+            "value": "sent"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the offer is at the creator's own rate",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "offer_rate",
+            "value": "{{secret:QA_SEED_CE_OFFER_RATE_CENTS}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the offer back",
+          "method": "GET",
+          "api_path": "/api/offers/{{offer_id}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "stored_status": "$.status",
+            "stored_creator": "$.creator_id",
+            "stored_role": "$.role"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored offer is still sent",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_status",
+            "value": "sent"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored offer is to the seeded creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_creator",
+            "value": "{{secret:QA_SEED_CE_OFFER_CREATOR_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the brand reads it as its own",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stored_role",
+            "value": "brand"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A creator signs in to the API, finds an offer a brand sent and accepts it",
+      "tags": [
+        "M0N-132",
+        "AC-3",
+        "offer-accept"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a creator from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_OFFTAKER_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a creator signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the offer the brand sent",
+          "method": "GET",
+          "api_path": "/api/offers/{{secret:QA_SEED_CE_ACCEPT_OFFER_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "before": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the offer waits for the creator",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "before",
+            "value": "sent"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "accept the offer",
+          "method": "POST",
+          "api_path": "/api/offers/{{secret:QA_SEED_CE_ACCEPT_OFFER_ID}}/accept",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "accepted": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the offer is accepted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "accepted",
+            "value": "accepted"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the offer back",
+          "method": "GET",
+          "api_path": "/api/offers/{{secret:QA_SEED_CE_ACCEPT_OFFER_ID}}",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "after": "$.status"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the stored offer is accepted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "after",
+            "value": "accepted"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A brand signs in to the API and reads the figures of its running campaign",
+      "tags": [
+        "M0N-133",
+        "AC-3",
+        "campaign-stats"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the API with no token: refused",
+          "method": "GET",
+          "api_path": "/api/me/creator",
+          "status": 401,
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "transform",
+          "intent": "build the sign-in value of a brand with a running campaign from the seed",
+          "from_capture": "refused",
+          "expr": "\"{{secret:QA_SEED_CE_BRANDSTAT_BASIC}}\"",
+          "capture": {
+            "basic_auth": "$"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a brand with a running campaign signs in to the API with it and gets a token",
+          "method": "POST",
+          "api_path": "/api/tokens",
+          "headers": {
+            "Authorization": "{{basic_auth}}"
+          },
+          "status": 200,
+          "capture": {
+            "api_token": "$.token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the campaign's figures",
+          "method": "GET",
+          "api_path": "/api/brand/campaigns/{{secret:QA_SEED_CE_RUNNING_CAMPAIGN_ID}}/stats",
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          },
+          "status": 200,
+          "capture": {
+            "stats_status": "$.status",
+            "stats_budget": "$.budget_cents",
+            "stats_views": "$.views",
+            "stats_remaining": "$.remaining_cents"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the campaign is running",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stats_status",
+            "value": "running"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the budget is the one it was created with",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stats_budget",
+            "value": "10000"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "nothing was viewed yet",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stats_views",
+            "value": "0"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the whole budget remains",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "stats_remaining",
+            "value": "10000"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A signed-in reader opens a post, finds its link and follows it through the redirect; a link number past the end is refused",
+      "tags": [
+        "M0N-135",
+        "AC-4",
+        "link-redirect"
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the post that holds a link",
+          "url": "/post/{{secret:QA_SEED_CE_LINK_POST_ID}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post page opened, not the sign-in page",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/post/{{secret:QA_SEED_CE_LINK_POST_ID}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the post page shows its link",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "link",
+              "name": "{{secret:QA_SEED_CE_LINK_URL}}",
+              "exact": true
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "follow the first link of the post: the redirect answers",
+          "method": "GET",
+          "api_path": "/out/{{secret:QA_SEED_CE_LINK_POST_ID}}/1",
+          "status": 302
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask for a second link the post does not hold: not found",
+          "method": "GET",
+          "api_path": "/out/{{secret:QA_SEED_CE_LINK_POST_ID}}/2",
+          "status": 404,
+          "headers": {
+            "Accept": "application/json"
+          },
+          "capture": {
+            "refused": "$.error"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the app answers Not Found for a link number past the end",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "refused",
+            "value": "Not Found"
+          }
+        }
+      ],
+      "session": true
+    }
+  ],
+  "_untested": {
+    "AC-1.3 (timers)": "A scheduled room cancelled 30 minutes after its time and a live room ended after 5 minutes without a host or co-host are made by the rooms_tick job on a 60 second timer; no route runs the job or moves its clock. The host's own end and the refusal of a second end are covered.",
+    "AC-1.5 (audio)": "Room audio is WebRTC between two browsers with a microphone each; a model-free run has no audio device or second peer to connect, so only the room page, the speaker list and the signalling token's room are reachable, and none of them shows whether sound flows.",
+    "AC-1.7, AC-1.8 (recap)": "The recap of an ended room (summary and topics) is written by the language model, and whether it answers depends on the key and the service, so the recap text, the 'Recap unavailable' fallback and the post made from it are not asserted.",
+    "AC-2.2 (renewal)": "The card that succeeds now and fails at renewal, past_due, the 3 day grace and the retry are driven by the renewals job on a timer; no route runs a renewal.",
+    "AC-2 (payouts, refunds past 14 days)": "The payouts job runs on Mondays and the 14 day refund window depends on the clock; neither has a route that moves time.",
+    "AC-3 (pacing, promoted items)": "Spend pacing runs per hour slot in the pacing job and the promoted item rides the For you job; neither has a route that makes one happen on demand.",
+    "AC-3 (offer submission and review)": "Submitting the post of an accepted offer runs the safety check, which is the language model's verdict: the offer lands in submitted or in_review depending on the key and the service, so the submit, the admin review and the brand's approval and settlement that follow are not asserted. The offer's send and accept are covered.",
+    "AC-4 (rollups, exports, insights)": "The daily rollups, the raw event purge and the weekly insights are jobs on timers (the insights text also comes from the model), and an export is a background job; none has a route that runs it on demand, so the dashboard scenario asserts the ledger earnings figure, which is not a rollup.",
+    "AC-5 (CSV export, suggestions)": "The CSV export answers text/csv, which an api step cannot capture; account suggestions come from the model or from the most followed accounts, and the suggestion list depends on the key and on every other list in the database."
+  }
+}
