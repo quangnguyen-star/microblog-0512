@@ -262,6 +262,12 @@ class PlanPageTests(PlanWebCase):
         self.assertIn(FAILED, page)
         self.assertNotIn('data-testid="plan-unavailable"', page)
 
+    def test_the_page_sends_no_request_while_it_settles(self):
+        page = text_of(self.client.get('/plan'))
+        self.assertIn('const FIRST_POLL_MS = 30000;', page)
+        self.assertIn('setTimeout(poll, FIRST_POLL_MS);', page)
+        self.assertNotIn('setInterval(async', page)
+
     def test_a_new_user_sees_an_empty_state_and_no_slots(self):
         page = text_of(self.client.get('/plan'))
         self.assertIn('data-testid="plan-empty"', page)
