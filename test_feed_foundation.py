@@ -109,8 +109,8 @@ API_STUBS = ()
 LEGACY_POST_TEMPLATE = r'''    <table class="table table-hover">
         <tr>
             <td width="70px">
-                <a href="{{ url_for('main.user', username=post.author.username) }}">
-                    <img src="{{ post.author.avatar(70) }}" />
+                <a href="{{ url_for('main.user', username=post.author.username) }}" aria-hidden="true" tabindex="-1">
+                    <img src="{{ post.author.avatar(70) }}" alt="" />
                 </a>
             </td>
             <td>
@@ -180,7 +180,7 @@ LEGACY_USER_TEMPLATE = r'''{% extends "base.html" %}
 {% block content %}
     <table class="table table-hover">
         <tr>
-            <td width="256px"><img src="{{ user.avatar(256) }}"></td>
+            <td width="256px"><img src="{{ user.avatar(256) }}" alt=""></td>
             <td>
                 <h1>{{ _('User') }}: {{ user.username }}
                 {% if user.country %}
