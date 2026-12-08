@@ -2607,7 +2607,42 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "read the stats of the article",
+          "intent": "read the stats of the article before the reader whose user agent is their own opens it",
+          "method": "GET",
+          "api_path": "/api/articles/{{secret:QA_SEED_AF_ST_ID}}/stats",
+          "capture": {
+            "before_body": "$"
+          },
+          "headers": {
+            "Authorization": "Bearer {{api_token}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "a reader whose user agent is their own opens the article",
+          "method": "GET",
+          "api_path": "/a/{{secret:QA_SEED_AF_ST_SLUG}}",
+          "status": 200,
+          "headers": {
+            "User-Agent": "qa-reader {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the same reader scrolls to the end and the page sends its read",
+          "method": "POST",
+          "api_path": "/a/{{secret:QA_SEED_AF_ST_ID}}/read",
+          "status": 204,
+          "headers": {
+            "User-Agent": "qa-reader {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the stats of the article after that reader",
           "method": "GET",
           "api_path": "/api/articles/{{secret:QA_SEED_AF_ST_ID}}/stats",
           "capture": {
@@ -2620,33 +2655,58 @@
         {
           "kind": "action",
           "op": "transform",
-          "intent": "read the three counts as text",
-          "expr": "{views: (([.. | objects | (.views?) // empty] | first) | tostring), reads_counted: ((([.. | objects | (.reads?) // empty] | first) >= 1) | tostring), clicks: (([.. | objects | (.cta_clicks? // .clicks?) // empty] | first) | tostring)}",
+          "intent": "read the counts gained by that reader and the seeded counts as text",
+          "expr": "{views_before_seeded: (($before.views >= 2) | tostring), views_gained: ((.views - $before.views) | tostring), reads_before_seeded: (($before.reads >= 1) | tostring), reads_gained: ((.reads - $before.reads) | tostring), clicks: (.cta_clicks | tostring)}",
           "capture": {
-            "views": "$.views",
-            "clicks": "$.clicks",
-            "reads_counted": "$.reads_counted"
+            "views_before_seeded": "$.views_before_seeded",
+            "views_gained": "$.views_gained",
+            "reads_before_seeded": "$.reads_before_seeded",
+            "reads_gained": "$.reads_gained",
+            "clicks": "$.clicks"
           },
-          "from_capture": "body"
-        },
-        {
-          "kind": "assert",
-          "op": "assert",
-          "intent": "two seeded views and the reader's own make three",
-          "expected": {
-            "kind": "capture_equals",
-            "capture_name": "views",
-            "value": "3"
+          "from_capture": "body",
+          "vars": {
+            "before": "before_body"
           }
         },
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the seeded read and the reader are counted",
+          "intent": "the two seeded views are already counted",
           "expected": {
             "kind": "capture_equals",
-            "capture_name": "reads_counted",
+            "capture_name": "views_before_seeded",
             "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the reader adds one view, whoever else opened the article",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "views_gained",
+            "value": "1"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the seeded read is already counted",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reads_before_seeded",
+            "value": "true"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the same reader adds one read, whoever else read the article",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "reads_gained",
+            "value": "1"
           }
         },
         {
