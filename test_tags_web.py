@@ -620,19 +620,17 @@ class CsrfTests(TagCase):
                          html, re.S).group(0)
 
     def test_a_post_without_the_token_changes_nothing_and_says_so(self):
-        for url, message in (
-                ('/tag/python/follow',
-                 'You could not follow the tag. Please try again.'),
-                ('/tag/python/mute',
-                 'You could not mute the tag. Please try again.'),
-                ('/user/bob/mute',
-                 'You could not mute the user. Please try again.'),
-                ('/settings/mute',
-                 'Your mute could not be saved. Please try again.')):
+        for url in ('/tag/python/follow', '/tag/python/mute',
+                    '/user/bob/mute', '/settings/mute'):
             response = self.client.post(
                 url, data={'kind': 'word', 'value': 'x'},
                 follow_redirects=True)
-            self.assertIn(message, response.get_data(as_text=True), url)
+            self.assertEqual(response.status_code, 400, url)
+            html = response.get_data(as_text=True)
+            self.assertIn('data-testid="csrf-error"', html, url)
+            self.assertIn(
+                'The form has expired. Reload the page and try again.', html,
+                url)
         self.assertEqual(self.followed_names(self.alice), [])
         self.assertEqual(self.mute_rows(self.alice), [])
         self.assertEqual(self.muted_user_ids(self.alice), [])

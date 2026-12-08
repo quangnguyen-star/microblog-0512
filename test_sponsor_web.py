@@ -1595,9 +1595,10 @@ class CsrfTests(WebCase):
         self.app.config['WTF_CSRF_ENABLED'] = True
         for endpoint, url, user, data in posts:
             response = self.send('post', url, user, follow=True, **data)
-            self.assertEqual(response.status_code, 200, url)
-            self.assertIn('The form has expired.',
-                          response.get_data(as_text=True), (endpoint, url))
+            self.assertEqual(response.status_code, 400, url)
+            html = response.get_data(as_text=True)
+            self.assertIn('data-testid="csrf-error"', html, (endpoint, url))
+            self.assertIn('The form has expired.', html, (endpoint, url))
         self.assertEqual(self.snapshot(), before)
 
     def test_a_post_with_a_token_goes_through(self):
@@ -1619,8 +1620,12 @@ class CsrfTests(WebCase):
     def test_a_token_of_another_session_is_refused(self):
         self.app.config['WTF_CSRF_ENABLED'] = True
         token = csrf_token_of(self.page('/settings/topics', self.cora))
-        html = self.posted('/settings/topics', self.plain,
-                           topics=['fashion'], csrf_token=token)
+        response = self.send('post', '/settings/topics', self.plain,
+                             follow=True, topics=['fashion'],
+                             csrf_token=token)
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', html)
         self.assertIn('The form has expired.', html)
         self.assertEqual(self.count(UserTopic), 0)
 

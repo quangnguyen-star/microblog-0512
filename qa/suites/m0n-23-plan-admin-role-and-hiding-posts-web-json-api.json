@@ -1776,9 +1776,22 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "send the make-admin request directly",
+          "intent": "read the page's CSRF token, which the direct request below sends back",
+          "method": "GET",
+          "api_path": "/csrf-token",
+          "capture": {
+            "csrf_token": "$.csrf_token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "send the make-admin request directly, with the page's CSRF token",
           "method": "POST",
           "api_path": "/user/{{secret:QA_SEED_AH_NOPROMO_USERNAME}}/make_admin",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "status": 403
         },
         {

@@ -15,7 +15,7 @@ from config import Config
 COUNTRIES = [('DE', 'Germany'), ('VN', 'Vietnam')]
 DROP = object()
 CHANGE_REFUSED = 'This event can no longer be changed.'
-FORM_ERROR = 'The form could not be saved. Please try again.'
+CSRF_REFUSED = 'The form has expired. Reload the page and try again.'
 HOLIDAY_TEXT = '2030-12-25 is Christmas Day in Germany'
 
 
@@ -632,8 +632,8 @@ class NewFormCase(EventsWebCase):
     def test_a_form_without_the_csrf_token_is_not_saved(self):
         self.client_of('ada')
         self.app.config['WTF_CSRF_ENABLED'] = True
-        html = self.post('ada', '/events/new').get_data(as_text=True)
-        self.assertEqual(element_text(html, 'event-form-error'), FORM_ERROR)
+        html = self.post('ada', '/events/new', 400).get_data(as_text=True)
+        self.assertEqual(element_text(html, 'csrf-error'), CSRF_REFUSED)
         self.assertEqual(self.event_count(), 0)
 
 

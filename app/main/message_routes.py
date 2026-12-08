@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from werkzeug.exceptions import RequestEntityTooLarge
 from app import db
 from app.api.bookmarks import MAX_POST_ID
+from app.errors.handlers import handles_oversize
 from app.main import bp
 from app.main.forms import DirectMessageForm, EmptyForm
 from app.messaging import MessagingError, service
@@ -166,6 +167,7 @@ def conversation(cid):
 
 
 @bp.route('/messages/<int:cid>/send', methods=['POST'])
+@handles_oversize
 @login_required
 def send_direct_message(cid):
     try:

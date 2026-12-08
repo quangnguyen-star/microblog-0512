@@ -8,6 +8,7 @@ from flask_login import LoginManager
 from flask_mail import Mail
 from flask_moment import Moment
 from flask_babel import Babel, lazy_gettext as _l
+from flask_wtf.csrf import CSRFProtect
 from elasticsearch import Elasticsearch
 from redis import Redis
 import rq
@@ -26,6 +27,7 @@ login.login_message = _l('Please log in to access this page.')
 mail = Mail()
 moment = Moment()
 babel = Babel()
+csrf = CSRFProtect()
 
 
 def create_app(config_class=None):
@@ -60,6 +62,13 @@ def create_app(config_class=None):
 
     from app.api import bp as api_bp
     app.register_blueprint(api_bp, url_prefix='/api')
+    # The API is signed in with a bearer token or Basic auth, never a cookie,
+    # so a page on another site cannot make a browser call it.
+    csrf.exempt(api_bp)
+    # After the blueprints, so that the before_request hooks they bring (the
+    # bot guard, last_seen, the locale and search form the error pages need)
+    # run before the token is checked, as they did when each view checked it.
+    csrf.init_app(app)
 
     if not app.debug and not app.testing:
         if app.config['MAIL_SERVER']:

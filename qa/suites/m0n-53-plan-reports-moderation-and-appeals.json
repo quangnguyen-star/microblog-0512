@@ -1906,6 +1906,12 @@
       "steps": [
         {
           "kind": "action",
+          "op": "navigate",
+          "intent": "open the Moderation page, so the session carries a CSRF token",
+          "url": "/moderation"
+        },
+        {
+          "kind": "action",
           "op": "api",
           "intent": "the remover asks for the appeal of their own removal: refused",
           "method": "GET",
@@ -1915,9 +1921,22 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "the remover tries to restore the post on appeal: refused",
+          "intent": "read the page's CSRF token, which the direct request below sends back",
+          "method": "GET",
+          "api_path": "/csrf-token",
+          "capture": {
+            "csrf_token": "$.csrf_token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "the remover tries to restore the post on appeal, with the page's CSRF token: refused",
           "method": "POST",
           "api_path": "/moderation/appeal/{{secret:QA_SEED_MO_W11_APPEAL_ID}}",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "status": 403,
           "body": {
             "outcome": "restore"

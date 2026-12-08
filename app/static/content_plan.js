@@ -26,7 +26,8 @@ function initializeContentPlan() {
     try {
       const page = new DOMParser().parseFromString(
         await response.text(), 'text/html');
-      const box = page.querySelector('[data-testid="plan-error"]');
+      const box = page.querySelector(
+        '[data-testid="plan-error"], [data-testid="csrf-error"]');
       return (box && box.textContent.trim()) || form.dataset.failed;
     } catch (failure) {
       return form.dataset.failed;

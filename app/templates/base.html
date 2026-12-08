@@ -13,6 +13,10 @@
         rel="stylesheet"
         integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
         crossorigin="anonymous">
+    {% if current_user.is_authenticated and config['WTF_CSRF_ENABLED'] %}
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    {% endif %}
+    <script src="{{ url_for('static', filename='csrf.js') }}" defer></script>
     <script src="{{ url_for('static', filename='image_fallback.js') }}" data-fallback="{{ url_for('static', filename='image_fallback.svg') }}" defer></script>
     {% block head %}{% endblock %}
   </head>
@@ -214,7 +218,10 @@
         try {
           const response = await fetch('/translate', {
             method: 'POST',
-            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-CSRFToken': csrfToken()
+            },
             body: JSON.stringify({
               text: document.getElementById(sourceElem).innerText,
               source_language: sourceLang,

@@ -700,11 +700,12 @@ class LikeCsrfTests(LikeCase):
                          html, re.S).group(0)
 
     def test_a_post_without_the_token_changes_nothing_and_says_so(self):
-        response = self.client.post('/post/%d/like' % self.post_id,
-                                    follow_redirects=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('Your like could not be saved. Please try again.',
-                      response.get_data(as_text=True))
+        response = self.client.post('/post/%d/like' % self.post_id)
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn('The form has expired. Reload the page and try again.',
+                      html)
         self.assertEqual(self.like_rows(), [])
 
     def test_the_button_carries_a_token_that_works(self):

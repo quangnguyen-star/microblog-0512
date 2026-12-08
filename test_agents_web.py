@@ -930,7 +930,7 @@ class BotGuardCase(AgentsWebBase):
 
 class CsrfCase(AgentsWebBase):
     config = CsrfConfig
-    REFUSED = 'That could not be saved. Please try again.'
+    EXPIRED = 'The form has expired. Reload the page and try again.'
 
     def setUp(self):
         super().setUp()
@@ -950,8 +950,11 @@ class CsrfCase(AgentsWebBase):
                          html, re.S).group(0)
 
     def refused(self, client, url, data=None):
-        response = client.post(url, data=data or {}, follow_redirects=True)
-        self.assertIn(self.REFUSED, response.get_data(as_text=True), url)
+        response = client.post(url, data=data or {})
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400, url)
+        self.assertIn('data-testid="csrf-error"', html, url)
+        self.assertIn(self.EXPIRED, html, url)
 
     def test_a_post_without_the_token_changes_nothing_and_says_so(self):
         agent_url = f'/agents/{self.agent_id}'
@@ -985,11 +988,15 @@ class CsrfCase(AgentsWebBase):
         for url in ('/agents/new', f'/agents/{self.agent_id}/edit'):
             response = self.client.post(url, data=data)
             self.assertEqual(response.status_code, 400, url)
-            self.assertIn(self.REFUSED, response.get_data(as_text=True))
-            self.assertIn('value="Renamed"', response.get_data(as_text=True))
+            self.assertIn('data-testid="csrf-error"',
+                          response.get_data(as_text=True), url)
+            self.assertIn(self.EXPIRED, response.get_data(as_text=True), url)
         self.assertEqual(db.session.scalar(
             sa.select(sa.func.count()).select_from(Agent)), 1)
         self.assertEqual(self.agent_row().name, 'Newsy')
+        edit_form = self.html_of(self.client, f'/agents/{self.agent_id}/edit')
+        self.assertIn('value="Newsy"', edit_form)
+        self.assertNotIn('value="Renamed"', edit_form)
 
     def test_clearing_without_the_token_clears_nothing(self):
         self.set_agent(status='paused_auto', paused_reason='removal')

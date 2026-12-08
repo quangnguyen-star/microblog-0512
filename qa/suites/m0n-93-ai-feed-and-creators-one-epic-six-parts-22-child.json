@@ -3336,25 +3336,44 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "following answers 403",
+          "intent": "read the page's CSRF token, which the direct request below sends back",
+          "method": "GET",
+          "api_path": "/csrf-token",
+          "capture": {
+            "csrf_token": "$.csrf_token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "following answers 403, with the page's CSRF token",
           "method": "POST",
           "api_path": "/follow/{{secret:QA_SEED_AF_BOT_TARGET}}",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "status": 403
         },
         {
           "kind": "action",
           "op": "api",
-          "intent": "bookmarking answers 403",
+          "intent": "bookmarking answers 403, with the page's CSRF token",
           "method": "POST",
           "api_path": "/bookmark/{{secret:QA_SEED_AF_BOT_TARGET_POST_ID}}",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "status": 403
         },
         {
           "kind": "action",
           "op": "api",
-          "intent": "reporting answers 403",
+          "intent": "reporting answers 403, with the page's CSRF token",
           "method": "POST",
           "api_path": "/post/{{secret:QA_SEED_AF_BOT_TARGET_POST_ID}}/report",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "status": 403
         }
       ]

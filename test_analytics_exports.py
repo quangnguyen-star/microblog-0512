@@ -1019,8 +1019,12 @@ class WebTests(WebCase):
     def test_a_request_without_a_csrf_token_makes_no_export(self):
         self.app.config['WTF_CSRF_ENABLED'] = True
         response = self.post_export()
-        self.assertEqual(response.status_code, 302)
-        self.assertNotIn('#exports', response.headers['Location'])
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn('The form has expired. Reload the page and try again.',
+                      html)
+        self.assertNotIn('Location', response.headers)
         self.assertEqual(self.exports(), [])
         self.assertEqual(self.flashed(), [])
         with self.app.app_context():

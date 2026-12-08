@@ -336,17 +336,23 @@ class CsrfTests(WebCase):
     def test_a_form_carries_a_token_and_one_without_is_refused(self):
         page = self.page('fan', '/creator')
         self.assertIn('name="csrf_token"', page)
-        messages = self.messages(
+        response = self.send(
             'fan', '/creator/mode', {'mode': 'on', 'accept_terms': '1'})
-        self.assertIn(
-            'The form has expired. Reload the page and try again.', messages)
+        self.assertEqual(response.status_code, 400)
+        body = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', body)
+        self.assertIn('The form has expired. Reload the page and try again.',
+                      body)
         self.assertFalse(self.user_row(self.fan).is_creator)
 
     def test_a_payment_form_without_a_token_charges_nothing(self):
         data = dict(card_fields(), tier_id=str(self.gold))
-        messages = self.messages('fan', '/user/cora/subscribe', data)
-        self.assertIn(
-            'The form has expired. Reload the page and try again.', messages)
+        response = self.send('fan', '/user/cora/subscribe', data)
+        self.assertEqual(response.status_code, 400)
+        body = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', body)
+        self.assertIn('The form has expired. Reload the page and try again.',
+                      body)
         self.assertEqual(self.count(Subscription), 0)
         self.assertEqual(self.count(PaymentMethod), 0)
 
@@ -370,7 +376,7 @@ class CsrfTests(WebCase):
                 self.assertEqual(
                     response.get_json(),
                     {'error': 'The form has expired. Reload the page and '
-                              'try again.'})
+                              'try again.', 'reload': True})
             generate.assert_not_called()
             response = client.post(url, json={'perks': ['badge']},
                                    headers={'X-CSRFToken': token})

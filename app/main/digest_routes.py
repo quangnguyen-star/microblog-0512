@@ -7,7 +7,7 @@ from flask import abort, flash, make_response, redirect, render_template, \
 from flask_babel import _
 from flask_login import current_user, login_required
 from werkzeug.urls import iri_to_uri
-from app import db
+from app import csrf, db
 from app.digest import DigestError, tracking
 from app.digest.preferences import (
     WEEKDAYS, digest_settings, selected_timezone, timezone_choices,
@@ -128,6 +128,7 @@ def digest_open(token):
 
 
 @bp.route('/d/<token>/unsubscribe', methods=['GET', 'POST'])
+@csrf.exempt
 def digest_unsubscribe(token):
     """Turn the digest off for whoever it was sent to, without signing in and
     however old the digest is. A GET only shows the page with the button:

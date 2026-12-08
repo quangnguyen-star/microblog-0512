@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+
+{% block content %}
+    <h1>{{ _('Request not accepted') }}</h1>
+    <p data-testid="csrf-error">{{ message }}</p>
+    <p><a href="{{ back_url }}" data-testid="csrf-error-back">{{ _('Go back to the page') }}</a></p>
+{% endblock %}

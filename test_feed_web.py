@@ -28,6 +28,7 @@ class CsrfConfig(TestConfig):
     WTF_CSRF_ENABLED = True
 
 
+CSRF_REFUSED = 'The form has expired. Reload the page and try again.'
 GIF_HEADER = b'GIF89a'
 PINNED_NOW = datetime(2026, 12, 2, 12, 0)
 
@@ -190,12 +191,12 @@ class WebCase(FeedWebCase):
         self.assertEqual(response.status_code, status, url)
         return response.get_data(as_text=True)
 
-    def submit(self, url, data=None, client=None):
+    def submit(self, url, data=None, client=None, status=200):
         """POST a form and follow the redirect, so the flashed message is in
         the page that comes back."""
         response = (client or self.alice_client).post(
             url, data=data or {}, follow_redirects=True)
-        self.assertEqual(response.status_code, 200, url)
+        self.assertEqual(response.status_code, status, url)
         return response.get_data(as_text=True)
 
     def cell(self, html, testid):
@@ -457,8 +458,9 @@ class CsrfTests(WebCase):
     def test_show_less_without_the_token_changes_nothing_and_says_so(self):
         shown = self.make_post(self.bob, 'bob says hello')
         self.set_list(self.alice, [shown])
-        html = self.submit('/post/%d/show-less' % shown)
-        self.assertIn('That could not be saved. Please try again.', html)
+        html = self.submit('/post/%d/show-less' % shown, status=400)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn(CSRF_REFUSED, html)
         self.assertEqual(self.listed_ids(self.alice), [shown])
 
     def test_the_show_less_button_carries_a_token_that_works(self):
@@ -473,9 +475,10 @@ class CsrfTests(WebCase):
         self.assertEqual(self.listed_ids(self.alice), [])
 
     def test_the_digest_settings_without_the_token_change_nothing(self):
-        html = self.submit('/settings/digest', {
-            'enabled': 'y', 'day': '3', 'timezone': 'Europe/London'})
-        self.assertIn('Your digest settings could not be saved.', html)
+        data = {'enabled': 'y', 'day': '3', 'timezone': 'Europe/London'}
+        html = self.submit('/settings/digest', data, status=400)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn(CSRF_REFUSED, html)
         self.assertEqual(self.user_row(self.alice), (False, 1, 'UTC'))
 
     def test_the_digest_form_carries_a_token_that_works(self):

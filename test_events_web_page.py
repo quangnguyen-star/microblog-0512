@@ -22,6 +22,7 @@ RSVP_BUTTONS = ('rsvp-going', 'rsvp-maybe', 'rsvp-not_going')
 NOT_TAKING_ANSWERS = 'This event is not taking answers.'
 PAST_START = ('The start time has passed. Edit the date before '
               'publishing.')
+CSRF_REFUSED = 'The form has expired. Reload the page and try again.'
 
 
 class TestConfig(Config):
@@ -847,12 +848,12 @@ class CsrfCase(EventPageBase):
             for block in blocks:
                 self.assertIn('name="csrf_token"', block)
 
-    def test_an_answer_without_the_token_is_flashed_and_not_saved(self):
+    def test_an_answer_without_the_token_is_refused_and_not_saved(self):
         event_id = self.make_event()
         response = self.post('bob', event_id, 'rsvp', status='going')
-        self.assert_redirect_with_flash(
-            response, event_id, 'bob',
-            'Your request could not be completed. Please try again.')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(row_text(response.get_data(as_text=True),
+                                  'csrf-error'), CSRF_REFUSED)
         self.assertEqual(self.statuses(event_id), {})
 
     def test_an_answer_with_the_token_is_saved(self):
@@ -868,7 +869,7 @@ class CsrfCase(EventPageBase):
         event_id = self.make_event(publish=False)
         for action in ('publish', 'delete'):
             response = self.post('alice', event_id, action)
-            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.status_code, 400)
         self.assertEqual(self.event_status(event_id), 'draft')
 
 

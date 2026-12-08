@@ -25,7 +25,7 @@ from app.moderation.rules import (
 from config import Config
 
 NO_OPEN_REPORTS = 'This message has no open reports to decide on.'
-DECISION_FAILED = 'The decision could not be recorded. Please try again.'
+FORM_EXPIRED = 'The form has expired. Reload the page and try again.'
 OUT_OF_RANGE_IDS = (0, 2 ** 63, 2 ** 63 - 1)
 ALREADY_REPORTED = 'You have already reported this message.'
 SENDER = 'zq_sender'
@@ -1042,23 +1042,25 @@ class DecisionCase(MessageReportWebCase):
         self.assertIn('Pick a decision.', page)
         self.assertRegex(page, r'<h1>\s*Message reports\s*</h1>')
 
-    def test_a_failed_form_goes_to_the_queue_once_the_reports_are_closed(
+    def test_a_refused_decision_is_the_400_page_with_or_without_open_reports(
             self):
         message_id, _ = self.reported_message()
         self.client_of('ada')
         self.app.config['WTF_CSRF_ENABLED'] = True
-        page = self.decide('ada', message_id,
-                           action='dismiss').get_data(as_text=True)
-        self.assertIn(DECISION_FAILED, page)
-        self.assertRegex(page, r'<h1>\s*Reported message\s*</h1>')
+        response = self.decide('ada', message_id, action='dismiss')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            testid_text(response.get_data(as_text=True), 'csrf-error'),
+            FORM_EXPIRED)
+        self.assertEqual(self.rows(MessageDecision, MessageDecision.id), [])
         self.app.config['WTF_CSRF_ENABLED'] = False
         self.close_reports_as_another_admin(message_id)
         self.app.config['WTF_CSRF_ENABLED'] = True
         response = self.decide('ada', message_id, action='dismiss')
-        self.assertEqual(response.status_code, 200)
-        page = response.get_data(as_text=True)
-        self.assertIn(DECISION_FAILED, page)
-        self.assertRegex(page, r'<h1>\s*Message reports\s*</h1>')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            testid_text(response.get_data(as_text=True), 'csrf-error'),
+            FORM_EXPIRED)
         self.assertEqual(len(self.rows(MessageDecision, MessageDecision.id)),
                          1)
 

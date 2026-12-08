@@ -18,6 +18,7 @@ GIF = 'https://media.giphy.com/media/x/giphy.gif'
 SECRET = 'the butler did it'
 TAGGED_SECRET = SECRET + ' #whodunit'
 UNAVAILABLE = 'Translation unavailable right now'
+EXPIRED = 'The form has expired. Reload the page and try again.'
 
 
 class TestConfig(Config):
@@ -1373,6 +1374,12 @@ class CsrfTests(PostExtCase):
     def token(self, client):
         return self.token_of(self.get_html(client, '/settings'))
 
+    def assert_expired_page(self, response):
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn(EXPIRED, html)
+
     def test_translate_without_a_token_is_refused(self):
         url = '/post/%d/translate' % self.foreign
         with fake_gemini() as call:
@@ -1382,16 +1389,17 @@ class CsrfTests(PostExtCase):
         for response in (missing, wrong):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response.get_json(), {
-                'error': 'Reload the page and try again.', 'reload': True})
+                'error': EXPIRED, 'reload': True})
         self.assertEqual(call.call_count, 0)
         self.assertEqual(self.count(PostTranslation), 0)
 
     def test_translate_with_the_token_goes_through(self):
+        token = self.token(self.alice_client)
         with fake_gemini('hello world'):
             response = self.alice_client.post(
                 '/post/%d/translate' % self.foreign,
-                json={'lang': 'en',
-                      'csrf_token': self.token(self.alice_client)})
+                json={'lang': 'en', 'csrf_token': token},
+                headers={'X-CSRFToken': token})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()['text'], 'hello world')
 
@@ -1404,9 +1412,7 @@ class CsrfTests(PostExtCase):
     def test_editing_without_a_token_is_refused(self):
         response = self.alice_client.post('/post/%d/edit' % self.post, data={
             'body': 'hijacked', 'content_warning': 'x'})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('The CSRF token is missing.',
-                      response.get_data(as_text=True))
+        self.assert_expired_page(response)
         saved = self.get_post(self.post)
         self.assertEqual((saved['body'], saved['content_warning']),
                          ('first draft', None))
@@ -1423,18 +1429,16 @@ class CsrfTests(PostExtCase):
     def test_adding_a_warning_without_a_token_is_refused(self):
         response = self.root_client.post(
             '/post/%d/warning' % self.foreign, data={'warning': 'spoilers'})
-        self.assertEqual(response.status_code, 302)
+        self.assert_expired_page(response)
         self.assertIsNone(self.get_post(self.foreign)['content_warning'])
         self.assertEqual(self.count(Notice), 0)
         self.assertEqual(
             self.count(AuditLog, AuditLog.post_id == self.foreign), 0)
-        self.assertIn('Your change could not be saved.',
-                      self.get_html(self.root_client, '/settings'))
 
     def test_removing_a_warning_without_a_token_is_refused(self):
         warned = self.make_post(self.bob, 'a post', content_warning='x')
         response = self.root_client.post('/post/%d/warning/remove' % warned)
-        self.assertEqual(response.status_code, 302)
+        self.assert_expired_page(response)
         self.assertEqual(self.get_post(warned)['content_warning'], 'x')
         self.assertEqual(self.count(Notice), 0)
 
@@ -1453,11 +1457,9 @@ class CsrfTests(PostExtCase):
         response = self.alice_client.post(
             '/settings/language', data={'language': 'ja',
                                         'show_cw_always': 'y'})
-        self.assertEqual(response.status_code, 302)
+        self.assert_expired_page(response)
         self.assertEqual(self.get_user(self.alice), {
             'preferred_language': None, 'show_cw_always': False})
-        self.assertIn('Your settings could not be saved.',
-                      self.get_html(self.alice_client, '/settings'))
 
     def test_the_language_settings_with_the_token_are_saved(self):
         self.alice_client.post('/settings/language', data={

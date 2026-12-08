@@ -1473,7 +1473,7 @@ class CollectionPageTests(ListsWebCase):
 
 class CsrfTests(ListsWebCase):
     config = CsrfConfig
-    REFUSED = 'The follow could not be saved. Please try again.'
+    EXPIRED = 'The form has expired. Reload the page and try again.'
 
     def setUp(self):
         super().setUp()
@@ -1498,33 +1498,26 @@ class CsrfTests(ListsWebCase):
         my_list, my_collection = self.my_list, self.my_collection
         first = self.posts[0]
         cases = (
-            ('follow a list', '/lists/%d/follow' % self.open_list, {},
-             self.REFUSED),
+            ('follow a list', '/lists/%d/follow' % self.open_list, {}),
             ('follow a collection',
-             '/collections/%d/follow' % self.open_collection, {},
-             self.REFUSED),
-            ('delete a list', '/lists/%d/delete' % my_list, {},
-             'The list could not be deleted. Please try again.'),
+             '/collections/%d/follow' % self.open_collection, {}),
+            ('delete a list', '/lists/%d/delete' % my_list, {}),
             ('delete a collection', '/collections/%d/delete' % my_collection,
-             {}, 'The collection could not be deleted. Please try again.'),
+             {}),
             ('remove a member',
-             '/lists/%d/members/%d/remove' % (my_list, self.bob), {},
-             'The account could not be removed. Please try again.'),
+             '/lists/%d/members/%d/remove' % (my_list, self.bob), {}),
             ('take a post out',
-             '/collections/%d/posts/%d/remove' % (my_collection, first), {},
-             'The post could not be taken out. Please try again.'),
-            ('import', '/lists/%d/import' % my_list, {'csv': 'carol'},
-             'The file could not be read. Please try again.'),
+             '/collections/%d/posts/%d/remove' % (my_collection, first), {}),
+            ('import', '/lists/%d/import' % my_list, {'csv': 'carol'}),
             ('move a post',
              '/collections/%d/posts/%d/move' % (my_collection, first),
-             {'direction': 'down'},
-             'The post could not be moved. Please try again.'))
-        for name, url, data, message in cases:
+             {'direction': 'down'}))
+        for name, url, data in cases:
             with self.subTest(name):
-                response = self.alice_client.post(
-                    url, data=data, follow_redirects=True)
-                self.assertEqual(response.status_code, 200)
-                self.assertIn(message, plain(response))
+                response = self.alice_client.post(url, data=data)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(self.EXPIRED, plain(response))
+                self.assertTrue(has(plain(response), 'csrf-error'))
         self.assertEqual(self.count(ListFollow, list_id=self.open_list), 0)
         self.assertEqual(self.count(
             CollectionFollow, collection_id=self.open_collection), 0)
@@ -1579,8 +1572,7 @@ class CsrfTests(ListsWebCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.count(UserList, id=self.my_list), 0)
 
-    def test_a_form_whose_token_was_refused_says_the_session_expired(self):
-        message = 'Your session expired. Please try again.'
+    def test_a_form_whose_token_was_refused_says_the_form_expired(self):
         for url, kind in (
                 ('/lists/new', 'list'),
                 ('/lists/%d/edit' % self.my_list, 'list'),
@@ -1589,22 +1581,39 @@ class CsrfTests(ListsWebCase):
             with self.subTest(url):
                 response = self.alice_client.post(
                     url, data={'name': 'Changed'})
-                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.status_code, 400)
                 html = plain(response)
-                self.assertIn(message, html)
-                self.assertTrue(has(html, kind + '-form'))
+                self.assertIn(self.EXPIRED, html)
+                self.assertTrue(has(html, 'csrf-error'))
+                page = self.get_html(self.alice_client, url)
+                self.assertTrue(has(page, kind + '-form'))
         self.assertEqual(self.count(UserList, name='Changed'), 0)
         self.assertEqual(self.count(Collection, name='Changed'), 0)
         self.assertEqual(self.count(UserList, owner_id=self.alice), 1)
 
-    def test_a_form_with_its_token_does_not_say_the_session_expired(self):
+    def test_a_form_with_its_token_does_not_say_the_form_expired(self):
         html = self.get_html(self.alice_client, '/lists/new')
         response = self.alice_client.post('/lists/new', data={
             'name': 'Fresh', 'csrf_token': token_of(html)},
             follow_redirects=True)
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn('session expired', plain(response))
+        self.assertNotIn(self.EXPIRED, plain(response))
         self.assertIn('Your list was created.', plain(response))
+
+    def test_an_import_over_the_size_limit_says_so_with_the_check_on(self):
+        self.app.config['MAX_CONTENT_LENGTH'] = 2048
+        response = self.alice_client.post(
+            '/lists/%d/import' % self.my_list,
+            data={'file': (io.BytesIO(b'bob\n' * 1024), 'handles.csv')},
+            content_type='multipart/form-data')
+        self.assertGreater(response.request.content_length, 2048)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers['Location'].endswith(
+            '/lists/%d/members' % self.my_list))
+        page = self.alice_client.get(response.headers['Location'])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('That file is too large.', plain(page))
+        self.assertEqual(self.member_ids(self.my_list), {self.bob})
 
     def test_the_members_page_has_one_element_with_the_token_id(self):
         html = self.get_html(self.alice_client,

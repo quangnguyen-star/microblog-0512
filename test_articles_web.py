@@ -1750,12 +1750,11 @@ class DuplicateSubmitTests(ArticlesWebCase):
 
 
 class CsrfTests(ArticlesWebCase):
-    """Every form of the articles pages carries a token and refuses a post
-    without one, the way the like button does: the editors show the form
-    again with a message, the buttons go back to their page with one."""
+    """Every form of the articles pages carries a token and a post without
+    one is refused before the page sees it: a signed-in author gets the page
+    that says the form has expired, and nothing is saved."""
     config = CsrfConfig
-    SAVE_FAILED = 'The form could not be saved. Please try again.'
-    BUTTON_FAILED = 'Your request could not be completed. Please try again.'
+    EXPIRED = 'The form has expired. Reload the page and try again.'
     FIELDS = {'title': 'Hello world', 'body_md': 'Body text', 'tags': '',
               'gif_url': '', 'cta_heading': '', 'cta_text': '',
               'cta_label': '', 'cta_url': '', 'slug': ''}
@@ -1771,10 +1770,15 @@ class CsrfTests(ArticlesWebCase):
             self.clients[username] = client
         return self.clients[username]
 
+    def assert_refused(self, response, label=None):
+        self.assertEqual(response.status_code, 400, label)
+        page = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', page, label)
+        self.assertIn(self.EXPIRED, page, label)
+
     def test_the_new_article_form_needs_its_token(self):
         response = self.post('writer', '/articles/new', self.FIELDS)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assert_refused(response)
         self.assertEqual(self.count(Article), 0)
         html = self.page('writer', '/articles/new')
         response = self.post('writer', '/articles/new', dict(
@@ -1787,8 +1791,7 @@ class CsrfTests(ArticlesWebCase):
         url = '/articles/%d/edit' % article_id
         response = self.post('writer', url, dict(
             self.FIELDS, title='Changed'))
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assert_refused(response)
         self.assertEqual(self.row(article_id)['title'], 'A fine article')
         html = self.page('writer', url)
         response = self.post('writer', url, dict(
@@ -1801,9 +1804,8 @@ class CsrfTests(ArticlesWebCase):
         """Post the button `action` of an article that is `status` without
         its token, then with the one the page carries."""
         url = '/articles/%d/%s' % (article_id, action)
-        response = self.post('writer', url, data, follow=True)
-        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True),
-                      action)
+        response = self.post('writer', url, data)
+        self.assert_refused(response, action)
         self.assertEqual(self.row(article_id)['status'], status, action)
         html = self.page('writer', '/articles/%d/edit' % article_id)
         response = self.post('writer', url, dict(
@@ -1823,8 +1825,8 @@ class CsrfTests(ArticlesWebCase):
     def test_delete_needs_its_token_even_with_the_confirmation(self):
         article_id, _slug = self.make()
         url = '/articles/%d/delete' % article_id
-        response = self.post('writer', url, {'confirm': 'yes'}, follow=True)
-        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True))
+        response = self.post('writer', url, {'confirm': 'yes'})
+        self.assert_refused(response)
         self.assertEqual(self.count(Article), 1)
         html = self.page('writer', url)
         form = form_of(html, url)
@@ -1837,8 +1839,7 @@ class CsrfTests(ArticlesWebCase):
     def test_the_domain_forms_need_their_token(self):
         response = self.post('boss', '/admin/cta-domains',
                              {'domain': 'shop.example.org'})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(self.SAVE_FAILED, response.get_data(as_text=True))
+        self.assert_refused(response)
         self.assertEqual(self.count(CtaDomain), 1)
         html = self.page('boss', '/admin/cta-domains')
         response = self.post('boss', '/admin/cta-domains', {
@@ -1848,8 +1849,8 @@ class CsrfTests(ArticlesWebCase):
         self.assertEqual(self.count(CtaDomain), 2)
 
         remove = '/admin/cta-domains/shop.example.org/remove'
-        response = self.post('boss', remove, follow=True)
-        self.assertIn(self.BUTTON_FAILED, response.get_data(as_text=True))
+        response = self.post('boss', remove)
+        self.assert_refused(response)
         self.assertEqual(self.count(CtaDomain), 2)
         html = self.page('boss', '/admin/cta-domains')
         response = self.post('boss', remove, {

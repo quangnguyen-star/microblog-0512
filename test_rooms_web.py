@@ -24,6 +24,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 NAMES = ('host', 'bob', 'carol', 'dave', 'erin', 'zed')
 OVERSIZE_IDS = (0, 2 ** 63, 10 ** 30)
 FETCH = {'X-Requested-With': 'fetch'}
+SCRIPT = dict(FETCH, Accept='application/json')
+EXPIRED = 'The form has expired. Reload the page and try again.'
 BASE_URL = 'https://example.test'
 ICE_SERVER = 'stun:stun.test:3478'
 
@@ -729,9 +731,9 @@ class CsrfTests(WebCase):
         token = re.search(r'data-csrf="([^"]+)"', page).group(1)
         self.assertIn('name="csrf_token"', page)
 
-        response = self.act('bob', room_id, 'hand', follow=True)
-        self.assertIn('Your request could not be completed.',
-                      self.text(response))
+        response = self.act('bob', room_id, 'hand')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(EXPIRED, self.text(response))
         self.assertIsNone(self.member(room_id, 'bob').hand_raised_at)
         response = self.act('bob', room_id, 'hand', csrf_token=token)
         self.assertEqual(response.status_code, 302)
@@ -1186,9 +1188,7 @@ class LeaveBeaconTests(WebCase):
 
         refused = self.beacon('bob', room_id)
         self.assertEqual(refused.status_code, 400)
-        self.assertEqual(refused.get_json()['message'],
-                         'Your request could not be completed. '
-                         'Please try again.')
+        self.assertIn(EXPIRED, self.text(refused))
         forged = 'forged'
         wrong = self.beacon('bob', room_id, csrf_token=forged)
         self.assertEqual(wrong.status_code, 400)
@@ -1282,13 +1282,13 @@ class ActionRouteTests(WebCase):
         before = self.room_snapshot(room_id)
         for action in room_routes.ACTIONS:
             html = self.act('host', room_id, action, **self.FIELDS)
-            self.assertEqual(html.status_code, 302, action)
-            script = self.act('host', room_id, action, headers=FETCH,
+            self.assertEqual(html.status_code, 400, action)
+            self.assertIn(EXPIRED, self.text(html), action)
+            script = self.act('host', room_id, action, headers=SCRIPT,
                               **self.FIELDS)
             self.assertEqual(script.status_code, 400, action)
-            self.assertEqual(script.get_json()['message'],
-                             'Your request could not be completed. '
-                             'Please try again.', action)
+            self.assertEqual(script.get_json(),
+                             {'error': EXPIRED, 'reload': True}, action)
         self.assertEqual(self.room_snapshot(room_id), before)
         self.assertEqual(db.session.scalar(sa.select(sa.func.count(
             AudioRoomChat.id))), 0)

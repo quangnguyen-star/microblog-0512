@@ -38,7 +38,10 @@ function initializeAiImprove() {
     try {
       const response = await fetch(root.dataset.endpoint, {
         method: 'POST',
-        headers: {'Content-Type': 'application/json; charset=utf-8'},
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'X-CSRFToken': csrfToken()
+        },
         body: JSON.stringify({text: draft.value}),
         signal: controller.signal
       });

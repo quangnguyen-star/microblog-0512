@@ -1344,7 +1344,7 @@ class EmailFormTests(BoxCase):
 
 class EmailFormCsrfTests(BoxCase):
     config = CsrfConfig
-    REFUSED = 'Your insights setting could not be saved. Please try again.'
+    EXPIRED = 'The form has expired. Reload the page and try again.'
 
     def sign_in_with_token(self):
         client = self.app.test_client()
@@ -1363,18 +1363,25 @@ class EmailFormCsrfTests(BoxCase):
     def test_a_post_without_a_token_is_refused_and_changes_nothing(self):
         client = self.sign_in_with_token()
         response = client.post(EmailFormTests.url, data={'email': 'y'})
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers['Location'].endswith(
-            '/creator/analytics'))
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn(self.EXPIRED, html)
+        self.assertNotIn('Location', response.headers)
         self.assertFalse(self.alice_switch())
-        self.assertIn(self.REFUSED, self.flashed(client))
+        self.assertEqual(self.flashed(client), [])
 
     def test_a_post_with_a_wrong_token_is_refused_too(self):
         client = self.sign_in_with_token()
-        client.post(EmailFormTests.url,
-                    data={'email': 'y', 'csrf_token': 'not-a-token'})
+        response = client.post(
+            EmailFormTests.url,
+            data={'email': 'y', 'csrf_token': 'not-a-token'})
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn(self.EXPIRED, html)
         self.assertFalse(self.alice_switch())
-        self.assertIn(self.REFUSED, self.flashed(client))
+        self.assertEqual(self.flashed(client), [])
 
 
 if __name__ == '__main__':

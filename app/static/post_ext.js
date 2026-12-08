@@ -48,7 +48,8 @@ const POST_EXT_SHOWN_STATUSES = [403, 404, 429];
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          'Accept': 'application/json'
+          'Accept': 'application/json',
+          'X-CSRFToken': token ? token.value : ''
         },
         body: JSON.stringify({
           lang: container.dataset.lang,

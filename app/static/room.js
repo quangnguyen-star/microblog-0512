@@ -402,7 +402,7 @@ function initializeRoom() {
         data = {};
       }
       if (!response.ok) {
-        showNotice(data.message || root.dataset.failed, true);
+        showNotice(data.message || data.error || root.dataset.failed, true);
         return;
       }
       if (!form.hasAttribute('data-quiet') && data.message) {

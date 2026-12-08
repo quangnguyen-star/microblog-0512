@@ -879,10 +879,14 @@ class CsrfTests(PlanWebCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('The form has expired.', text_of(response))
         for action in ('keep', 'discard'):
-            page = text_of(self.act(plan_id, 1, action))
-            self.assertIn('The form has expired.', page)
-        page = self.cadence()
-        self.assertIn('The form has expired.', page)
+            response = self.act(plan_id, 1, action)
+            self.assertEqual(response.status_code, 400, action)
+            self.assertIn('The form has expired.', text_of(response))
+        response = self.client.post(
+            '/plan/cadence', data={'per_week': '2', 'weekdays': ['1', '3']},
+            follow_redirects=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('The form has expired.', text_of(response))
         self.assertEqual(self.ideas_of(plan_id)[0]['state'], 'open')
         self.assertEqual(self.count(AuthorCadence), 0)
         self.assertEqual(self.count(ContentPlan), 1)

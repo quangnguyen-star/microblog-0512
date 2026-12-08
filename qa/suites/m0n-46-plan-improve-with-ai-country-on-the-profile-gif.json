@@ -114,9 +114,22 @@
         {
           "kind": "action",
           "op": "api",
-          "intent": "ask the route for the same draft: with no key it answers unavailable",
+          "intent": "read the page's CSRF token, which the direct request below sends back",
+          "method": "GET",
+          "api_path": "/csrf-token",
+          "capture": {
+            "csrf_token": "$.csrf_token"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "ask the route for the same draft, with the page's CSRF token: with no key it answers unavailable",
           "method": "POST",
           "api_path": "/ai/improve",
+          "headers": {
+            "X-CSRFToken": "{{csrf_token}}"
+          },
           "body": {
             "text": "QA {{run_id}} a quick note about my day at the office"
           },

@@ -16,6 +16,7 @@ from app.lists import ListError, csvio, members, share, suggest
 from app.lists import collections as collection_service
 from app.lists import lists as list_service
 from app.lists.timeline import followed_posts_query, list_posts_query
+from app.errors.handlers import handles_oversize
 from app.main import bp
 from app.main.forms import EmptyForm
 from app.main.list_forms import AddMemberForm, ImportForm, ListForm
@@ -420,6 +421,7 @@ def suggest_list_accounts(list_id):
 
 
 @bp.route('/lists/<int:list_id>/import', methods=['POST'])
+@handles_oversize
 @login_required
 def import_list_page(list_id):
     user_list = owned_list_or_404(list_id)

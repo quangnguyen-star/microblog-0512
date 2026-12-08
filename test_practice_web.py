@@ -1195,7 +1195,7 @@ class EscapingCase(PracticeWebBase):
 
 class CsrfCase(PracticeWebBase):
     config = CsrfConfig
-    REFUSED = 'That could not be saved. Please try again.'
+    REFUSED = 'The form has expired. Reload the page and try again.'
 
     def token_of(self, html):
         return re.search(r'name="csrf_token"[^>]*value="([^"]+)"',
@@ -1215,7 +1215,8 @@ class CsrfCase(PracticeWebBase):
                              ('share', {}), ('share/post', {}),
                              ('retry', {})):
             response = self.client.post(f'/practice/{room_id}/{suffix}',
-                                        data=data, follow_redirects=True)
+                                        data=data)
+            self.assertEqual(response.status_code, 400, suffix)
             self.assertIn(self.REFUSED, self.html(response), suffix)
         self.assertEqual(len(self.turns(room_id)), 1)
         self.assertEqual(self.room_row(room_id).status, 'created')

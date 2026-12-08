@@ -17,6 +17,7 @@ from app.moderation import utcnow
 from config import Config
 
 GENERIC = "You can't message this user."
+FORM_EXPIRED = 'The form has expired. Reload the page and try again.'
 GIF_URL = 'https://media.giphy.com/media/abc123/giphy.gif'
 PAGE_SIZE = 50
 
@@ -74,6 +75,13 @@ def pager_href(body, label):
     match = re.search(
         r'<a class="page-link" href="([^"]*)">\s*'
         r'(?:<span[^>]*>[^<]*</span>)?\s*%s' % label, body)
+    return unescape(match.group(1)) if match else None
+
+
+def back_link(html):
+    """Where the 400 page for a refused form sends the user back to."""
+    match = re.search(
+        r'<a[^>]*href="([^"]*)"[^>]*data-testid="csrf-error-back"', html)
     return unescape(match.group(1)) if match else None
 
 
@@ -782,8 +790,9 @@ class SendingCase(DmWebCase):
         self.app.config['WTF_CSRF_ENABLED'] = True
         response = self.send(self.alice_client, self.cid, body='hello')
         self.assertEqual(response.status_code, 400)
-        self.assertTrue(has_testid(response.get_data(as_text=True),
-                                   'message-error'))
+        self.assertEqual(
+            element_text(response.get_data(as_text=True), 'csrf-error'),
+            FORM_EXPIRED)
         self.assertEqual(self.message_count(self.cid), 0)
         token = csrf_token(self.get_html(self.alice_client, self.url))
         response = self.send(self.alice_client, self.cid, body='hello',
@@ -796,7 +805,7 @@ class SendingCase(DmWebCase):
         url = '/messages/%d/message/%d/delete' % (self.cid, message_id)
         self.app.config['WTF_CSRF_ENABLED'] = True
         response = self.alice_client.post(url)
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 400)
         self.assertFalse(self.message_row(message_id)['deleted'])
         token = csrf_token(self.get_html(self.alice_client, self.url))
         response = self.alice_client.post(url, data={'csrf_token': token})
@@ -850,9 +859,13 @@ class StartingCase(DmWebCase):
 
     def test_a_missing_csrf_token_starts_nothing(self):
         self.app.config['WTF_CSRF_ENABLED'] = True
-        response = self.alice_client.post('/messages/with/bob')
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers['Location'], '/user/bob')
+        response = self.alice_client.post(
+            '/messages/with/bob',
+            headers={'Referer': 'http://localhost/user/bob'})
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertEqual(element_text(html, 'csrf-error'), FORM_EXPIRED)
+        self.assertEqual(back_link(html), '/user/bob')
         self.assertEqual(self.conversation_ids(), [])
 
     def test_login_is_required(self):
@@ -896,9 +909,13 @@ class DeleteConversationCase(DmWebCase):
     def test_a_missing_csrf_token_deletes_nothing(self):
         cid = self.make_conversation(self.alice, self.bob)
         self.app.config['WTF_CSRF_ENABLED'] = True
-        response = self.alice_client.post('/messages/%d/delete' % cid)
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers['Location'], '/messages/%d' % cid)
+        response = self.alice_client.post(
+            '/messages/%d/delete' % cid,
+            headers={'Referer': 'http://localhost/messages/%d' % cid})
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertEqual(element_text(html, 'csrf-error'), FORM_EXPIRED)
+        self.assertEqual(back_link(html), '/messages/%d' % cid)
         self.assertIsNone(self.cleared_at(cid, self.alice))
 
 

@@ -245,8 +245,11 @@ class ModeratorRoleCase(ModerationAdminCase):
     def test_a_failed_form_changes_nothing(self):
         self.app.config['WTF_CSRF_ENABLED'] = True
         response = self.grant(self.carol_client, 'bob')
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers['Location'].endswith('/users'))
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-testid="csrf-error"', html)
+        self.assertIn('The form has expired. Reload the page and try again.',
+                      html)
         self.assertFalse(self.is_moderator('bob'))
         self.assertEqual(self.audit_actions(), [])
 

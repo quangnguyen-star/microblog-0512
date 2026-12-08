@@ -255,7 +255,8 @@ class BookmarksWebCase(unittest.TestCase):
         field = re.search(r'<input[^>]*name="csrf_token"[^>]*>', html)
         token = re.search(r'value="([^"]+)"', field.group(0)).group(1)
 
-        self.bookmark(self.alice_client, post_id, next='/explore')
+        response = self.bookmark(self.alice_client, post_id, next='/explore')
+        self.assertEqual(response.status_code, 400)
         self.assertEqual(self.bookmarked_post_ids(self.alice), [])
 
         response = self.bookmark(self.alice_client, post_id, next='/explore',
