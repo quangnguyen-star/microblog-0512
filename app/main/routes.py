@@ -11,7 +11,7 @@ from app import db
 from app.analytics import hooks as analytics_hooks
 from app.countries import country_name, flag_emoji, get_countries
 from app.feed.listing import listed_for
-from app.feed.timelines import explore_query, home_query
+from app.feed.timelines import explore_query, home_query, with_authors
 from app.main.forms import AppealForm, EditProfileForm, EmptyForm, PostForm, \
     SearchForm
 from app.messaging.blocks import is_blocking
@@ -123,10 +123,12 @@ def create_post_from_form(form):
 
 
 def home_posts_page(page):
-    """One page of the posts the home feed shows the current user."""
-    return db.paginate(
-        home_query(current_user), page=page,
-        per_page=current_app.config['POSTS_PER_PAGE'], error_out=False)
+    """One page of the posts the home feed shows the current user, with their
+    authors loaded in one query. The feed is not counted for it (see
+    CountlessPage)."""
+    return CountlessPage(
+        with_authors(home_query(current_user)), page,
+        current_app.config['POSTS_PER_PAGE'])
 
 
 @bp.route('/', methods=['GET', 'POST'])
@@ -144,7 +146,8 @@ def index():
         return redirect(url_for('main.index'))
     page = requested_page()
     posts = home_posts_page(page)
-    out_of_range = last_page_redirect('main.index', page, posts.total)
+    out_of_range = posts.past_the_end and last_page_redirect(
+        'main.index', page, posts.total)
     if out_of_range:
         return out_of_range
     next_url = url_for('main.index', page=posts.next_num) \
