@@ -13,6 +13,7 @@
         rel="stylesheet"
         integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
         crossorigin="anonymous">
+    <script src="{{ url_for('static', filename='image_fallback.js') }}" data-fallback="{{ url_for('static', filename='image_fallback.svg') }}" defer></script>
     {% block head %}{% endblock %}
   </head>
   <body>
